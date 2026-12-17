@@ -1,0 +1,56 @@
+export interface AuthStatus {
+  connected: boolean;
+  accountId?: string;
+  displayEmail?: string;
+}
+
+export interface JobView {
+  id: string;
+  direction: "upload" | "download" | string;
+  originalName: string;
+  localPath: string;
+  remoteParentId?: string;
+  remoteFileId?: string;
+  state: string;
+  totalBytes: string;
+  confirmedBytes: string;
+  percentText: string;
+  percentValue: number;
+  fractionText: string;
+  speedText: string;
+  etaText: string;
+  chunkSizeText: string;
+  chunksText: string;
+  currentChunkText: string;
+  checkpointText: string;
+  retryCount: number;
+  errorCategory?: string;
+  sanitizedError?: string;
+  verificationLevel?: string;
+  verificationResult?: string;
+}
+
+export interface RemoteEntry {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  modifiedTime: string;
+  canDownload: boolean;
+  isFolder: boolean;
+  isGoogleNative: boolean;
+  isShortcut: boolean;
+  unsupportedReason?: string;
+}
+
+export interface Preferences {
+  unitSystem: "iec" | "si";
+  speedUnit: "mib_s" | "mb_s" | "mbps";
+  percentPrecision: number;
+  bytePrecision: number;
+  speedPrecision: number;
+  localeGrouping: boolean;
+  etaFormat: "hhmmss" | "compact";
+  chunkSizeBytes: number;
+  theme: "system" | "light" | "dark";
+}
