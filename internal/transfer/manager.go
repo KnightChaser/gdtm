@@ -29,12 +29,14 @@ type LifecycleStore interface {
 var ErrRecoveryRequired = errors.New("transfer state unavailable; recovery required")
 
 type execution struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
-	id     JobID
-	result State
-	err    error
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+	id       JobID
+	result   State
+	lastEmit time.Time
+	timer    *time.Timer
+	err      error
 }
 
 // Manager serializes lifecycle decisions with dispatch. Never wait for a
@@ -50,7 +52,9 @@ type Manager struct {
 	runner       RunnerFunc
 	onSnapshot   func(TelemetrySnapshot)
 	emitInterval time.Duration
-	lastEmit     time.Time
+	events       []TelemetrySnapshot
+	delivering   bool
+	timers       sync.WaitGroup
 	now          func() time.Time
 	notifyCh     chan struct{}
 	stopCh       chan struct{}
@@ -78,10 +82,6 @@ func NewPersistentManager(store LifecycleStore, validate func(context.Context, s
 	return m
 }
 
-func (m *Manager) publish(j Job) {
-	m.emitSnapshot(j.ID, j.State, j.ConfirmedOffset, j.TotalBytes, true)
-}
-
 func (m *Manager) Enqueue(job *Job) error {
 	if job == nil || job.ID == "" {
 		return errors.New("missing job ID")
@@ -98,8 +98,8 @@ func (m *Manager) Enqueue(job *Job) error {
 	cp := j
 	m.jobs[j.ID] = &cp
 	m.queue = append(m.queue, j.ID)
-	m.mu.Unlock()
-	m.publish(j)
+	m.snapshotLocked(&cp)
+	m.unlockAndDeliver()
 	m.signal()
 	return nil
 }
@@ -134,13 +134,7 @@ func (m *Manager) setLocked(ctx context.Context, j *Job, to State, category, mes
 // The runner receives the exact context created for this execution.
 func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, message string) error {
 	m.mu.Lock()
-	var event *Job
-	defer func() {
-		m.mu.Unlock()
-		if event != nil {
-			m.publish(*event)
-		}
-	}()
+	defer m.unlockAndDeliver()
 	r := m.active
 	if r == nil || r.id != id || r.ctx != ctx || ctx.Err() != nil {
 		return context.Canceled
@@ -153,9 +147,14 @@ func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, 
 		return context.Canceled
 	}
 	r.err = m.setLocked(ctx, j, to, category, message)
-	if r.err == nil && to == StateTransferring {
-		cp := *j
-		event = &cp
+	// Final outcomes are published after runOne has joined the writer and
+	// reloaded its durable offset. Intermediate states flush immediately.
+	if r.err == nil {
+		if to == StatePreparing || to == StateTransferring || to == StateVerifying || to == StateRetryWaiting {
+			m.snapshotLocked(j)
+		} else {
+			m.stopTimerLocked(r)
+		}
 	}
 	return r.err
 }
@@ -187,9 +186,8 @@ func (m *Manager) Resume(ctx context.Context, id JobID) error {
 		return err
 	}
 	m.queue = append(m.queue, id)
-	cp := *j
-	m.mu.Unlock()
-	m.publish(cp)
+	m.snapshotLocked(j)
+	m.unlockAndDeliver()
 	m.signal()
 	return nil
 }
@@ -233,14 +231,12 @@ func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 	if r == nil || r.id != id {
 		m.queue = slices.DeleteFunc(m.queue, func(q JobID) bool { return q == id })
 		err = m.setLocked(ctx, j, final, "", "")
-		cp := *j
-		m.mu.Unlock()
-		m.publish(cp)
+		m.snapshotLocked(j)
+		m.unlockAndDeliver()
 		return err
 	}
-	cp := *j
-	m.mu.Unlock()
-	m.publish(cp)
+	m.snapshotLocked(j)
+	m.unlockAndDeliver()
 	r.cancel()
 	select {
 	case <-r.done:
@@ -293,6 +289,7 @@ func (m *Manager) Shutdown() {
 		}
 	}
 	m.wg.Wait()
+	m.timers.Wait()
 }
 
 func (m *Manager) signal() {
@@ -327,9 +324,10 @@ func (m *Manager) workerLoop() {
 				m.active = r
 				if m.store == nil {
 					j.State = StateTransferring
+					m.snapshotLocked(j)
 				}
 				cp := *j
-				m.mu.Unlock()
+				m.unlockAndDeliver()
 				m.runOne(r, cp)
 			}
 		}
@@ -337,20 +335,7 @@ func (m *Manager) workerLoop() {
 }
 
 func (m *Manager) runOne(r *execution, job Job) {
-	if m.store == nil {
-		m.publish(job)
-	}
-	err := m.runner(r.ctx, &job, func(n int64) {
-		m.mu.Lock()
-		j := m.jobs[r.id]
-		if m.active != r || j == nil || j.State != StateTransferring {
-			m.mu.Unlock()
-			return
-		}
-		j.ConfirmedOffset = n
-		m.mu.Unlock()
-		m.emitSnapshot(r.id, StateTransferring, n, job.TotalBytes, false)
-	})
+	err := m.runner(r.ctx, &job, func(n int64) { m.progress(r, n) })
 	r.cancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -382,32 +367,9 @@ func (m *Manager) runOne(r *execution, job Job) {
 			}
 		}
 	}
-	cp := *j
-	r.result = cp.State
+	m.snapshotLocked(j)
+	r.result = j.State
 	m.active = nil
 	close(r.done)
-	m.mu.Unlock()
-	m.publish(cp)
-}
-
-func (m *Manager) emitSnapshot(id JobID, state State, confirmed, total int64, force bool) {
-	if m.onSnapshot == nil {
-		return
-	}
-	now := m.now()
-	m.mu.Lock()
-	if !force && now.Sub(m.lastEmit) < m.emitInterval {
-		m.mu.Unlock()
-		return
-	}
-	m.lastEmit = now
-	m.mu.Unlock()
-
-	m.onSnapshot(TelemetrySnapshot{
-		JobID:          id,
-		State:          state,
-		ConfirmedBytes: confirmed,
-		TotalBytes:     total,
-		Timestamp:      now,
-	})
+	m.unlockAndDeliver()
 }

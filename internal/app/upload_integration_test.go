@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,10 @@ type testSecrets struct{}
 func (testSecrets) Protect(b []byte) ([]byte, error) { return bytes.Clone(b), nil }
 
 func (testSecrets) Unprotect(b []byte) ([]byte, error) { return bytes.Clone(b), nil }
+
+func TestR01ConfirmedProgress(t *testing.T) { exerciseUpload(t, false, 0, true, false) }
+
+func TestR03ProbeRollback(t *testing.T) { exerciseUpload(t, false, -(1 << 20), false, false) }
 
 func TestR01Pause(t *testing.T) {
 	for _, restart := range []bool{false, true} {
@@ -156,7 +161,12 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 				return
 			}
 			if pause || action == "before" {
-				remote = append(remote, part[:keep]...)
+				if keep < 0 {
+					// Simulate server rollback before the resume probe.
+					remote = remote[:chunk+keep]
+				} else {
+					remote = append(remote, part[:keep]...)
+				}
 				close(held)
 				defer close(exited)
 				select {
@@ -191,6 +201,25 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 	defer server.Close()
 	events := make(chan transfer.TelemetrySnapshot, 64)
 	var run atomic.Int32
+	var callbacks []int64
+	// Registered before shutdown so the worker is joined before inspection.
+	defer func() {
+		want := []int64{chunk}
+		switch {
+		case action == "checkpoint" || action == "before":
+			want = nil
+		case action == "cancel" || action == "reject":
+		case pause:
+			want = append(want, int64(chunk+keep), int64(2*chunk+keep), int64(total))
+		case single:
+			want = []int64{int64(total)}
+		default:
+			want = append(want, 2*chunk, int64(total))
+		}
+		if !slices.Equal(callbacks, want) {
+			t.Errorf("upload callbacks=%v want=%v", callbacks, want)
+		}
+	}()
 	open := func() *App {
 		a := NewApp()
 		a.protector = testSecrets{}
@@ -205,7 +234,14 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 			if run.Add(1) == 1 && (pause || action == "before") {
 				context.AfterFunc(c, func() { close(cancelled) })
 			}
-			err := a.runJob(c, j, report)
+			err := a.runJob(c, j, func(n int64) {
+				db, err := a.store.GetJob(ctx, j.ID)
+				if err != nil || db.ConfirmedOffset != n || db.CheckpointAt == nil {
+					t.Error("callback before durable upload checkpoint")
+				}
+				callbacks = append(callbacks, n)
+				report(n)
+			})
 			if action == "committed" && err == nil {
 				close(committed)
 				select {
@@ -220,6 +256,12 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 			}
 			return err
 		}, func(s transfer.TelemetrySnapshot) {
+			if action == "checkpoint" && s.ConfirmedBytes != 0 {
+				t.Error("failed checkpoint published")
+			}
+			if pause && run.Load() == 2 && s.State == transfer.StateTransferring && s.ConfirmedBytes == chunk && keep != 0 {
+				t.Error("transferring with stale pre-probe offset")
+			}
 			seq := run.Load()
 			if s.State == transfer.StateQueued || (s.State == transfer.StateTransferring && active.Load() == 0) {
 				seq++

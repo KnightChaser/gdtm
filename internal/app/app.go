@@ -501,6 +501,7 @@ type workerStore struct {
 	*checkpoint.SQLiteStore
 	manager       *transfer.Manager
 	checkpointErr error
+	onProgress    func(int64)
 }
 
 // A rejected checkpoint must prevent subsequent completion, including
@@ -509,6 +510,9 @@ func (s *workerStore) UpdateConfirmedOffset(ctx context.Context, id transfer.Job
 	if err := s.SQLiteStore.UpdateConfirmedOffset(ctx, id, n, at); err != nil {
 		s.checkpointErr = errors.Join(transfer.ErrRecoveryRequired, err)
 		return s.checkpointErr
+	}
+	if s.onProgress != nil {
+		s.onProgress(n)
 	}
 	return nil
 }
@@ -520,8 +524,8 @@ func (s *workerStore) UpdateJobState(ctx context.Context, id transfer.JobID, to 
 	return s.manager.Transition(ctx, id, to, category, message)
 }
 
-func (a *App) runJob(ctx context.Context, job *transfer.Job, _ func(int64)) error {
-	store := &workerStore{SQLiteStore: a.store, manager: a.manager}
+func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int64)) error {
+	store := &workerStore{SQLiteStore: a.store, manager: a.manager, onProgress: onProgress}
 	if err := a.authSvc.ValidateAccount(ctx, job.AccountID); err != nil {
 		if writeErr := store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, "account_mismatch", "sign in to the original account"); writeErr != nil {
 			return writeErr
