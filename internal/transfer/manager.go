@@ -57,6 +57,8 @@ type Manager struct {
 	events       []TelemetrySnapshot
 	delivering   bool
 	timers       sync.WaitGroup
+	publishers   sync.WaitGroup
+	shutdown     sync.Once
 	now          func() time.Time
 	notifyCh     chan struct{}
 	stopCh       chan struct{}
@@ -85,6 +87,12 @@ func NewPersistentManager(store LifecycleStore, validate func(context.Context, s
 }
 
 func (m *Manager) Enqueue(job *Job) error {
+	return m.EnqueueWithCommit(job, nil)
+}
+
+// EnqueueWithCommit admits the job and commits its initial checkpoint under
+// the dispatch lock. Shutdown cannot strand a rejected job in the database.
+func (m *Manager) EnqueueWithCommit(job *Job, commit func() error) error {
 	if job == nil || job.ID == "" {
 		return errors.New("missing job ID")
 	}
@@ -96,6 +104,12 @@ func (m *Manager) Enqueue(job *Job) error {
 	if m.stopped || m.jobs[j.ID] != nil || j.State != StateQueued {
 		m.mu.Unlock()
 		return ErrInvalidTransition
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 	}
 	cp := j
 	m.jobs[j.ID] = &cp
@@ -138,7 +152,7 @@ func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, 
 	m.mu.Lock()
 	defer m.unlockAndDeliver()
 	r := m.active
-	if r == nil || r.id != id || r.ctx != ctx || ctx.Err() != nil {
+	if m.stopped || r == nil || r.id != id || r.ctx != ctx || ctx.Err() != nil {
 		return context.Canceled
 	}
 	if r.err != nil {
@@ -224,6 +238,10 @@ func (m *Manager) CancelAndWait(ctx context.Context, id JobID) error { return m.
 
 func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return ErrInvalidTransition
+	}
 	j, err := m.loadLocked(ctx, id)
 	if err != nil {
 		m.mu.Unlock()
@@ -273,12 +291,37 @@ func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 }
 
 func (m *Manager) Remove(ctx context.Context, id JobID) error {
+	return m.RemoveWithCommit(ctx, id, nil)
+}
+
+// A completed checkpoint can precede the runner's return. Join that run
+// before deleting its state, without waiting for the notification sink.
+func (m *Manager) RemoveWithCommit(ctx context.Context, id JobID, commit func() error) error {
 	if err := m.CancelAndWait(ctx, id); err != nil {
 		return err
 	}
 	m.mu.Lock()
+	if r := m.active; r != nil && r.id == id {
+		m.mu.Unlock()
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		m.mu.Lock()
+	}
+	defer m.mu.Unlock()
+	j := m.jobs[id]
+	if m.stopped || j == nil || !IsTerminal(j.State) {
+		return ErrInvalidTransition
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			return err
+		}
+	}
 	delete(m.jobs, id)
-	m.mu.Unlock()
+	m.events = slices.DeleteFunc(m.events, func(s TelemetrySnapshot) bool { return s.JobID == id })
 	return nil
 }
 
@@ -294,22 +337,33 @@ func (m *Manager) GetJob(id JobID) (*Job, bool) {
 }
 
 func (m *Manager) Shutdown() {
-	m.mu.Lock()
-	if !m.stopped {
+	m.shutdown.Do(func() {
+		m.mu.Lock()
 		m.stopped = true
 		close(m.stopCh)
-	}
-	r := m.active
-	m.mu.Unlock()
-	if r != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := m.Pause(ctx, r.id); err != nil {
+		m.queue = nil
+		if r := m.active; r != nil {
+			// Stop transport first. The runner cannot finalize until we release
+			// mu, so cancellation and a slow checkpoint cannot reorder states.
 			r.cancel()
+			j := m.jobs[r.id]
+			if CanTransition(j.State, StatePausing) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := m.setLocked(ctx, j, StatePausing, "", ""); err != nil {
+					r.err = err
+				} else {
+					m.snapshotLocked(j)
+				}
+				cancel()
+			}
 		}
-	}
-	m.wg.Wait()
-	m.timers.Wait()
+		m.unlockAndDeliver()
+		// Each group can produce work for the next one, never the reverse
+		// once admission is closed.
+		m.wg.Wait()
+		m.timers.Wait()
+		m.publishers.Wait()
+	})
 }
 
 func (m *Manager) signal() {
@@ -359,7 +413,10 @@ func (m *Manager) workerLoop() {
 }
 
 func (m *Manager) runOne(r *execution, job Job) {
-	err := m.runner(r.ctx, &job, func(n int64) { m.progress(r, n) })
+	err := r.ctx.Err()
+	if err == nil {
+		err = m.runner(r.ctx, &job, func(n int64) { m.progress(r, n) })
+	}
 	r.cancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

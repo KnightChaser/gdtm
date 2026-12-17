@@ -32,20 +32,26 @@ func (m *Manager) snapshotLocked(j *Job) {
 	})
 }
 
-// One caller drains the FIFO outside mu. Reentrant or concurrent publishers
-// append under the same lock, preserving the order of committed transitions.
+// A single FIFO publisher runs independently of the worker. A callback
+// can therefore pause, cancel or remove a job and wait for its runner.
 func (m *Manager) unlockAndDeliver() {
-	if m.delivering || len(m.events) == 0 {
-		m.mu.Unlock()
-		return
+	if !m.delivering && len(m.events) != 0 {
+		m.delivering = true
+		m.publishers.Add(1)
+		go m.drainEvents()
 	}
-	m.delivering = true
+	m.mu.Unlock()
+}
+
+func (m *Manager) drainEvents() {
+	defer m.publishers.Done()
+	m.mu.Lock()
 	for len(m.events) > 0 {
-		s := m.events[0]
+		next := m.events[0]
 		m.events[0] = TelemetrySnapshot{}
 		m.events = m.events[1:]
 		m.mu.Unlock()
-		m.onSnapshot(s)
+		m.onSnapshot(next)
 		m.mu.Lock()
 	}
 	m.delivering = false
