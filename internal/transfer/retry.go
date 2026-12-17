@@ -31,12 +31,16 @@ type RetryableError struct {
 func (e *RetryableError) Error() string { return e.Err.Error() }
 func (e *RetryableError) Unwrap() error { return e.Err }
 
+func isDiskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || nativeDiskFull(err)
+}
+
 // ClassifyError maps an error/status code to its retry classification.
 func ClassifyError(err error) ErrorClass {
 	if err == nil {
 		return ClassTransient
 	}
-	if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOSPC) {
+	if errors.Is(err, os.ErrPermission) || isDiskFull(err) {
 		return ClassDiskOrPermission
 	}
 	var re *RetryableError

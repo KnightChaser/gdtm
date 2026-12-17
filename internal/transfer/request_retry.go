@@ -76,6 +76,8 @@ func (r *requestRetry) fail(ctx context.Context, err error) error {
 	}
 	state, category, message := StateActionRequired, "", ""
 	switch {
+	case isDiskFull(err):
+		state, category, message = StateFailedRecoverable, "disk_full", "Free disk space before resuming."
 	case errors.Is(err, drive.ErrPermission):
 		category, message = "permission", "Drive permission denied"
 	case errors.Is(err, drive.ErrQuota):

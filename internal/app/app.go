@@ -94,6 +94,9 @@ type App struct {
 	manager   *transfer.Manager
 	prefs     metrics.Preferences
 	initErr   string
+
+	// Production uses driveCli. A destination fault can wrap just the range writer.
+	downloadClient transfer.DownloadDriveClient
 }
 
 // NewApp creates a new App instance.
@@ -139,6 +142,7 @@ func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
 	a.store = store
 	a.authSvc = auth.NewService(store, a.protector)
 	a.driveCli = drive.NewClient(a.authSvc)
+	a.downloadClient = a.driveCli
 	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {
 		var loaded metrics.Preferences
 		if json.Unmarshal([]byte(raw), &loaded) == nil && loaded.Validate() == nil {
@@ -591,7 +595,7 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size(), initial: info, queued: job.LocalFileIdentity})
 		return errors.Join(err, store.checkpointErr)
 	}
-	dl := transfer.NewDownloader(store, a.driveCli)
+	dl := transfer.NewDownloader(store, a.downloadClient)
 	return dl.RunDownload(ctx, job.ID, false)
 }
 
