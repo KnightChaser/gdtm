@@ -15,6 +15,7 @@ export interface BackendAPI {
   pauseJob(id: string): Promise<void>;
   resumeJob(id: string): Promise<void>;
   cancelJob(id: string): Promise<void>;
+  removeJob(id: string): Promise<void>;
   getPreferences(): Promise<Preferences>;
   savePreferences(p: Preferences): Promise<void>;
 }
@@ -104,6 +105,11 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) return;
     return app.CancelJob(id);
+  },
+  async removeJob(id: string) {
+    const app = wailsApp();
+    if (!app) return;
+    return app.RemoveJob(id);
   },
   async getPreferences() {
     const app = wailsApp();

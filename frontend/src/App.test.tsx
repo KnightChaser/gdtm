@@ -23,6 +23,7 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     pauseJob: vi.fn().mockResolvedValue(undefined),
     resumeJob: vi.fn().mockResolvedValue(undefined),
     cancelJob: vi.fn().mockResolvedValue(undefined),
+    removeJob: vi.fn().mockResolvedValue(undefined),
     getPreferences: vi.fn().mockResolvedValue({
       unitSystem: "iec",
       speedUnit: "mib_s",

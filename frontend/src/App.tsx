@@ -98,6 +98,27 @@ export function App({ api = defaultBackend }: AppProps) {
     }
   };
 
+  const runJobAction = async (fn: () => Promise<void>) => {
+    setActionError(null);
+    try {
+      await fn();
+      await refreshAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRemoveJob = async (job: JobView) => {
+    const ok = window.confirm(
+      `Remove "${job.originalName}" from the queue?\n\nIncomplete remote upload sessions or local .part files will be discarded. Original local files and completed Drive files are not deleted.`
+    );
+    if (!ok) return;
+    await runJobAction(() => api.removeJob(job.id));
+    if (selectedJobId === job.id) {
+      setSelectedJobId(null);
+    }
+  };
+
   const activeJobs = jobs.filter((j) => j.state !== "Completed" && j.state !== "Cancelled");
   const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled");
   const primaryJob = activeJobs[0] ?? null;
@@ -202,17 +223,20 @@ export function App({ api = defaultBackend }: AppProps) {
                 </div>
               </div>
               <div className="card-actions">
-                {primaryJob.state === "Paused" || primaryJob.state === "FailedRecoverable" ? (
-                  <button type="button" onClick={() => void api.resumeJob(primaryJob.id).then(refreshAll)}>
+                {primaryJob.state === "Paused" || primaryJob.state === "FailedRecoverable" || primaryJob.state === "ActionRequired" ? (
+                  <button type="button" onClick={() => void runJobAction(() => api.resumeJob(primaryJob.id))}>
                     Resume
                   </button>
                 ) : (
-                  <button type="button" onClick={() => void api.pauseJob(primaryJob.id).then(refreshAll)}>
+                  <button type="button" onClick={() => void runJobAction(() => api.pauseJob(primaryJob.id))}>
                     Pause
                   </button>
                 )}
-                <button type="button" onClick={() => void api.cancelJob(primaryJob.id).then(refreshAll)}>
+                <button type="button" onClick={() => void runJobAction(() => api.cancelJob(primaryJob.id))}>
                   Cancel
+                </button>
+                <button type="button" onClick={() => void handleRemoveJob(primaryJob)}>
+                  Remove
                 </button>
                 <button type="button" onClick={() => setSelectedJobId(primaryJob.id)}>
                   Details
@@ -232,6 +256,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 <th className="num">Progress</th>
                 <th className="num">Speed</th>
                 <th className="num">ETA</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -243,6 +268,14 @@ export function App({ api = defaultBackend }: AppProps) {
                   <td className="num">{j.percentText}</td>
                   <td className="num">{j.speedText}</td>
                   <td className="num">{j.etaText}</td>
+                  <td onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={() => void runJobAction(() => api.cancelJob(j.id))}>
+                      Cancel
+                    </button>{" "}
+                    <button type="button" onClick={() => void handleRemoveJob(j)}>
+                      Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -339,6 +372,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 <th>Status</th>
                 <th className="num">Size</th>
                 <th>Verification</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -349,6 +383,11 @@ export function App({ api = defaultBackend }: AppProps) {
                   <td>{j.state}</td>
                   <td className="num">{j.fractionText}</td>
                   <td>{j.verificationLevel || "—"}</td>
+                  <td onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={() => void handleRemoveJob(j)}>
+                      Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
