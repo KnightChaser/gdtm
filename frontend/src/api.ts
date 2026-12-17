@@ -14,6 +14,7 @@ export interface BackendAPI {
   enqueueDownload(remoteFileID: string, destDir: string): Promise<JobView>;
   listJobs(): Promise<JobView[]>;
   pauseJob(id: string): Promise<void>;
+  restartExpiredUpload(id: string): Promise<void>;
   resumeJob(id: string): Promise<void>;
   cancelJob(id: string): Promise<void>;
   removeJob(id: string): Promise<void>;
@@ -107,6 +108,11 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Transfer service unavailable");
     return app.PauseJob(id);
+  },
+  async restartExpiredUpload(id: string) {
+    const app = wailsApp();
+    if (!app) throw new Error("Transfer service unavailable");
+    return app.RestartExpiredUpload(id);
   },
   async resumeJob(id: string) {
     const app = wailsApp();

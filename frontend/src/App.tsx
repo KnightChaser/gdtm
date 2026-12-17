@@ -121,6 +121,10 @@ export function App({ api = defaultBackend }: AppProps) {
   const runJobAction = async (job: JobView, command: JobCommand) => {
     const { id } = job;
     if (pending[id]) return;
+    if (command === "Restart upload") {
+      const message = `Restart "${job.originalName}" from byte zero? Drive will first be checked for a completed upload.`;
+      if (!window.confirm(message)) return;
+    }
     if (command === "Remove") {
       const message = [
         `Remove "${job.originalName}" from the queue?`,
@@ -133,6 +137,7 @@ export function App({ api = defaultBackend }: AppProps) {
     const actions = {
       Pause: () => api.pauseJob(id),
       Resume: () => api.resumeJob(id),
+      "Restart upload": () => api.restartExpiredUpload(id),
       Cancel: () => api.cancelJob(id),
       Remove: () => api.removeJob(id)
     };

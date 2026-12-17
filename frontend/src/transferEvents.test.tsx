@@ -195,3 +195,19 @@ it("separates local activity from saved bytes and clears it while verifying", as
   fireEvent.click(screen.getByText("History"));
   expect(screen.getByText("Not verified")).toBeTruthy();
 });
+
+it("requires explicit confirmation to restart an expired session", async () => {
+  const { api } = bridge([job(1, { state: "ActionRequired", errorCategory: "session_expired" })]);
+  const restartExpiredUpload = vi.fn().mockResolvedValue(undefined);
+  const adapter = { ...api, restartExpiredUpload };
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  render(<App api={adapter} />);
+  await screen.findByLabelText("Active transfer");
+  const restart = card().getByText("Restart upload");
+  fireEvent.click(restart);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(restartExpiredUpload).not.toHaveBeenCalled();
+  fireEvent.click(restart);
+  await waitFor(() => expect(restartExpiredUpload).toHaveBeenCalledWith("a"));
+  expect(restartExpiredUpload).toHaveBeenCalledTimes(1);
+});

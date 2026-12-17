@@ -1,6 +1,6 @@
 import type { JobView } from "./types";
 
-export type JobCommand = "Pause" | "Resume" | "Cancel" | "Remove";
+export type JobCommand = "Pause" | "Restart upload" | "Resume" | "Cancel" | "Remove";
 
 const runningStates = new Set(["Preparing", "Transferring", "RetryWaiting", "Verifying"]);
 const transitionStates = new Set(["Pausing", "Cancelling"]);
@@ -44,6 +44,8 @@ export function JobActions({ job, pending, onCommand, location }: Props) {
   return (
     <>
       {location === "card" && (needsResume ? button("Resume", canResume) : button("Pause", canPause(job)))}
+      {job.direction === "upload" && job.state === "ActionRequired" &&
+        job.errorCategory === "session_expired" && button("Restart upload")}
       {location !== "history" && button("Cancel")}
       {button("Remove")}
     </>
