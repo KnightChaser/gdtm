@@ -24,7 +24,7 @@ var (
 func ParseContentRange(hdr string) (start, end, total int64, err error) {
 	hdr = strings.TrimSpace(hdr)
 	const prefix = "bytes "
-	if !strings.HasPrefix(hdr, prefix) {
+	if !strings.HasPrefix(hdr, prefix) || strings.Contains(hdr, "+") {
 		return 0, 0, 0, fmt.Errorf("%w: %q", ErrInvalidRange, hdr)
 	}
 	rest := strings.TrimPrefix(hdr, prefix)
@@ -84,6 +84,9 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 
 	switch resp.StatusCode {
 	case http.StatusPartialContent: // 206
+		if len(resp.Header.Values("Content-Range")) != 1 {
+			return 0, ErrInvalidRange
+		}
 		gotStart, gotEnd, gotTotal, err := ParseContentRange(resp.Header.Get("Content-Range"))
 		if err != nil {
 			return 0, err
@@ -92,15 +95,7 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 			return 0, fmt.Errorf("%w: got %d-%d/%d, want %d-%d/%d",
 				ErrInvalidRange, gotStart, gotEnd, gotTotal, start, end, expectedTotal)
 		}
-		expectedLen := gotEnd - gotStart + 1
-		n, err := io.CopyN(w, resp.Body, expectedLen)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return n, fmt.Errorf("%w: got %d of %d bytes", ErrShortRead, n, expectedLen)
-			}
-			return n, err
-		}
-		return n, nil
+		return copyExactResponse(w, resp, gotEnd-gotStart+1)
 
 	case http.StatusOK:
 		if start > 0 {
@@ -109,14 +104,7 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 		if expectedTotal <= 0 {
 			return 0, ErrUnexpectedFullResponse
 		}
-		n, err := io.CopyN(w, resp.Body, expectedTotal)
-		if errors.Is(err, io.EOF) {
-			return n, ErrShortRead
-		}
-		if err != nil {
-			return n, err
-		}
-		return n, nil
+		return copyExactResponse(w, resp, expectedTotal)
 
 	case http.StatusRequestedRangeNotSatisfiable: // 416
 		return 0, ErrRangeNotSatisfiable
@@ -124,4 +112,28 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 	default:
 		return 0, responseError(resp)
 	}
+}
+
+// Copy at most the declared range. For an unknown length, check the
+// framing boundary without ever writing an extra byte to the partial file.
+func copyExactResponse(dst io.Writer, resp *http.Response, want int64) (int64, error) {
+	if resp.ContentLength > want {
+		return 0, ErrInvalidRange
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, want))
+	if err != nil {
+		return n, err
+	}
+	if n != want {
+		return n, fmt.Errorf("%w: got %d of %d bytes", ErrShortRead, n, want)
+	}
+	if resp.ContentLength < 0 {
+		var extra [1]byte
+		if _, err := io.ReadFull(resp.Body, extra[:]); err == nil {
+			return n, ErrInvalidRange
+		} else if !errors.Is(err, io.EOF) {
+			return n, err
+		}
+	}
+	return n, nil
 }
