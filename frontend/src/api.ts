@@ -57,8 +57,8 @@ export const defaultBackend: BackendAPI = {
   async listDriveFolder(parentID: string, pageToken: string) {
     const app = wailsApp();
     if (!app) return { entries: [], nextPageToken: "" };
-    const entries = await app.ListDriveFolder(parentID, pageToken);
-    return { entries: entries ?? [], nextPageToken: "" };
+    const res = await app.ListDriveFolder(parentID, pageToken);
+    return { entries: res?.entries ?? [], nextPageToken: res?.nextPageToken ?? "" };
   },
   async createDriveFolder(parentID: string, name: string) {
     const app = wailsApp();

@@ -38,6 +38,12 @@ type AuthStatus struct {
 	DisplayEmail string `json:"displayEmail,omitempty"`
 }
 
+// DriveListResult wraps paginated Drive folder listings for Wails v2 bindings (single value + error).
+type DriveListResult struct {
+	Entries       []drive.RemoteEntry `json:"entries"`
+	NextPageToken string              `json:"nextPageToken"`
+}
+
 // JobView is the UI-safe representation of a transfer job with formatted metrics.
 type JobView struct {
 	ID                 string `json:"id"`
@@ -221,11 +227,15 @@ func (a *App) Disconnect() error {
 }
 
 // ListDriveFolder lists children of parentID ("root" for My Drive).
-func (a *App) ListDriveFolder(parentID string, pageToken string) ([]drive.RemoteEntry, string, error) {
+func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResult, error) {
 	if a.driveCli == nil {
-		return nil, "", errors.New("drive client not initialized")
+		return DriveListResult{}, errors.New("drive client not initialized")
 	}
-	return a.driveCli.ListChildren(context.Background(), parentID, pageToken)
+	entries, next, err := a.driveCli.ListChildren(context.Background(), parentID, pageToken)
+	if err != nil {
+		return DriveListResult{}, err
+	}
+	return DriveListResult{Entries: entries, NextPageToken: next}, nil
 }
 
 // CreateDriveFolder creates a folder under parentID.
