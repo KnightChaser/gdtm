@@ -1,6 +1,7 @@
-import { AuthStatus, JobView, Preferences, RemoteEntry } from "./types";
+import { AuthStatus, JobView, Preferences, RemoteEntry, TransferSnapshot } from "./types";
 
 export interface BackendAPI {
+  subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
   getAuthStatus(): Promise<AuthStatus>;
   importOAuthClientJSON(rawJSON: string): Promise<void>;
   signIn(): Promise<AuthStatus>;
@@ -22,6 +23,13 @@ export interface BackendAPI {
 
 declare global {
   interface Window {
+    runtime?: {
+      EventsOnMultiple(
+        event: "transfer:snapshot",
+        listener: (event: TransferSnapshot) => void,
+        limit: number
+      ): () => void;
+    };
     go?: {
       main?: {
         App?: Record<string, (...args: any[]) => Promise<any>>;
@@ -35,6 +43,10 @@ function wailsApp() {
 }
 
 export const defaultBackend: BackendAPI = {
+  subscribeTransfers(listener) {
+    // The returned function removes just this listener, including on StrictMode remount.
+    return window.runtime?.EventsOnMultiple("transfer:snapshot", listener, -1) ?? (() => {});
+  },
   async getAuthStatus() {
     const app = wailsApp();
     if (!app) return { connected: false };
@@ -93,22 +105,22 @@ export const defaultBackend: BackendAPI = {
   },
   async pauseJob(id: string) {
     const app = wailsApp();
-    if (!app) return;
+    if (!app) throw new Error("Transfer service unavailable");
     return app.PauseJob(id);
   },
   async resumeJob(id: string) {
     const app = wailsApp();
-    if (!app) return;
+    if (!app) throw new Error("Transfer service unavailable");
     return app.ResumeJob(id);
   },
   async cancelJob(id: string) {
     const app = wailsApp();
-    if (!app) return;
+    if (!app) throw new Error("Transfer service unavailable");
     return app.CancelJob(id);
   },
   async removeJob(id: string) {
     const app = wailsApp();
-    if (!app) return;
+    if (!app) throw new Error("Transfer service unavailable");
     return app.RemoveJob(id);
   },
   async getPreferences() {

@@ -4,7 +4,13 @@ export interface AuthStatus {
   displayEmail?: string;
 }
 
+export interface TransferSnapshot {
+  readonly job?: Readonly<JobView>;
+}
+
 export interface JobView {
+  revision: number;
+  accountResolved?: boolean;
   id: string;
   direction: "upload" | "download" | string;
   originalName: string;

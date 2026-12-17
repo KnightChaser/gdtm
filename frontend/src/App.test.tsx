@@ -9,6 +9,7 @@ afterEach(() => {
 
 function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
   return {
+    subscribeTransfers: vi.fn(() => () => {}),
     getAuthStatus: vi.fn().mockResolvedValue({ connected: false }),
     importOAuthClientJSON: vi.fn().mockResolvedValue(undefined),
     signIn: vi.fn().mockResolvedValue({ connected: true, displayEmail: "u@example.com" }),
@@ -55,6 +56,7 @@ describe("App", () => {
       listJobs: vi.fn().mockResolvedValue([
         {
           id: "j1",
+          revision: 1,
           direction: "upload",
           originalName: "backup.img",
           localPath: "D:\\Backups\\backup.img",

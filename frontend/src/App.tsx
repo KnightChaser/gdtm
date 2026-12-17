@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
+import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
 import { AuthStatus, JobView, Preferences, RemoteEntry } from "./types";
 
@@ -23,8 +25,11 @@ const DEFAULT_PREFS: Preferences = {
 export function App({ api = defaultBackend }: AppProps) {
   const [tab, setTab] = useState<Tab>("transfers");
   const [auth, setAuth] = useState<AuthStatus>({ connected: false });
-  const [jobs, setJobs] = useState<JobView[]>([]);
-  const [prefs, setPrefs] = useState<Preferences>(DEFAULT_PREFS);
+  const { jobs, refresh, forget, error: transferError } = useTransferJobs(api);
+  const [pending, setPending] = useState<Record<string, JobCommand>>({});
+  const [savedPrefs, setSavedPrefs] = useState(DEFAULT_PREFS);
+  const [draft, setDraft] = useState<Preferences | null>(null);
+  const prefs = draft ?? savedPrefs;
   const [destFolder, setDestFolder] = useState<{ id: string; name: string }>({ id: "root", name: "My Drive" });
   const [breadcrumbs, setBreadcrumbs] = useState<Array<{ id: string; name: string }>>([{ id: "root", name: "My Drive" }]);
   const [driveEntries, setDriveEntries] = useState<RemoteEntry[]>([]);
@@ -33,21 +38,34 @@ export function App({ api = defaultBackend }: AppProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const [a, j, p] = await Promise.all([api.getAuthStatus(), api.listJobs(), api.getPreferences()]);
-      setAuth(a);
-      setJobs(j);
-      setPrefs(p);
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
-    }
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.getAuthStatus(), api.getPreferences()])
+      .then(([status, preferences]) => {
+        if (!active) return;
+        setAuth(status);
+        setSavedPrefs(preferences);
+      })
+      .catch(() => {
+        if (active) setLoadError("Could not load account or preferences.");
+      });
+    return () => { active = false; };
   }, [api]);
 
-  useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+  const changeAccount = async () => {
+    setActionError(null);
+    try {
+      if (auth.connected) {
+        await api.disconnect();
+        setAuth({ connected: false });
+      } else {
+        setAuth(await api.signIn());
+      }
+      await refresh();
+    } catch {
+      setActionError(auth.connected ? "Could not disconnect." : "Could not sign in.");
+    }
+  };
 
   const loadDrive = useCallback(
     async (folderID: string) => {
@@ -55,8 +73,8 @@ export function App({ api = defaultBackend }: AppProps) {
         const res = await api.listDriveFolder(folderID, "");
         setDriveEntries(res.entries);
         setLoadError(null);
-      } catch (err) {
-        setActionError(err instanceof Error ? err.message : String(err));
+      } catch {
+        setActionError("Could not load this folder.");
       }
     },
     [api]
@@ -69,9 +87,9 @@ export function App({ api = defaultBackend }: AppProps) {
       for (const f of files) {
         await api.enqueueUpload(f, destFolder.id);
       }
-      await refreshAll();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      await refresh();
+    } catch {
+      setActionError("Could not enqueue the upload.");
     }
   };
 
@@ -82,9 +100,9 @@ export function App({ api = defaultBackend }: AppProps) {
       if (!dir) return;
       await api.enqueueDownload(entry.id, dir);
       setTab("transfers");
-      await refreshAll();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      await refresh();
+    } catch {
+      setActionError("Could not enqueue the download.");
     }
   };
 
@@ -92,36 +110,60 @@ export function App({ api = defaultBackend }: AppProps) {
     setActionError(null);
     try {
       await api.savePreferences(prefs);
-      await refreshAll();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setSavedPrefs(prefs);
+      setDraft(current => current === prefs ? null : current);
+      await refresh();
+    } catch {
+      setActionError("Could not save preferences.");
     }
   };
 
-  const runJobAction = async (fn: () => Promise<void>) => {
+  const runJobAction = async (job: JobView, command: JobCommand) => {
+    const { id } = job;
+    if (pending[id]) return;
+    if (command === "Remove") {
+      const message = [
+        `Remove "${job.originalName}" from the queue?`,
+        "Incomplete remote upload sessions or local .part files will be discarded. " +
+          "Original local files and completed Drive files are not deleted."
+      ].join("\n\n");
+      if (!window.confirm(message)) return;
+    }
+
+    const actions = {
+      Pause: () => api.pauseJob(id),
+      Resume: () => api.resumeJob(id),
+      Cancel: () => api.cancelJob(id),
+      Remove: () => api.removeJob(id)
+    };
+    setPending(current => ({ ...current, [id]: command }));
     setActionError(null);
     try {
-      await fn();
-      await refreshAll();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      await actions[command]();
+      if (command === "Remove") {
+        forget(id);
+        setSelectedJobId(current => current === id ? null : current);
+      }
+    } catch {
+      setActionError(`Could not ${command.toLowerCase()} the transfer. Check its status and try again.`);
+    } finally {
+      // A command can partially succeed even if remote cleanup fails.
+      await refresh();
+      setPending(current => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
     }
   };
 
-  const handleRemoveJob = async (job: JobView) => {
-    const ok = window.confirm(
-      `Remove "${job.originalName}" from the queue?\n\nIncomplete remote upload sessions or local .part files will be discarded. Original local files and completed Drive files are not deleted.`
-    );
-    if (!ok) return;
-    await runJobAction(() => api.removeJob(job.id));
-    if (selectedJobId === job.id) {
-      setSelectedJobId(null);
-    }
-  };
+  function jobActions(job: JobView, location: "card" | "queue" | "history") {
+    return <JobActions job={job} location={location} pending={pending[job.id]} onCommand={runJobAction} />;
+  }
 
   const activeJobs = jobs.filter((j) => j.state !== "Completed" && j.state !== "Cancelled");
   const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled");
-  const primaryJob = activeJobs[0] ?? null;
+  const primaryJob = primaryTransfer(activeJobs);
   const inspectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
 
   return (
@@ -157,9 +199,9 @@ export function App({ api = defaultBackend }: AppProps) {
         </button>
       </nav>
 
-      {loadError && (
+      {(loadError || transferError) && (
         <div className="banner error" role="alert">
-          Load error: {loadError}
+          Load error: {loadError || transferError}
         </div>
       )}
       {actionError && (
@@ -186,7 +228,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 <strong>
                   {primaryJob.direction === "upload" ? "↑" : "↓"} {primaryJob.originalName}
                 </strong>
-                <span>{primaryJob.state}</span>
+                <span>{displayState(primaryJob, pending[primaryJob.id])}</span>
               </div>
               <div className="card-path">{primaryJob.localPath}</div>
               <progress value={primaryJob.percentValue} max={100} />
@@ -222,22 +264,9 @@ export function App({ api = defaultBackend }: AppProps) {
                   <div className="num">{primaryJob.checkpointText}</div>
                 </div>
               </div>
+              {primaryJob.sanitizedError && <p role="alert">{primaryJob.sanitizedError}</p>}
               <div className="card-actions">
-                {primaryJob.state === "Paused" || primaryJob.state === "FailedRecoverable" || primaryJob.state === "ActionRequired" ? (
-                  <button type="button" onClick={() => void runJobAction(() => api.resumeJob(primaryJob.id))}>
-                    Resume
-                  </button>
-                ) : (
-                  <button type="button" onClick={() => void runJobAction(() => api.pauseJob(primaryJob.id))}>
-                    Pause
-                  </button>
-                )}
-                <button type="button" onClick={() => void runJobAction(() => api.cancelJob(primaryJob.id))}>
-                  Cancel
-                </button>
-                <button type="button" onClick={() => void handleRemoveJob(primaryJob)}>
-                  Remove
-                </button>
+                {jobActions(primaryJob, "card")}
                 <button type="button" onClick={() => setSelectedJobId(primaryJob.id)}>
                   Details
                 </button>
@@ -264,17 +293,12 @@ export function App({ api = defaultBackend }: AppProps) {
                 <tr key={j.id} onClick={() => setSelectedJobId(j.id)}>
                   <td>{j.originalName}</td>
                   <td>{j.direction}</td>
-                  <td>{j.state}</td>
+                  <td>{displayState(j, pending[j.id])}</td>
                   <td className="num">{j.percentText}</td>
                   <td className="num">{j.speedText}</td>
                   <td className="num">{j.etaText}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    <button type="button" onClick={() => void runJobAction(() => api.cancelJob(j.id))}>
-                      Cancel
-                    </button>{" "}
-                    <button type="button" onClick={() => void handleRemoveJob(j)}>
-                      Remove
-                    </button>
+                    {jobActions(j, "queue")}
                   </td>
                 </tr>
               ))}
@@ -380,13 +404,11 @@ export function App({ api = defaultBackend }: AppProps) {
                 <tr key={j.id} onClick={() => setSelectedJobId(j.id)}>
                   <td>{j.originalName}</td>
                   <td>{j.direction}</td>
-                  <td>{j.state}</td>
+                  <td>{displayState(j, pending[j.id])}</td>
                   <td className="num">{j.fractionText}</td>
                   <td>{j.verificationLevel || "—"}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    <button type="button" onClick={() => void handleRemoveJob(j)}>
-                      Remove
-                    </button>
+                    {jobActions(j, "history")}
                   </td>
                 </tr>
               ))}
@@ -411,28 +433,14 @@ export function App({ api = defaultBackend }: AppProps) {
                 void api
                   .importOAuthClientJSON(oauthJson)
                   .then(() => setOauthJson(""))
-                  .catch((e) => setActionError(String(e)))
+                  .catch(() => setActionError("Could not import OAuth settings."))
               }
             >
               Import OAuth JSON
             </button>
-            {auth.connected ? (
-              <button type="button" onClick={() => void api.disconnect().then(refreshAll)}>
-                Disconnect
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() =>
-                  void api
-                    .signIn()
-                    .then(refreshAll)
-                    .catch((e) => setActionError(String(e)))
-                }
-              >
-                Sign in with Google
-              </button>
-            )}
+            <button type="button" onClick={changeAccount}>
+              {auth.connected ? "Disconnect" : "Sign in with Google"}
+            </button>
           </div>
 
           <h2>Telemetry & Transfer Preferences</h2>
@@ -441,7 +449,7 @@ export function App({ api = defaultBackend }: AppProps) {
               Unit system
               <select
                 value={prefs.unitSystem}
-                onChange={(e) => setPrefs({ ...prefs, unitSystem: e.target.value as "iec" | "si" })}
+                onChange={(e) => setDraft({ ...prefs, unitSystem: e.target.value as "iec" | "si" })}
               >
                 <option value="iec">IEC (KiB, MiB, GiB)</option>
                 <option value="si">SI (kB, MB, GB)</option>
@@ -451,7 +459,7 @@ export function App({ api = defaultBackend }: AppProps) {
               Speed unit
               <select
                 value={prefs.speedUnit}
-                onChange={(e) => setPrefs({ ...prefs, speedUnit: e.target.value as Preferences["speedUnit"] })}
+                onChange={(e) => setDraft({ ...prefs, speedUnit: e.target.value as Preferences["speedUnit"] })}
               >
                 <option value="mib_s">MiB/s</option>
                 <option value="mb_s">MB/s</option>
@@ -465,14 +473,14 @@ export function App({ api = defaultBackend }: AppProps) {
                 min={0}
                 max={6}
                 value={prefs.percentPrecision}
-                onChange={(e) => setPrefs({ ...prefs, percentPrecision: Number(e.target.value) })}
+                onChange={(e) => setDraft({ ...prefs, percentPrecision: Number(e.target.value) })}
               />
             </label>
             <label>
               Chunk size
               <select
                 value={prefs.chunkSizeBytes}
-                onChange={(e) => setPrefs({ ...prefs, chunkSizeBytes: Number(e.target.value) })}
+                onChange={(e) => setDraft({ ...prefs, chunkSizeBytes: Number(e.target.value) })}
               >
                 {[4, 8, 16, 32, 64, 128, 256].map((mib) => (
                   <option key={mib} value={mib * 1024 * 1024}>
