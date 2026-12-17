@@ -58,7 +58,11 @@ func (v *StreamingVerifier) HashFile(ctx context.Context, path string) (sha256He
 		return "", "", err
 	}
 	defer f.Close()
+	return v.HashReader(ctx, f)
+}
 
+// HashReader computes both digests in one bounded pass.
+func (v *StreamingVerifier) HashReader(ctx context.Context, f io.Reader) (sha256Hex, md5Hex string, err error) {
 	h256 := sha256.New()
 	hMD5 := md5.New()
 	mw := io.MultiWriter(h256, hMD5)

@@ -371,6 +371,31 @@ func (s *SQLiteStore) SaveEncryptedSessionURI(ctx context.Context, id transfer.J
 	})
 }
 
+// SaveEvidence updates only integrity fields, preserving concurrent lifecycle changes.
+func (s *SQLiteStore) SaveEvidence(ctx context.Context, j *transfer.Job) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET source_checksum = ?, remote_checksum = ?, remote_version = ?,
+			    verification_level = ?, verification_result = ?, finalization_intent = ?, updated_at = ?
+			WHERE id = ? AND (source_checksum = '' OR source_checksum = ?)
+		`,
+			j.SourceChecksum, j.RemoteChecksum, j.RemoteVersion, j.VerificationLevel, j.VerificationResult,
+			boolToInt(j.FinalizationIntent), time.Now().UnixNano(), string(j.ID), j.SourceChecksum)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("integrity checkpoint rejected")
+		}
+		return nil
+	})
+}
+
 // SaveRemoteFileID persists the pre-generated Drive file ID before initiating an upload.
 func (s *SQLiteStore) SaveRemoteFileID(ctx context.Context, id transfer.JobID, remoteFileID string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {

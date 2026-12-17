@@ -100,7 +100,7 @@ func (c *Client) InitiateResumableUpload(ctx context.Context, req InitUploadRequ
 	if base == "" {
 		base = defaultUploadBaseURL
 	}
-	u := strings.TrimRight(base, "/") + "/files?uploadType=resumable"
+	u := strings.TrimRight(base, "/") + "/files?uploadType=resumable&fields=id,parents,size,md5Checksum,sha256Checksum,trashed"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
 		return "", err
@@ -160,7 +160,7 @@ func (c *Client) CreateZeroByteFile(ctx context.Context, req InitUploadRequest) 
 		return nil, err
 	}
 
-	u := strings.TrimRight(c.BaseURL, "/") + "/files?fields=id,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,trashed,capabilities(canDownload)"
+	u := strings.TrimRight(c.BaseURL, "/") + "/files?fields=id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,trashed,capabilities(canDownload)"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

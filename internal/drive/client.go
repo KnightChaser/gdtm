@@ -101,16 +101,17 @@ func (c *Client) GetAboutUser(ctx context.Context) (*auth.Account, error) {
 }
 
 type driveFileJSON struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	MimeType       string `json:"mimeType"`
-	Size           string `json:"size"`
-	ModifiedTime   string `json:"modifiedTime"`
-	Version        string `json:"version"`
-	HeadRevisionID string `json:"headRevisionId"`
-	MD5Checksum    string `json:"md5Checksum"`
-	SHA256Checksum string `json:"sha256Checksum"`
-	Trashed        bool   `json:"trashed"`
+	Parents        []string `json:"parents"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	MimeType       string   `json:"mimeType"`
+	Size           string   `json:"size"`
+	ModifiedTime   string   `json:"modifiedTime"`
+	Version        string   `json:"version"`
+	HeadRevisionID string   `json:"headRevisionId"`
+	MD5Checksum    string   `json:"md5Checksum"`
+	SHA256Checksum string   `json:"sha256Checksum"`
+	Trashed        bool     `json:"trashed"`
 	Capabilities   struct {
 		CanDownload bool `json:"canDownload"`
 	} `json:"capabilities"`
@@ -173,7 +174,7 @@ func (c *Client) GetFileMetadata(ctx context.Context, fileID string) (*RemoteEnt
 	}
 
 	params := url.Values{}
-	params.Set("fields", "id,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,trashed,capabilities(canDownload)")
+	params.Set("fields", "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,trashed,capabilities(canDownload)")
 	u := strings.TrimRight(c.BaseURL, "/") + "/files/" + url.PathEscape(fileID) + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -317,6 +318,8 @@ func toRemoteEntry(f driveFileJSON) (RemoteEntry, error) {
 	}
 
 	return RemoteEntry{
+		Parents:           f.Parents,
+		SizeMissing:       f.Size == "",
 		ID:                f.ID,
 		Name:              f.Name,
 		MimeType:          f.MimeType,

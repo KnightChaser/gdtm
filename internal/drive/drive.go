@@ -18,6 +18,8 @@ const (
 
 // RemoteEntry represents a file or folder in Google Drive.
 type RemoteEntry struct {
+	Parents           []string  `json:"parents,omitempty"`
+	SizeMissing       bool      `json:"-"`
 	ID                string    `json:"id"`
 	Name              string    `json:"name"`
 	MimeType          string    `json:"mimeType"`
