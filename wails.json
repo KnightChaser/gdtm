@@ -9,5 +9,12 @@
   "wailsjsdir": "./frontend/src",
   "author": {
     "name": "KnightChaser"
+  },
+  "info": {
+    "companyName": "KnightChaser",
+    "productName": "gdtm (Google Drive Transfer Manager)",
+    "productVersion": "0.1.0",
+    "copyright": "License to be selected by the repository owner.",
+    "comments": "Reliable resumable large-file transfer manager for Google Drive on Windows."
   }
 }
