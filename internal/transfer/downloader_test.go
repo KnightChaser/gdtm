@@ -164,3 +164,26 @@ func TestDownloaderChecksumMismatchNeverCompletedAndIdempotentRename(t *testing.
 		t.Fatalf("reconciled job state = %s, want Completed", jRec.State)
 	}
 }
+
+type interruptedDownload struct{
+ mockDownloadDrive
+ calls int
+}
+
+func(d *interruptedDownload) DownloadRange(ctx context.Context,id string,start,end,total int64,w io.Writer)(int64,error){
+ d.calls++
+ if d.calls==2{
+ n,err:=w.Write([]byte("xx"))
+ return int64(n),errors.Join(err,drive.ErrShortRead)
+ }
+ return d.mockDownloadDrive.DownloadRange(ctx,id,start,end,total,w)
+}
+
+func TestR06RetryTruncatesAndSeeks(t *testing.T){
+ target:=filepath.Join(t.TempDir(),"out")
+ store:=newMemUploadStore(&Job{ID:"retry",Direction:DirectionDownload,RemoteFileID:"r",LocalPath:target,TotalBytes:8,ChunkSize:4,State:StateQueued})
+ d:=&interruptedDownload{mockDownloadDrive:mockDownloadDrive{data:[]byte("12345678")}}
+ if err:=NewDownloader(store,d).RunDownload(context.Background(),"retry",false);err!=nil{t.Fatal(err)}
+ got,err:=os.ReadFile(target)
+ if err!=nil || string(got)!="12345678" || d.calls!=3{t.Fatalf("data=%q calls=%d err=%v",got,d.calls,err)}
+}

@@ -273,9 +273,10 @@ func (s *SQLiteStore) UpdateJobState(ctx context.Context, id transfer.JobID, to 
 
 		_, err = tx.ExecContext(ctx, `
 			UPDATE jobs
-			SET state = ?, error_category = ?, sanitized_error = ?, updated_at = ?
+			SET state = ?, error_category = ?, sanitized_error = ?, updated_at = ?,
+                retry_count = retry_count + CASE WHEN ? = 'RetryWaiting' THEN 1 ELSE 0 END
 			WHERE id = ?;
-		`, string(to), errCategory, sanitizedErr, time.Now().UnixNano(), string(id))
+		`, string(to), errCategory, sanitizedErr, time.Now().UnixNano(), string(to), string(id))
 		return err
 	})
 }

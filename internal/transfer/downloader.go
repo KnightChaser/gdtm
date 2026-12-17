@@ -55,10 +55,11 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		return err
 	}
 
-	meta, err := d.drive.GetFileMetadata(ctx, job.RemoteFileID)
+	retry := &requestRetry{store: d.store, id: id, client: d.drive}
+	metadata := func() (*drive.RemoteEntry, error) { return d.drive.GetFileMetadata(ctx, job.RemoteFileID) }
+	meta, err := retryRead(ctx, retry, StatePreparing, metadata)
 	if err != nil {
-		_ = d.store.UpdateJobState(ctx, id, StateFailedRecoverable, "drive_error", "failed to fetch remote metadata")
-		return err
+		return retry.fail(ctx, err)
 	}
 	if meta.Trashed || meta.IsFolder || meta.IsGoogleNative || meta.IsShortcut || !meta.CanDownload {
 		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "unsupported_remote", "remote item cannot be downloaded")
@@ -132,10 +133,6 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		return err
 	}
 
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return err
-	}
-
 	for offset < job.TotalBytes {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -146,24 +143,36 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 			end = job.TotalBytes - 1
 		}
 
-		var destination io.Writer = f
-		activity := beginAttempt(ctx, offset, end-offset+1)
-		if activity != nil {
-			destination = fileWriter{Writer: f, attempt: activity}
-		}
-		n, err := d.drive.DownloadRange(ctx, job.RemoteFileID, offset, end, job.TotalBytes, destination)
-		if activity != nil {
-			activity.finished.Store(true)
-		}
-		if err != nil {
-			// Truncate any partial uncommitted bytes before failing.
-			_ = f.Truncate(offset)
-			_ = f.Sync()
-			if ctx.Err() != nil {
-				return ctx.Err()
+		n, err := retryRead(ctx, retry, StateTransferring, func() (int64, error) {
+			if _, err := f.Seek(offset, io.SeekStart); err != nil {
+				return 0, err
 			}
-			_ = d.store.UpdateJobState(ctx, id, StateFailedRecoverable, "download_error", "range download failed")
-			return err
+			var destination io.Writer = f
+			activity := beginAttempt(ctx, offset, end-offset+1)
+			if activity != nil {
+				destination = fileWriter{Writer: f, attempt: activity}
+			}
+			n, err := d.drive.DownloadRange(ctx, job.RemoteFileID, offset, end, job.TotalBytes, destination)
+			if activity != nil {
+				activity.finished.Store(true)
+			}
+
+			if err == nil && n <= 0 {
+				err = drive.ErrShortRead
+			}
+			if err != nil {
+				// Never replay a range over an uncommitted tail.
+				if truncErr := f.Truncate(offset); truncErr != nil {
+					return 0, truncErr
+				}
+				if syncErr := f.Sync(); syncErr != nil {
+					return 0, syncErr
+				}
+			}
+			return n, err
+		})
+		if err != nil {
+			return retry.fail(ctx, err)
 		}
 		if err := f.Sync(); err != nil {
 			return err
@@ -180,8 +189,11 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	}
 
 	// Re-verify remote metadata and local streaming checksum before atomic rename.
-	latest, err := d.drive.GetFileMetadata(ctx, job.RemoteFileID)
-	if err != nil || latest.Size != job.TotalBytes || (job.RemoteVersion != "" && latest.Version != "" && latest.Version != job.RemoteVersion) {
+	latest, err := retryRead(ctx, retry, StateVerifying, metadata)
+	if err != nil {
+		return retry.fail(ctx, err)
+	}
+	if latest.Size != job.TotalBytes || (job.RemoteVersion != "" && latest.Version != "" && latest.Version != job.RemoteVersion) {
 		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "remote_changed", "remote file changed before finalization")
 		return errors.New("remote file changed before finalization")
 	}

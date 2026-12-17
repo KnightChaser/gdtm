@@ -59,7 +59,7 @@ type mockDriveServer struct {
 	// Fault injection hooks / counters
 	BoundedSink          bool
 	OmitChecksums        bool
-	CutAfterUploads      int32 // 1-based PUT index to hijack and drop connection
+	CutAfterUploads      int32 // Drop all data PUTs starting at this 1-based index until cleared
 	uploadPUTCount       int32
 	DropFinal200         bool
 	MalformedRange308    bool
@@ -351,7 +351,7 @@ func (m *mockDriveServer) handleUploadSession(w http.ResponseWriter, r *http.Req
 	}
 
 	putNum := atomic.AddInt32(&m.uploadPUTCount, 1)
-	if cutAt > 0 && putNum == cutAt {
+	if cutAt > 0 && putNum >= cutAt {
 		if hj, ok := w.(http.Hijacker); ok {
 			if conn, _, err := hj.Hijack(); err == nil {
 				_ = conn.Close()

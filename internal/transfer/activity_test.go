@@ -73,7 +73,7 @@ func (d *pacedDrive) UploadChunk(_ context.Context, _ string, r io.Reader, off, 
 	}
 	if off+length == total {
 		time.Sleep(2 * time.Second)
-		return drive.ChunkResult{Completed: true, ConfirmedBytes: total, Entry: &drive.RemoteEntry{Size: total}}, nil
+		return drive.ChunkResult{Completed: true, ConfirmedBytes: total, Entry: &drive.RemoteEntry{ID:"pregen-id-1",Size: total}}, nil
 	}
 	return drive.ChunkResult{ConfirmedBytes: off + length}, nil
 }

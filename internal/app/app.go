@@ -404,6 +404,14 @@ func (a *App) ResumeJob(id string) error {
 	return a.manager.Resume(context.Background(), transfer.JobID(id))
 }
 
+// RestartExpiredUpload explicitly authorizes a new session for the same Drive ID.
+func (a *App) RestartExpiredUpload(id string) error {
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	return a.manager.RestartExpiredUpload(context.Background(), transfer.JobID(id))
+}
+
 // CancelJob cancels a job, aborts any incomplete remote upload session, and persists Cancelled.
 func (a *App) CancelJob(id string) error {
 	if a.manager == nil || a.store == nil {

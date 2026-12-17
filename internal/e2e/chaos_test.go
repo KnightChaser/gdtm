@@ -172,7 +172,7 @@ func TestE2ENetworkCutAndRestartRecovery(t *testing.T) {
 	srv := newMockDriveServer()
 	defer srv.Close()
 
-	// Cut connection on the 2nd chunk PUT.
+	// Keep the connection down from the second data PUT through retry exhaustion.
 	atomic.StoreInt32(&srv.CutAfterUploads, 2)
 
 	dbPath := filepath.Join(t.TempDir(), "restart.db")

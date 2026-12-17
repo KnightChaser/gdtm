@@ -162,6 +162,14 @@ func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, 
 }
 
 func (m *Manager) Resume(ctx context.Context, id JobID) error {
+	return m.enqueueExisting(ctx, id, false)
+}
+
+func (m *Manager) RestartExpiredUpload(ctx context.Context, id JobID) error {
+	return m.enqueueExisting(ctx, id, true)
+}
+
+func (m *Manager) enqueueExisting(ctx context.Context, id JobID, restart bool) error {
 	m.mu.Lock()
 	if m.stopped || m.active != nil && m.active.id == id {
 		m.mu.Unlock()
@@ -173,7 +181,13 @@ func (m *Manager) Resume(ctx context.Context, id JobID) error {
 		return err
 	}
 	accountAction := j.State == StateActionRequired && j.ErrorCategory == "account_mismatch" && m.validate != nil
-	if j.State != StatePaused && j.State != StateFailedRecoverable && !accountAction {
+	allowed := j.State == StatePaused || j.State == StateFailedRecoverable || accountAction
+	category := ""
+	if restart {
+		allowed = j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == "session_expired"
+		category = restartApproved
+	}
+	if !allowed {
 		m.mu.Unlock()
 		return ErrInvalidTransition
 	}
@@ -183,7 +197,7 @@ func (m *Manager) Resume(ctx context.Context, id JobID) error {
 			return errors.New("sign in to the job account before resuming")
 		}
 	}
-	if err = m.setLocked(ctx, j, StateQueued, "", ""); err != nil {
+	if err = m.setLocked(ctx, j, StateQueued, category, ""); err != nil {
 		m.mu.Unlock()
 		return err
 	}

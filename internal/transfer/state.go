@@ -17,6 +17,7 @@ var allowedTransitions = map[State]map[State]bool{
 		StateCancelling:        true,
 	},
 	StatePreparing: {
+		StateRetryWaiting:      true,
 		StateTransferring:      true,
 		StateVerifying:         true, // e.g., zero-byte or resumed already-complete file
 		StatePausing:           true,
@@ -33,6 +34,7 @@ var allowedTransitions = map[State]map[State]bool{
 		StateCancelling:        true,
 	},
 	StateRetryWaiting: {
+		StateVerifying:         true,
 		StateTransferring:      true,
 		StatePreparing:         true,
 		StatePausing:           true,
@@ -41,6 +43,7 @@ var allowedTransitions = map[State]map[State]bool{
 		StateCancelling:        true,
 	},
 	StateVerifying: {
+		StateRetryWaiting:      true,
 		StateCompleted:         true,
 		StatePausing:           true,
 		StateFailedRecoverable: true,

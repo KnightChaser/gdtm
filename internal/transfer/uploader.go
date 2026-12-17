@@ -80,12 +80,12 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 	}
 
 	// Step 1: Ensure pre-generated Drive file ID is durably saved before create.
+	retry := &requestRetry{store: u.store, client: u.drive, id: id}
 	fileID := job.RemoteFileID
 	if fileID == "" {
-		fileID, err = u.drive.GenerateID(ctx)
+		fileID, err = retryRead(ctx, retry, StatePreparing, func() (string, error) { return u.drive.GenerateID(ctx) })
 		if err != nil {
-			_ = u.store.UpdateJobState(ctx, id, StateFailedRecoverable, "drive_error", "failed to generate Drive file ID")
-			return nil, err
+			return nil, retry.fail(ctx, err)
 		}
 		if err := u.store.SaveRemoteFileID(ctx, id, fileID); err != nil {
 			return nil, err
@@ -103,154 +103,46 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 		},
 	}
 
-	// Step 2: Zero-byte upload path (no transfer chunks).
-	if total == 0 {
-		entry, err := u.drive.CreateZeroByteFile(ctx, initReq)
+	run := uploadRun{Uploader: u, retry: retry, req: initReq}
+	approved := job.ErrorCategory == restartApproved
+	if len(job.EncryptedSessionURI) > 0 && !approved {
+		uri, err := u.protector.Unprotect(job.EncryptedSessionURI)
 		if err != nil {
-			_ = u.store.UpdateJobState(ctx, id, StateFailedRecoverable, "drive_error", "zero-byte create failed")
-			return nil, err
+			return nil, errors.Join(err, u.store.UpdateJobState(ctx, id, StateActionRequired, "secret_error", "Failed to decrypt upload session"))
 		}
-		if err := u.store.UpdateJobState(ctx, id, StateVerifying, "", ""); err != nil {
-			return nil, err
+		run.uri = string(uri)
+		result, err := run.probe(ctx, StatePreparing)
+		if err != nil || result.Completed || result.ConfirmedBytes == total {
+			return run.resolve(ctx, StatePreparing, result, err)
 		}
-		if entry.Size != 0 {
-			_ = u.store.UpdateJobState(ctx, id, StateActionRequired, "verification_failed", "remote zero-byte size mismatch")
-			return nil, errors.New("remote zero-byte size mismatch")
-		}
-		if err := u.store.UpdateJobState(ctx, id, StateCompleted, "", ""); err != nil {
-			return nil, err
-		}
-		return entry, nil
-	}
-
-	// Step 3: Resume existing session via probe, or initiate a new resumable session.
-	var sessionURI string
-	offset := job.ConfirmedOffset
-	if len(job.EncryptedSessionURI) > 0 {
-		rawURI, err := u.protector.Unprotect(job.EncryptedSessionURI)
-		if err != nil {
-			_ = u.store.UpdateJobState(ctx, id, StateActionRequired, "secret_error", "failed to decrypt upload session")
-			return nil, err
-		}
-		sessionURI = string(rawURI)
-
-		probeRes, err := u.drive.ProbeUploadSession(ctx, sessionURI, total)
-		if err != nil {
-			if errors.Is(err, drive.ErrSessionExpired) {
-				// Query pre-generated ID to see if final commit actually succeeded.
-				if entry, metaErr := u.drive.GetFileMetadata(ctx, fileID); metaErr == nil && entry.Size == total {
-					_ = u.store.UpdateConfirmedOffset(ctx, id, total, u.now().UTC())
-					_ = u.store.UpdateJobState(ctx, id, StateVerifying, "", "")
-					_ = u.store.UpdateJobState(ctx, id, StateCompleted, "", "")
-					return entry, nil
-				}
-				_ = u.store.UpdateJobState(ctx, id, StateActionRequired, "session_expired", "upload session expired; user approval required to restart")
-				return nil, drive.ErrSessionExpired
-			}
-			_ = u.store.UpdateJobState(ctx, id, StateFailedRecoverable, "network_error", "session probe failed")
-			return nil, err
-		}
-		if probeRes.Completed {
-			_ = u.store.UpdateConfirmedOffset(ctx, id, total, u.now().UTC())
-			_ = u.store.UpdateJobState(ctx, id, StateVerifying, "", "")
-			_ = u.store.UpdateJobState(ctx, id, StateCompleted, "", "")
-			return probeRes.Entry, nil
-		}
-		offset = probeRes.ConfirmedBytes
-		if err := u.store.UpdateConfirmedOffset(ctx, id, offset, u.now().UTC()); err != nil {
-			return nil, err
-		}
+		job.ConfirmedOffset = result.ConfirmedBytes
 	} else {
-		sessionURI, err = u.drive.InitiateResumableUpload(ctx, initReq)
+		if !approved && job.ConfirmedOffset > 0 {
+			return run.resolve(ctx, StatePreparing, drive.ChunkResult{}, drive.ErrSessionExpired)
+		}
+		entry, err := run.create(ctx, job.RemoteFileID != "")
 		if err != nil {
-			if errors.Is(err, drive.ErrAlreadyExists) {
-				if entry, metaErr := u.drive.GetFileMetadata(ctx, fileID); metaErr == nil && entry.Size == total {
-					_ = u.store.UpdateConfirmedOffset(ctx, id, total, u.now().UTC())
-					_ = u.store.UpdateJobState(ctx, id, StateVerifying, "", "")
-					_ = u.store.UpdateJobState(ctx, id, StateCompleted, "", "")
-					return entry, nil
-				}
-			}
-			_ = u.store.UpdateJobState(ctx, id, StateFailedRecoverable, "drive_error", "failed to initiate resumable upload")
+			return nil, retry.fail(ctx, err)
+		}
+		if entry != nil || total == 0 {
+			return run.complete(ctx, entry)
+		}
+		ct, err := u.protector.Protect([]byte(run.uri))
+		if err != nil {
+			return nil, errors.Join(err, u.store.UpdateJobState(ctx, id, StateActionRequired, "secret_error", "Failed to encrypt upload session"))
+		}
+		if err = u.store.SaveEncryptedSessionURI(ctx, id, ct, u.now().UTC()); err != nil {
 			return nil, err
 		}
-		ct, err := u.protector.Protect([]byte(sessionURI))
-		if err != nil {
-			_ = u.store.UpdateJobState(ctx, id, StateActionRequired, "secret_error", "failed to encrypt upload session")
-			return nil, err
-		}
-		if err := u.store.SaveEncryptedSessionURI(ctx, id, ct, u.now().UTC()); err != nil {
+		job.ConfirmedOffset = 0
+	}
+	if len(job.EncryptedSessionURI) > 0 || approved {
+		if err = u.store.UpdateConfirmedOffset(ctx, id, job.ConfirmedOffset, u.now().UTC()); err != nil {
 			return nil, err
 		}
 	}
-
-	if err := u.store.UpdateJobState(ctx, id, StateTransferring, "", ""); err != nil {
+	if err = u.store.UpdateJobState(ctx, id, StateTransferring, "", ""); err != nil {
 		return nil, err
 	}
-
-	// Step 4: Sequential bounded chunk PUTs.
-	noProgress := 0
-	for offset < total {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		chunkLen := job.ChunkSize
-		if offset+chunkLen > total {
-			chunkLen = total - offset
-		}
-		var reader io.Reader = io.NewSectionReader(src, offset, chunkLen)
-		activity := beginAttempt(ctx, offset, chunkLen)
-		if activity != nil {
-			reader = bodyReader{Reader: reader, attempt: activity}
-		}
-
-		res, err := u.drive.UploadChunk(ctx, sessionURI, reader, offset, chunkLen, total)
-		if activity != nil {
-			activity.finished.Store(true)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			// On lost final response, reconcile pre-generated ID before failing.
-			if offset+chunkLen == total {
-				if entry, metaErr := u.drive.GetFileMetadata(ctx, fileID); metaErr == nil && entry.Size == total {
-					_ = u.store.UpdateConfirmedOffset(ctx, id, total, u.now().UTC())
-					_ = u.store.UpdateJobState(ctx, id, StateVerifying, "", "")
-					_ = u.store.UpdateJobState(ctx, id, StateCompleted, "", "")
-					return entry, nil
-				}
-			}
-			if errors.Is(err, drive.ErrSessionExpired) {
-				_ = u.store.UpdateJobState(ctx, id, StateActionRequired, "session_expired", "upload session expired during transfer")
-				return nil, err
-			}
-			_ = u.store.UpdateJobState(ctx, id, StateFailedRecoverable, "upload_error", "chunk upload failed")
-			return nil, err
-		}
-
-		if res.Completed {
-			_ = u.store.UpdateConfirmedOffset(ctx, id, total, u.now().UTC())
-			_ = u.store.UpdateJobState(ctx, id, StateVerifying, "", "")
-			_ = u.store.UpdateJobState(ctx, id, StateCompleted, "", "")
-			return res.Entry, nil
-		}
-
-		if res.ConfirmedBytes <= offset {
-			noProgress++
-			if noProgress >= u.maxNoProgress {
-				_ = u.store.UpdateJobState(ctx, id, StateFailedRecoverable, "no_progress", "server acknowledged no forward progress")
-				return nil, errors.New("upload stalled: no forward progress")
-			}
-			continue
-		}
-		noProgress = 0
-		offset = res.ConfirmedBytes
-		if err := u.store.UpdateConfirmedOffset(ctx, id, offset, u.now().UTC()); err != nil {
-			return nil, err
-		}
-	}
-
-	return nil, errors.New("upload loop exited without completion")
+	return run.send(ctx, job, src)
 }
