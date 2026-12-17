@@ -177,3 +177,49 @@ Final commands
     npm.cmd run build -- --outDir <temporary-output-directory>
 
 PASS for nine Go packages, four race-tested packages, eleven UI tests and the TypeScript/Vite build. NOT RUN live Drive, real OAuth, desktop WebView or a dedicated TLS stall. These tests establish local protocol behavior. ID and size checks do not establish content integrity. Next eligible R07 requires separate authorization.
+
+## R07 - Upload integrity and truthful completion
+
+Baseline 79527d2. Windows, loopback Drive HTTP, real manager, worker, migrations and temporary SQLite. Critical crash windows were simulated with SQLite triggers and application reopen. No live accounts.
+
+Failing regression commands before the corresponding fixes
+
+    go test -count=1 -run TestR07 ./internal/app ./internal/transfer
+    go test -run TestR07PartAliasesDestination ./internal/transfer
+    go test -count=1 -run "TestR07DownloadPublication|TestR07Integrity/partialMismatch|TestR05PacedUpload" ./internal/app ./internal/transfer
+    npm.cmd test -- transferEvents.test.tsx
+
+| Criterion | Before and after |
+|---|---|
+| Original source | PASS. A same-size replacement after interruption and a mutation during PUT previously completed. A SHA-256 checkpoint is saved before remote work. Resume checks it before any request. Changes and previously started legacy jobs without a fingerprint require action. Source files remain present. |
+| Completion paths | PASS. Ordinary and zero-byte responses, 409, completed probes, expired sessions and lost responses share verification. ID and size rejection already existed but lacked durable evidence. Wrong parent and bad SHA-256 previously completed. Conflicting partial receipts cannot be overwritten by metadata lookup. Matching SHA-256 and MD5 fallback are covered. |
+| Missing checksums | PASS. Metadata is fetched explicitly when incomplete. Missing checksums previously allowed completion. Both directions now await separate approval, recheck the file, and retain acknowledged_unverified. The UI covers refusal and acceptance. Ordinary resume cannot acknowledge. |
+| Persistence | PASS. A rejected verification write cannot publish a match. A rejected Completed transition after a remote commit or local rename leaves a recoverable job. Reopening the DB and resuming produced one upload create and one data PUT, or one download range in total. |
+| Download publication | PASS. Changed versions including empty files and unrelated same-size targets previously passed. A hard-linked partial file overwrote user bytes before reporting an error. The new check preserves those bytes. Windows MoveFile refuses a competing destination at publication. |
+| Resource use | PASS. The 512 MiB virtual upload passed its existing 16 MiB retained heap delta assertion. This assertion does not measure peak memory. |
+
+Source identity and cost
+
+The worker binds the original content at the first preflight scan. Enqueue records size and modification time. The open handle and current path are compared around each scan. A fresh successful upload normally reads the entire file twice in addition to the PUT reads. Preparation establishes the durable SHA-256 and verification detects changes during transfer. Resumption repeats the scans. SHA-256 and MD5 use one 64 KiB buffer per scan. MD5 is used for Drive compatibility when SHA-256 is unavailable. Existing jobs without any remote work may establish their first fingerprint. A replacement preserving size and modification time before the first scan cannot be distinguished from the selected file by these checks.
+
+The existing job columns store the fingerprint, remote digest, verification level and result, and download finalization intent. No migration was required. Prior progress and transport fixtures now supply digest evidence for successful transfers. Missing-digest scenarios keep their original assertions and additionally check for an approval state.
+
+Final commands
+
+    go test -count=1 ./...
+    go test -race -count=1 ./internal/app ./internal/transfer ./internal/e2e ./internal/platform ./internal/checkpoint ./internal/integrity ./internal/drive
+    npm.cmd test
+    npm.cmd run build -- --outDir <temporary-output-directory>
+    git diff --check 79527d2 HEAD
+
+PASS for nine Go packages, seven race-tested packages, twelve UI tests, TypeScript/Vite build and diff checks. The sandbox denied the hard-link fixture in the first race run. The same command passed with a normal Windows temporary directory.
+
+Changes by commit
+
+- 6b10007 - internal/checkpoint, internal/drive and internal/integrity evidence storage and metadata.
+- ca3baae - internal/transfer upload verification, internal/app worker and manager wiring, upload and internal/e2e fixtures.
+- 8ebe98d - internal/transfer download checks, internal/platform publication and regression tests.
+- 055741b - frontend/src job actions, adapter, status and tests.
+- 954da0c - internal/app/integrity_test.go integration and restart matrix.
+
+NOT RUN live Drive, desktop WebView, forced machine power loss or non-Windows publication. An accepted transfer without a remote digest remains unverified. Next eligible R08 requires separate authorization.
