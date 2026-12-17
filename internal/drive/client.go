@@ -16,26 +16,34 @@ import (
 	"github.com/KnightChaser/gdtm/internal/auth"
 )
 
-const defaultBaseURL = "https://www.googleapis.com/drive/v3"
+const (
+	defaultBaseURL       = "https://www.googleapis.com/drive/v3"
+	defaultUploadBaseURL = "https://www.googleapis.com/upload/drive/v3"
+)
 
 // ErrCrossHostRedirect is returned when a redirect attempts to send credentials to a different host.
 var ErrCrossHostRedirect = errors.New("refusing to follow cross-host redirect with credentials")
 
 // Client implements Google Drive REST API v3 metadata and directory operations.
 type Client struct {
-	BaseURL     string
-	TokenSource auth.TokenSource
-	HTTPClient  *http.Client
+	BaseURL       string
+	UploadBaseURL string
+	TokenSource   auth.TokenSource
+	HTTPClient    *http.Client
 }
 
 // NewClient creates a Drive v3 Client with safe redirect handling.
 func NewClient(ts auth.TokenSource) *Client {
 	return &Client{
-		BaseURL:     defaultBaseURL,
-		TokenSource: ts,
+		BaseURL:       defaultBaseURL,
+		UploadBaseURL: defaultUploadBaseURL,
+		TokenSource:   ts,
 		HTTPClient: &http.Client{
 			Timeout: 30 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.Response != nil && req.Response.StatusCode == http.StatusPermanentRedirect {
+					return http.ErrUseLastResponse
+				}
 				if len(via) > 0 && req.URL.Host != via[0].URL.Host {
 					return ErrCrossHostRedirect
 				}
