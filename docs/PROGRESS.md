@@ -48,7 +48,7 @@
 ### Summary & Decisions
 - **SQLite (`internal/checkpoint`)**: Pure-Go `modernc.org/sqlite v1.29.10` with `WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `PRAGMA quick_check` on open (non-destructive on corrupt DB), versioned `schema_migrations`, explicit transactions (`WithTx`), `int64` offsets/sizes, and `RecoverInterruptedJobs` resetting active states to `Paused`.
 - **State Machine & Job (`internal/transfer`)**: Implemented `Job` struct (with `EncryptedSessionURI` excluded from JSON and `String()`) and `ValidateTransition` enforcing §5.1.
-- **Windows Security & Instance Guard (`internal/platform`)**: Implemented `DPAPIProtector` (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`), `AcquireInstanceGuard` (`CreateMutex` + `ERROR_ALREADY_EXISTS`), and `AppDataDir()` (`%LOCALAPPDATA%\DriveTransferManager`).
+- **Windows Security & Instance Guard (`internal/platform`)**: Implemented `DPAPIProtector` (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`), `AcquireInstanceGuard` (`CreateMutex` + `ERROR_ALREADY_EXISTS`), and `AppDataDir()` (`%LOCALAPPDATA%\gdtm`).
 - **Verification**:
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (including native Windows DPAPI round-trip, single-instance guard, 300 GiB / 5 TiB round-trip, invalid transition rejection, transaction rollback, crash recovery, no-plaintext-secrets scan, and corrupt/unavailable DB handling)
