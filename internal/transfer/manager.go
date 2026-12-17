@@ -26,6 +26,7 @@ type Manager struct {
 	queue        []JobID
 	activeID     JobID
 	activeCancel context.CancelFunc
+	activeDone   chan struct{}
 	runner       RunnerFunc
 	onSnapshot   func(TelemetrySnapshot)
 	emitInterval time.Duration
@@ -145,6 +146,45 @@ func (m *Manager) Cancel(_ context.Context, id JobID) error {
 	return nil
 }
 
+// CancelAndWait cancels the job (if present in memory) and waits for any active worker to exit.
+func (m *Manager) CancelAndWait(ctx context.Context, id JobID) error {
+	m.mu.Lock()
+	var doneCh chan struct{}
+	if m.activeID == id && m.activeCancel != nil {
+		if j, ok := m.jobs[id]; ok {
+			j.State = StateCancelling
+		}
+		cancel := m.activeCancel
+		doneCh = m.activeDone
+		m.mu.Unlock()
+		cancel()
+		if doneCh != nil {
+			select {
+			case <-doneCh:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	if j, ok := m.jobs[id]; ok && !IsTerminal(j.State) {
+		j.State = StateCancelled
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// Remove deletes a job from the in-memory queue/map after cancelling it if active.
+func (m *Manager) Remove(ctx context.Context, id JobID) error {
+	if err := m.CancelAndWait(ctx, id); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.jobs, id)
+	m.mu.Unlock()
+	return nil
+}
+
 // GetJob returns a copy of the job state.
 func (m *Manager) GetJob(id JobID) (*Job, bool) {
 	m.mu.Lock()
@@ -212,9 +252,11 @@ func (m *Manager) dequeueNext() *Job {
 
 func (m *Manager) runOne(job *Job) {
 	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
 	m.mu.Lock()
 	m.activeID = job.ID
 	m.activeCancel = cancel
+	m.activeDone = doneCh
 	m.mu.Unlock()
 
 	m.emitSnapshot(job.ID, StateTransferring, job.ConfirmedOffset, job.TotalBytes, true)
@@ -232,6 +274,8 @@ func (m *Manager) runOne(job *Job) {
 	m.mu.Lock()
 	m.activeID = ""
 	m.activeCancel = nil
+	m.activeDone = nil
+	close(doneCh)
 	if cur, ok := m.jobs[job.ID]; ok {
 		switch {
 		case cur.State == StatePausing:

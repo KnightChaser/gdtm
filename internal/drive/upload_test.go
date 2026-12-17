@@ -79,3 +79,25 @@ func TestUploadChunk308And404And300GiBHeaders(t *testing.T) {
 		t.Fatalf("probe Content-Range = %q, want bytes */322122547200", gotContentRange)
 	}
 }
+
+func TestAbortUploadSession(t *testing.T) {
+	ctx := context.Background()
+	var deleted bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleted = true
+			w.WriteHeader(499)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	defer srv.Close()
+
+	client := NewClient(staticTokenSource("tok"))
+	if err := client.AbortUploadSession(ctx, srv.URL+"/session/1"); err != nil {
+		t.Fatalf("AbortUploadSession() error = %v", err)
+	}
+	if !deleted {
+		t.Fatal("expected DELETE request to session URI")
+	}
+}

@@ -280,6 +280,49 @@ func (s *SQLiteStore) UpdateJobState(ctx context.Context, id transfer.JobID, to 
 	})
 }
 
+// CancelJobRecord transitions any non-terminal job to Cancelled inside a transaction.
+func (s *SQLiteStore) CancelJobRecord(ctx context.Context, id transfer.JobID) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var currentRaw string
+		err := tx.QueryRowContext(ctx, `SELECT state FROM jobs WHERE id = ?;`, string(id)).Scan(&currentRaw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		current := transfer.State(currentRaw)
+		if current == transfer.StateCancelled {
+			return nil
+		}
+		if current == transfer.StateCompleted {
+			return fmt.Errorf("%w: cannot cancel completed job", transfer.ErrInvalidTransition)
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE jobs SET state = ?, updated_at = ? WHERE id = ?;
+		`, string(transfer.StateCancelled), time.Now().UnixNano(), string(id))
+		return err
+	})
+}
+
+// DeleteJob permanently removes a job record from SQLite.
+func (s *SQLiteStore) DeleteJob(ctx context.Context, id transfer.JobID) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?;`, string(id))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 // UpdateConfirmedOffset atomically updates confirmed_offset and checkpoint_at after validating bounds.
 func (s *SQLiteStore) UpdateConfirmedOffset(ctx context.Context, id transfer.JobID, offset int64, checkpointAt time.Time) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {

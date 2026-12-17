@@ -164,3 +164,23 @@ func FormatIntWithGrouping(n int64, grouping bool) string {
 	}
 	return b.String()
 }
+
+// FormatSize formats a single byte count using the selected unit system (e.g. "64 MiB").
+func FormatSize(bytes int64, unitSystem UnitSystem, precision int) string {
+	base := 1024.0
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	if unitSystem == UnitSI {
+		base = 1000.0
+		units = []string{"B", "kB", "MB", "GB", "TB"}
+	}
+	idx := 0
+	val := float64(bytes)
+	for idx < len(units)-1 && val >= base {
+		val /= base
+		idx++
+	}
+	if idx == 0 {
+		return fmt.Sprintf("%d %s", bytes, units[0])
+	}
+	return fmt.Sprintf("%.*f %s", precision, val, units[idx])
+}

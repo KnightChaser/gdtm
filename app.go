@@ -390,21 +390,78 @@ func (a *App) PauseJob(id string) error {
 	return a.manager.Pause(context.Background(), transfer.JobID(id))
 }
 
-// ResumeJob resumes a paused or failed job by ID.
+// ResumeJob resumes a paused or failed job by ID, re-hydrating from SQLite if needed.
 func (a *App) ResumeJob(id string) error {
-	if a.manager == nil {
+	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
 	a.estimator.Reset()
-	return a.manager.Resume(context.Background(), transfer.JobID(id))
+	jobID := transfer.JobID(id)
+	if err := a.manager.Resume(context.Background(), jobID); err == nil {
+		return nil
+	}
+	job, err := a.store.GetJob(context.Background(), jobID)
+	if err != nil {
+		return err
+	}
+	if job.State != transfer.StatePaused && job.State != transfer.StateFailedRecoverable && job.State != transfer.StateActionRequired {
+		return transfer.ErrInvalidTransition
+	}
+	if err := a.store.UpdateJobState(context.Background(), jobID, transfer.StateQueued, "", ""); err != nil {
+		return err
+	}
+	job.State = transfer.StateQueued
+	return a.manager.Enqueue(job)
 }
 
-// CancelJob cancels a job by ID.
+// CancelJob cancels a job, aborts any incomplete remote upload session, and persists Cancelled.
 func (a *App) CancelJob(id string) error {
-	if a.manager == nil {
+	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
-	return a.manager.Cancel(context.Background(), transfer.JobID(id))
+	ctx := context.Background()
+	jobID := transfer.JobID(id)
+	if err := a.manager.CancelAndWait(ctx, jobID); err != nil {
+		return err
+	}
+	job, err := a.store.GetJob(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if job.Direction == transfer.DirectionUpload && job.State != transfer.StateCompleted && len(job.EncryptedSessionURI) > 0 && a.driveCli != nil {
+		if rawURI, decErr := a.protector.Unprotect(job.EncryptedSessionURI); decErr == nil {
+			abortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_ = a.driveCli.AbortUploadSession(abortCtx, string(rawURI))
+			cancel()
+		}
+	}
+	return a.store.CancelJobRecord(ctx, jobID)
+}
+
+// RemoveJob permanently removes a job from the queue/history, aborting any incomplete remote upload
+// session and deleting any incomplete local .part file (never deleting completed or source files).
+func (a *App) RemoveJob(id string) error {
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	ctx := context.Background()
+	jobID := transfer.JobID(id)
+	job, err := a.store.GetJob(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if !transfer.IsTerminal(job.State) {
+		if err := a.CancelJob(id); err != nil {
+			return err
+		}
+	}
+	if job.Direction == transfer.DirectionDownload && job.State != transfer.StateCompleted && job.PartPath != "" {
+		if rmErr := os.Remove(job.PartPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return rmErr
+		}
+	}
+	_ = a.manager.Remove(ctx, jobID)
+	return a.store.DeleteJob(ctx, jobID)
 }
 
 // GetPreferences returns the current user preferences.
@@ -502,7 +559,7 @@ func (a *App) toJobView(j *transfer.Job) JobView {
 		FractionText:       metrics.FormatFraction(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.BytePrecision),
 		SpeedText:          metrics.FormatSpeed(bps, p.SpeedUnit, p.SpeedPrecision),
 		ETAText:            metrics.FormatETA(j.TotalBytes-j.ConfirmedOffset, bps, p.ETAFormat),
-		ChunkSizeText:      metrics.FormatFraction(j.ChunkSize, j.ChunkSize, p.UnitSystem, 0),
+		ChunkSizeText:      metrics.FormatSize(j.ChunkSize, p.UnitSystem, 0),
 		ChunksText:         fmt.Sprintf("%d / %d", metrics.CompletedChunks(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize), metrics.TotalChunks(j.TotalBytes, j.ChunkSize)),
 		CurrentChunkText:   metrics.CurrentChunk(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, completed),
 		CheckpointText:     cpText,

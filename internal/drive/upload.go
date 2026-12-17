@@ -258,3 +258,31 @@ func (c *Client) doUploadPUT(req *http.Request, total int64) (ChunkResult, error
 		return ChunkResult{}, fmt.Errorf("upload put error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 }
+
+// AbortUploadSession sends DELETE to a resumable upload session URI to discard incomplete remote chunks.
+// Google Drive responds with 499 (Client Closed Request), 200, 204, 404, or 410 when aborted/gone.
+func (c *Client) AbortUploadSession(ctx context.Context, sessionURI string) error {
+	if sessionURI == "" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, sessionURI, http.NoBody)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = 0
+	req.Header.Set("Content-Length", "0")
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent, http.StatusNotFound, http.StatusGone, 499:
+		return nil
+	default:
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("abort upload session failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+}

@@ -255,3 +255,39 @@ func TestCorruptAndUnavailableDB(t *testing.T) {
 		t.Fatal("expected Open() in missing directory to fail")
 	}
 }
+
+func TestCancelJobRecordAndDeleteJob(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t)
+
+	now := time.Now().UTC()
+	job := &transfer.Job{
+		ID:           "job-del",
+		Direction:    transfer.DirectionUpload,
+		AccountID:    "acct-1",
+		LocalPath:    `D:\Backups\del.img`,
+		OriginalName: "del.img",
+		TotalBytes:   1024,
+		ChunkSize:    256,
+		State:        transfer.StatePaused,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CancelJobRecord(ctx, job.ID); err != nil {
+		t.Fatalf("CancelJobRecord() error = %v", err)
+	}
+	got, err := store.GetJob(ctx, job.ID)
+	if err != nil || got.State != transfer.StateCancelled {
+		t.Fatalf("got = (%+v, %v), want Cancelled", got, err)
+	}
+
+	if err := store.DeleteJob(ctx, job.ID); err != nil {
+		t.Fatalf("DeleteJob() error = %v", err)
+	}
+	if _, err := store.GetJob(ctx, job.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetJob() after DeleteJob = %v, want ErrNotFound", err)
+	}
+}
