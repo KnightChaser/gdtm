@@ -34,12 +34,16 @@ type Client struct {
 
 // NewClient creates a Drive v3 Client with safe redirect handling.
 func NewClient(ts auth.TokenSource) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Keep the standard bounded dial and TLS handshake timeouts.
+	transport.ResponseHeaderTimeout = 30 * time.Second
 	return &Client{
 		BaseURL:       defaultBaseURL,
 		UploadBaseURL: defaultUploadBaseURL,
 		TokenSource:   ts,
 		HTTPClient: &http.Client{
-			Timeout: 30 * time.Second,
+			Transport: transport,
+			Timeout:   30 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if req.Response != nil && req.Response.StatusCode == http.StatusPermanentRedirect {
 					return http.ErrUseLastResponse
@@ -258,7 +262,17 @@ func (c *Client) GenerateID(ctx context.Context) (string, error) {
 func (c *Client) doJSON(req *http.Request, out any) error {
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return err
+		if errors.Is(err, ErrCrossHostRedirect) {
+			return ErrCrossHostRedirect
+		}
+		if req.Context().Err() != nil {
+			return req.Context().Err()
+		}
+		return ErrTransient
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		return responseError(resp)
 	}
 	defer resp.Body.Close()
 
@@ -266,9 +280,7 @@ func (c *Client) doJSON(req *http.Request, out any) error {
 	if err != nil {
 		return fmt.Errorf("read drive response: %w", err)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("drive api error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
+
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
 			return fmt.Errorf("decode drive response: %w", err)

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -47,19 +49,19 @@ func ParseRangeHeader(hdr string, total int64) (int64, error) {
 	}
 	const prefix = "bytes="
 	if !strings.HasPrefix(hdr, prefix) {
-		return 0, fmt.Errorf("%w: %q", ErrInvalidRange, hdr)
+		return 0, ErrInvalidRange
 	}
 	parts := strings.SplitN(strings.TrimPrefix(hdr, prefix), "-", 2)
-	if len(parts) != 2 {
-		return 0, fmt.Errorf("%w: %q", ErrInvalidRange, hdr)
+	if len(parts) != 2 || strings.Contains(hdr, "+") {
+		return 0, ErrInvalidRange
 	}
 	start, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || start != 0 {
-		return 0, fmt.Errorf("%w: %q", ErrInvalidRange, hdr)
+		return 0, ErrInvalidRange
 	}
 	last, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || last < 0 || (total > 0 && last >= total) {
-		return 0, fmt.Errorf("%w: %q", ErrInvalidRange, hdr)
+	if err != nil || last < 0 || last == math.MaxInt64 || (total > 0 && last >= total) {
+		return 0, ErrInvalidRange
 	}
 	return last + 1, nil
 }
@@ -110,7 +112,7 @@ func (c *Client) InitiateResumableUpload(ctx context.Context, req InitUploadRequ
 
 	resp, err := c.HTTPClient.Do(httpReq)
 	if err != nil {
-		return "", err
+		return "", ErrTransient
 	}
 	defer resp.Body.Close()
 
@@ -118,8 +120,7 @@ func (c *Client) InitiateResumableUpload(ctx context.Context, req InitUploadRequ
 		return "", ErrAlreadyExists
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("initiate upload failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return "", responseError(resp)
 	}
 
 	loc := resp.Header.Get("Location")
@@ -183,19 +184,19 @@ func (c *Client) UploadChunk(ctx context.Context, sessionURI string, r io.Reader
 	if sessionURI == "" {
 		return ChunkResult{}, errors.New("sessionURI must not be empty")
 	}
-	if length <= 0 || offset < 0 || offset+length > total {
+	if length <= 0 || offset < 0 || total <= 0 || offset > total-length {
 		return ChunkResult{}, fmt.Errorf("invalid chunk bounds: offset=%d length=%d total=%d", offset, length, total)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPut, sessionURI, r)
 	if err != nil {
-		return ChunkResult{}, err
+		return ChunkResult{}, ErrRejected
 	}
 	httpReq.ContentLength = length
 	httpReq.Header.Set("Content-Length", strconv.FormatInt(length, 10))
 	httpReq.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, total))
 
-	return c.doUploadPUT(httpReq, total)
+	return c.doUploadPUT(httpReq, total, offset+length)
 }
 
 // ProbeUploadSession queries the server's authoritative confirmed byte offset for sessionURI.
@@ -205,17 +206,25 @@ func (c *Client) ProbeUploadSession(ctx context.Context, sessionURI string, tota
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPut, sessionURI, http.NoBody)
 	if err != nil {
-		return ChunkResult{}, err
+		return ChunkResult{}, ErrRejected
 	}
 	httpReq.ContentLength = 0
 	httpReq.Header.Set("Content-Length", "0")
 	httpReq.Header.Set("Content-Range", fmt.Sprintf("bytes */%d", total))
 
-	return c.doUploadPUT(httpReq, total)
+	return c.doUploadPUT(httpReq, total, total)
 }
 
-func (c *Client) doUploadPUT(req *http.Request, total int64) (ChunkResult, error) {
-	resp, err := c.HTTPClient.Do(req)
+func (c *Client) doUploadPUT(req *http.Request, total, limit int64) (ChunkResult, error) {
+	base, err := url.Parse(c.UploadBaseURL)
+	if err == nil && base.Host != "" && req.URL.Host == base.Host && req.URL.Scheme == base.Scheme {
+		token, err := c.TokenSource.AccessToken(req.Context())
+		if err != nil {
+			return ChunkResult{}, ErrUnauthorized
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.payload(req)
 	if err != nil {
 		return ChunkResult{}, err
 	}
@@ -224,8 +233,8 @@ func (c *Client) doUploadPUT(req *http.Request, total int64) (ChunkResult, error
 	switch resp.StatusCode {
 	case http.StatusPermanentRedirect: // 308 Resume Incomplete
 		confirmed, err := ParseRangeHeader(resp.Header.Get("Range"), total)
-		if err != nil {
-			return ChunkResult{}, err
+		if err != nil || confirmed > limit || len(resp.Header.Values("Range")) > 1 {
+			return ChunkResult{}, ErrInvalidRange
 		}
 		return ChunkResult{
 			Completed:      false,
@@ -234,17 +243,17 @@ func (c *Client) doUploadPUT(req *http.Request, total int64) (ChunkResult, error
 	case http.StatusOK, http.StatusCreated:
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
-			return ChunkResult{}, fmt.Errorf("read upload completion: %w", err)
+			return ChunkResult{}, ErrTransient
 		}
 		var f driveFileJSON
 		if len(bytes.TrimSpace(body)) > 0 {
 			if err := json.Unmarshal(body, &f); err != nil {
-				return ChunkResult{}, fmt.Errorf("decode upload completion: %w", err)
+				return ChunkResult{}, ErrTransient
 			}
 		}
 		entry, err := toRemoteEntry(f)
 		if err != nil {
-			return ChunkResult{}, err
+			return ChunkResult{}, ErrTransient
 		}
 		return ChunkResult{
 			Completed:      true,
@@ -254,8 +263,7 @@ func (c *Client) doUploadPUT(req *http.Request, total int64) (ChunkResult, error
 	case http.StatusNotFound, http.StatusGone:
 		return ChunkResult{}, ErrSessionExpired
 	default:
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return ChunkResult{}, fmt.Errorf("upload put error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return ChunkResult{}, responseError(resp)
 	}
 }
 
@@ -267,12 +275,12 @@ func (c *Client) AbortUploadSession(ctx context.Context, sessionURI string) erro
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, sessionURI, http.NoBody)
 	if err != nil {
-		return err
+		return ErrRejected
 	}
 	req.ContentLength = 0
 	req.Header.Set("Content-Length", "0")
 
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := c.payload(req)
 	if err != nil {
 		return err
 	}
@@ -282,7 +290,6 @@ func (c *Client) AbortUploadSession(ctx context.Context, sessionURI string) erro
 	case http.StatusOK, http.StatusNoContent, http.StatusNotFound, http.StatusGone, 499:
 		return nil
 	default:
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("abort upload session failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return responseError(resp)
 	}
 }

@@ -77,10 +77,10 @@ type BrowserOpener func(ctx context.Context, authURL string) error
 
 // Service manages desktop OAuth PKCE sign-in, token refresh, account binding, and disconnect.
 type Service struct {
-	store     SecretStore
-	protector platform.SecretProtector
+	store      SecretStore
+	protector  platform.SecretProtector
 	httpClient *http.Client
-	now       func() time.Time
+	now        func() time.Time
 
 	mu sync.Mutex
 }
@@ -236,6 +236,16 @@ func (s *Service) SignIn(ctx context.Context, openBrowser BrowserOpener, userFet
 
 // AccessToken returns a valid access token, refreshing it if expired.
 func (s *Service) AccessToken(ctx context.Context) (string, error) {
+	return s.accessToken(ctx, false)
+}
+
+// RefreshAccessToken replaces a locally valid token rejected by Drive.
+func (s *Service) RefreshAccessToken(ctx context.Context) error {
+	_, err := s.accessToken(ctx, true)
+	return err
+}
+
+func (s *Service) accessToken(ctx context.Context, force bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -243,7 +253,7 @@ func (s *Service) AccessToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if tok.Valid(s.now()) {
+	if !force && tok.Valid(s.now()) {
 		return tok.AccessToken, nil
 	}
 	if tok.RefreshToken == "" {

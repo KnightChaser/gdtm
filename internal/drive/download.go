@@ -76,7 +76,7 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := c.payload(req)
 	if err != nil {
 		return 0, err
 	}
@@ -110,6 +110,9 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 			return 0, ErrUnexpectedFullResponse
 		}
 		n, err := io.CopyN(w, resp.Body, expectedTotal)
+		if errors.Is(err, io.EOF) {
+			return n, ErrShortRead
+		}
 		if err != nil {
 			return n, err
 		}
@@ -119,7 +122,6 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 		return 0, ErrRangeNotSatisfiable
 
 	default:
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return 0, fmt.Errorf("download range error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return 0, responseError(resp)
 	}
 }
