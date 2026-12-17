@@ -1,0 +1,60 @@
+package app
+
+import (
+	"context"
+	"errors"
+
+	"github.com/KnightChaser/gdtm/internal/checkpoint"
+	"github.com/KnightChaser/gdtm/internal/transfer"
+)
+
+// Keep the original telemetry fields for existing event consumers.
+type transferEvent struct {
+	transfer.TelemetrySnapshot
+	Job *JobView `json:"job,omitempty"`
+}
+
+func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
+	a.estimator.Record(snap.ConfirmedBytes)
+	if a.ctx == nil {
+		return
+	}
+
+	event, err := a.readTransferEvent(snap)
+	if errors.Is(err, checkpoint.ErrNotFound) {
+		// A removed job must not return through a delayed notification.
+		return
+	}
+	if err != nil {
+		// Omit the view to signal a read failure without sending a raw DB error.
+		a.emit(a.ctx, "transfer:snapshot", transferEvent{TelemetrySnapshot: snap})
+		return
+	}
+	a.emit(a.ctx, "transfer:snapshot", event)
+}
+
+// Serialize reads with ListJobs so a delayed response can be compared to
+// events even when a resume probe moves the confirmed offset backwards.
+func (a *App) readTransferEvent(snap transfer.TelemetrySnapshot) (transferEvent, error) {
+	a.viewMu.Lock()
+	defer a.viewMu.Unlock()
+	j, err := a.store.GetJob(context.Background(), snap.JobID)
+	if err != nil {
+		return transferEvent{}, err
+	}
+	view := a.versionedView(j)
+	// The writer may have advanced since the manager queued this event.
+	snap.State = j.State
+	snap.ConfirmedBytes = j.ConfirmedOffset
+	return transferEvent{TelemetrySnapshot: snap, Job: &view}, nil
+}
+
+func (a *App) versionedView(j *transfer.Job) JobView {
+	a.revision++
+	view := a.toJobView(j)
+	view.Revision = a.revision
+	if j.State == transfer.StateActionRequired && j.ErrorCategory == "account_mismatch" {
+		view.AccountResolved = a.authSvc.ValidateAccount(context.Background(), j.AccountID) == nil
+	}
+	return view
+}

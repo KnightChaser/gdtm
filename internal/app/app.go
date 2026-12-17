@@ -46,6 +46,8 @@ type DriveListResult struct {
 
 // JobView is the UI-safe representation of a transfer job with formatted metrics.
 type JobView struct {
+	Revision           uint64  `json:"revision"`
+	AccountResolved    bool    `json:"accountResolved,omitempty"`
 	ID                 string  `json:"id"`
 	Direction          string  `json:"direction"`
 	OriginalName       string  `json:"originalName"`
@@ -73,7 +75,10 @@ type JobView struct {
 
 // App is the Wails-bound application shell.
 type App struct {
+	viewMu    sync.Mutex
+	revision  uint64
 	ctx       context.Context
+	emit      func(context.Context, string, ...any)
 	mu        sync.Mutex
 	cancelMu  sync.Mutex
 	store     *checkpoint.SQLiteStore
@@ -89,6 +94,7 @@ type App struct {
 // NewApp creates a new App instance.
 func NewApp() *App {
 	return &App{
+		emit:      wailsRuntime.EventsEmit,
 		protector: platform.NewDPAPIProtector(),
 		estimator: metrics.NewSpeedEstimator(10*time.Second, time.Now),
 		prefs:     metrics.DefaultPreferences(),
@@ -135,12 +141,7 @@ func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
 			a.prefs = loaded
 		}
 	}
-	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, func(snap transfer.TelemetrySnapshot) {
-		a.estimator.Record(snap.ConfirmedBytes)
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "transfer:snapshot", snap)
-		}
-	})
+	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
 	a.mu.Unlock()
 	return nil
 }
@@ -374,13 +375,15 @@ func (a *App) ListJobs() ([]JobView, error) {
 	if a.store == nil {
 		return nil, nil
 	}
+	a.viewMu.Lock()
+	defer a.viewMu.Unlock()
 	jobs, err := a.store.ListJobs(context.Background())
 	if err != nil {
 		return nil, err
 	}
 	views := make([]JobView, 0, len(jobs))
 	for _, j := range jobs {
-		views = append(views, a.toJobView(j))
+		views = append(views, a.versionedView(j))
 	}
 	return views, nil
 }
