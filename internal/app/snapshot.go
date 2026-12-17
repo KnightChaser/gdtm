@@ -20,8 +20,8 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 	}
 
 	event, err := a.readTransferEvent(snap)
-	if errors.Is(err, checkpoint.ErrNotFound) {
-		// A removed job must not return through a delayed notification.
+	if errors.Is(err, checkpoint.ErrNotFound) || (err == nil && event.Job == nil) {
+		// Removed jobs and superseded transitions have nothing to publish.
 		return
 	}
 	if err != nil {
@@ -41,10 +41,13 @@ func (a *App) readTransferEvent(snap transfer.TelemetrySnapshot) (transferEvent,
 	if err != nil {
 		return transferEvent{}, err
 	}
-	// The writer may have advanced since the manager queued this event.
+	// A later transition has its own FIFO entry. Publishing it here
+	// would duplicate terminal events and expose them before worker exit.
+	if snap.State != j.State {
+		return transferEvent{}, nil
+	}
 	snap.Activity = a.activityFor(j)
 	view := a.versionedView(j, snap.Activity)
-	snap.State = j.State
 	snap.ConfirmedBytes = j.ConfirmedOffset
 	return transferEvent{TelemetrySnapshot: snap, Job: &view}, nil
 }

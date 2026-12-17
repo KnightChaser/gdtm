@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -77,6 +78,9 @@ type JobView struct {
 
 // App is the Wails-bound application shell.
 type App struct {
+	shutdown  sync.Once
+	closing   bool
+	transfers sync.WaitGroup
 	viewMu    sync.Mutex
 	revision  uint64
 	ctx       context.Context
@@ -146,18 +150,34 @@ func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
 	return nil
 }
 
-func Shutdown(a *App, _ context.Context) {
+// Register bridge calls before touching the transfer store. No new Add
+// can race Wait once shutdown closes admission under mu.
+func (a *App) beginTransfer() bool {
 	a.mu.Lock()
-	mgr := a.manager
-	store := a.store
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	if a.closing {
+		return false
+	}
+	a.transfers.Add(1)
+	return true
+}
 
-	if mgr != nil {
-		mgr.Shutdown()
-	}
-	if store != nil {
-		_ = store.Close()
-	}
+func Shutdown(a *App, _ context.Context) {
+	a.shutdown.Do(func() {
+		a.mu.Lock()
+		a.closing = true
+		mgr, store := a.manager, a.store
+		a.mu.Unlock()
+		if mgr != nil {
+			mgr.Shutdown()
+		}
+		a.transfers.Wait()
+		if store != nil {
+			if err := store.Close(); err != nil {
+				log.Printf("Failed to close transfer database: %v", err)
+			}
+		}
+	})
 }
 
 // HealthCheck returns a simple readiness string.
@@ -272,6 +292,11 @@ func (a *App) PickLocalDirectory() (string, error) {
 
 // EnqueueUpload queues a local file for upload to remoteParentID.
 func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
+	if !a.beginTransfer() {
+		return JobView{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+
 	if a.store == nil || a.manager == nil {
 		return JobView{}, errors.New("transfer manager not initialized")
 	}
@@ -310,10 +335,9 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := a.store.CreateJob(context.Background(), job); err != nil {
-		return JobView{}, err
-	}
-	if err := a.manager.Enqueue(job); err != nil {
+	if err := a.manager.EnqueueWithCommit(job, func() error {
+		return a.store.CreateJob(context.Background(), job)
+	}); err != nil {
 		return JobView{}, err
 	}
 	return a.toJobView(job), nil
@@ -321,6 +345,11 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 
 // EnqueueDownload queues a remote Drive file for download into destDir.
 func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
+	if !a.beginTransfer() {
+		return JobView{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+
 	if a.store == nil || a.manager == nil {
 		return JobView{}, errors.New("transfer manager not initialized")
 	}
@@ -363,10 +392,9 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := a.store.CreateJob(context.Background(), job); err != nil {
-		return JobView{}, err
-	}
-	if err := a.manager.Enqueue(job); err != nil {
+	if err := a.manager.EnqueueWithCommit(job, func() error {
+		return a.store.CreateJob(context.Background(), job)
+	}); err != nil {
 		return JobView{}, err
 	}
 	return a.toJobView(job), nil
@@ -374,6 +402,11 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 
 // ListJobs returns all persisted jobs formatted with current preferences.
 func (a *App) ListJobs() ([]JobView, error) {
+	if !a.beginTransfer() {
+		return nil, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+
 	if a.store == nil {
 		return nil, nil
 	}
@@ -390,55 +423,56 @@ func (a *App) ListJobs() ([]JobView, error) {
 	return views, nil
 }
 
-// PauseJob pauses a job by ID.
-func (a *App) PauseJob(id string) error {
-	if a.manager == nil {
-		return errors.New("transfer manager not initialized")
-	}
-	return a.manager.Pause(context.Background(), transfer.JobID(id))
-}
+type transferCommand func(context.Context, transfer.JobID) error
 
-// ResumeJob resumes a paused or failed job by ID, re-hydrating from SQLite if needed.
-func (a *App) ResumeJob(id string) error {
+func (a *App) runCommand(id string, command transferCommand) error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
-	return a.manager.Resume(context.Background(), transfer.JobID(id))
+	return command(context.Background(), transfer.JobID(id))
 }
 
-// RestartExpiredUpload explicitly authorizes a new session for the same Drive ID.
+func (a *App) PauseJob(id string) error { return a.runCommand(id, a.manager.Pause) }
+
+func (a *App) ResumeJob(id string) error { return a.runCommand(id, a.manager.Resume) }
+
+// RestartExpiredUpload authorizes a new session for the same Drive ID.
 func (a *App) RestartExpiredUpload(id string) error {
-	if a.manager == nil || a.store == nil {
-		return errors.New("transfer manager not initialized")
-	}
-	return a.manager.RestartExpiredUpload(context.Background(), transfer.JobID(id))
+	return a.runCommand(id, a.manager.RestartExpiredUpload)
 }
 
 // AcknowledgeUnverified requests revalidation before accepting a missing checksum.
 func (a *App) AcknowledgeUnverified(id string) error {
-	if a.manager == nil || a.store == nil {
-		return errors.New("transfer manager not initialized")
-	}
-	return a.manager.AcknowledgeUnverified(context.Background(), transfer.JobID(id))
+	return a.runCommand(id, a.manager.AcknowledgeUnverified)
 }
 
-// CancelJob cancels a job, aborts any incomplete remote upload session, and persists Cancelled.
 func (a *App) CancelJob(id string) error {
-	if a.manager == nil || a.store == nil {
-		return errors.New("transfer manager not initialized")
-	}
-	// Serialize remote cleanup as well as the durable cancellation.
-	a.cancelMu.Lock()
-	defer a.cancelMu.Unlock()
-	ctx := context.Background()
-	jobID := transfer.JobID(id)
-	if err := a.manager.CancelAndWait(ctx, jobID); err != nil {
+	return a.runCommand(id, func(ctx context.Context, id transfer.JobID) error {
+		a.cancelMu.Lock()
+		defer a.cancelMu.Unlock()
+		_, err := a.cancelAndClean(ctx, id)
 		return err
+	})
+}
+
+// Both callers hold cancelMu until all checkpoint writes have finished.
+// Cancelled can be visible to the UI while the remote DELETE is in flight.
+func (a *App) cancelAndClean(ctx context.Context, id transfer.JobID) (*transfer.Job, error) {
+	if err := a.manager.CancelAndWait(ctx, id); err != nil {
+		return nil, err
 	}
-	job, err := a.store.GetJob(ctx, jobID)
+	job, err := a.store.GetJob(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return job, a.abortIncomplete(ctx, job)
+}
+
+func (a *App) abortIncomplete(ctx context.Context, job *transfer.Job) error {
 	if job.Direction != transfer.DirectionUpload || job.State != transfer.StateCancelled || len(job.EncryptedSessionURI) == 0 {
 		return nil
 	}
@@ -452,38 +486,32 @@ func (a *App) CancelJob(id string) error {
 		return errors.New("job cancelled; remote cleanup failed")
 	}
 	// Clear only after successful cleanup so a failed abort remains retryable.
-	if err = a.store.SaveEncryptedSessionURI(ctx, jobID, nil, time.Now().UTC()); err != nil {
+	if err = a.store.SaveEncryptedSessionURI(ctx, job.ID, nil, time.Now().UTC()); err != nil {
 		return errors.Join(transfer.ErrRecoveryRequired, err)
 	}
 	return nil
 }
 
-// RemoveJob permanently removes a job from the queue/history, aborting any incomplete remote upload
-// session and deleting any incomplete local .part file (never deleting completed or source files).
+// RemoveJob preserves the original upload source and completed downloads.
 func (a *App) RemoveJob(id string) error {
-	if a.manager == nil || a.store == nil {
-		return errors.New("transfer manager not initialized")
-	}
-	ctx := context.Background()
-	jobID := transfer.JobID(id)
-	job, err := a.store.GetJob(ctx, jobID)
+	return a.runCommand(id, a.removeJob)
+}
+
+func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {
+	a.cancelMu.Lock()
+	defer a.cancelMu.Unlock()
+	job, err := a.cancelAndClean(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !transfer.IsTerminal(job.State) {
-		if err := a.CancelJob(id); err != nil {
+	if job.Direction == transfer.DirectionDownload && job.State != transfer.StateCompleted && job.PartPath != "" {
+		if err := os.Remove(job.PartPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	if job.Direction == transfer.DirectionDownload && job.State != transfer.StateCompleted && job.PartPath != "" {
-		if rmErr := os.Remove(job.PartPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return rmErr
-		}
-	}
-	if err := a.manager.Remove(ctx, jobID); err != nil {
-		return err
-	}
-	return a.store.DeleteJob(ctx, jobID)
+	return a.manager.RemoveWithCommit(ctx, id, func() error {
+		return a.store.DeleteJob(ctx, id)
+	})
 }
 
 // GetPreferences returns the current user preferences.
