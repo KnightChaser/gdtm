@@ -17,7 +17,7 @@
 | T07 | Transfer queue, control and metrics | Done | `internal/metrics` (300 GiB fixture, estimator, preferences), `internal/transfer/manager.go` (FIFO, 4 Hz) |
 | T08 | Desktop UI and preferences | Done | `app.go` Wails bindings, React/TS UI (`Transfers`, `Google Drive`, `History`, `Settings`) |
 | T09 | Failure injection and acceptance testing | Done | `internal/e2e` chaos suite, `go test -race`, 512 MiB streaming benchmark (`0.17 MiB` delta, `221.63 MiB/s`) |
-| T10 | Windows packaging and documentation | Pending | Awaiting authorization |
+| T10 | Windows packaging and documentation | Done | `scripts/package.ps1`, `wails.json` metadata, `docs/` guides & `v0.1.0` release notes |
 
 ---
 
@@ -139,3 +139,11 @@
 - **E2E & Chaos Suite (`internal/e2e`)**: Built stateful mock Drive HTTP server with fault injection and bounded streaming sink, testing real SQLite + Windows DPAPI + `drive.Client` + `Uploader`/`Downloader`/`Manager` across Unicode/duplicate names, network cut & restart recovery, HTTP 429/503 retries, 401/permission/ENOSPC non-retryables, malformed 308/206/200/short responses, source mutation, failed DB tx rollback, session expiry, dropped final 200 reconciliation, missing checksums (`size_only`), graceful shutdown, and a 512 MiB virtual-source memory/throughput test.
 - **Metrics**: Uninstrumented 512 MiB virtual upload (64 MiB chunks): `221.63 MiB/s`, incremental heap delta `0.17 MiB` (`< 16 MiB` target). Under `-race`: `38.53 MiB/s`, delta `0.00 MiB`.
 - **Report**: Full details recorded in [docs/T09_TEST_REPORT.md](T09_TEST_REPORT.md).
+
+---
+
+## T10 — Windows packaging and documentation (2026-12-17)
+
+### Summary & Decisions
+- **Packaging (`wails.json`, `scripts/package.ps1`)**: Added Windows product metadata (`0.1.0`, no assumed open-source license) and reproducible `scripts/package.ps1` (`wails build -clean -platform windows/amd64 -ldflags "-s -w"` + `SHA256SUMS.txt`, optional `-Installer` for NSIS).
+- **Documentation (`docs/`, `README.md`)**: Added `OAUTH_SETUP.md`, `USER_GUIDE.md`, `SECURITY.md`, `THIRD_PARTY_LICENSES.md`, and `RELEASE_NOTES.md`.

@@ -54,3 +54,19 @@ This builds `frontend/dist/` and compiles `build/bin/gdtm.exe` via `wails build`
 ```powershell
 wails dev
 ```
+
+### Package for Windows x64
+```powershell
+./scripts/package.ps1
+```
+This runs `npm ci && npm run build`, builds `build/bin/gdtm.exe` via `wails build -clean -platform windows/amd64 -ldflags "-s -w"`, and writes `build/bin/SHA256SUMS.txt`. Pass `-Installer` if NSIS (`makensis`) is installed.
+
+## Documentation
+
+- [OAuth Setup Guide](docs/OAUTH_SETUP.md)
+- [User Guide](docs/USER_GUIDE.md)
+- [Security Model](docs/SECURITY.md)
+- [Third-Party Licenses](docs/THIRD_PARTY_LICENSES.md)
+- [Release Notes (v0.1.0)](docs/RELEASE_NOTES.md)
+- [T09 Test Report](docs/T09_TEST_REPORT.md)
+- [Project Progress](docs/PROGRESS.md)
