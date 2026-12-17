@@ -146,3 +146,34 @@ Final commands (all exit 0)
 Nine Go packages and ten frontend tests passed. Changes cover internal/transfer (instrumentation, manager, snapshots and tests), internal/metrics (estimator, formatting and tests), internal/app (views, snapshots and integration tests), frontend/src (App, styles, types and tests) and this log.
 
 NOT RUN real Drive or desktop WebView, full 300 GiB transfer or production checksum enforcement. The local read rate does not establish remote acceptance. R07 verification work remains separate. Next eligible R06 requires authorization.
+
+## R06 - Timeouts, retries and session reconciliation
+
+Baseline ff0a0d0. Local Windows tests used loopback HTTP, real app workers and temporary SQLite. The focused fault matrix uses 12 bytes in 4-byte chunks for exact boundaries. The existing 10 MiB + 17 B integration matrix remains in the full suite.
+
+Before each repair, the following targeted commands exposed failures.
+
+    go test -count=1 -run "^TestR06" ./internal/drive
+    go test -count=1 -run "^TestR06" ./internal/app
+    go test -run TestR06 ./internal/transfer
+    go test -run "TestR06Sessions/init|TestR06DownloadStall" ./internal/drive ./internal/app
+    npm.cmd test -- transferEvents.test.tsx
+
+| Criterion | Evidence |
+|---|---|
+| Continuous and idle I/O | PASS. The total deadline stopped a 32-byte response at 30 bytes after 30.000 s and a scaled response at 5/9. All bytes now arrive over 31 s. Scaled PUT and GET exceed their idle budgets while active. Stalled response bodies cancel. An internal download timeout previously appeared as user cancellation. Metadata retains a 30 s total limit. |
+| Bounds and secrecy | PASS. Signed, overflowing and beyond-request acknowledgements previously passed. Invalid ranges, URI parsing, status bodies and stalled PUTs now return safe errors. Missing Range can move the checkpoint back after a probe. Three stalled acknowledgements stop the loop. |
+| Recovery | PASS. Interrupted PUTs previously failed without a probe. Before, partial and full acceptance, lost final reply, rollback, 429 with a one-second floor, 503 and rate-limited 403 now recover with one generated ID and one session. Persistent disconnects exhaust retries, then database reopen and resume skip the confirmed prefix. The outage fixture now stays down until reopen to exercise exhaustion. Partial download retries truncate, sync and seek before writing again. |
+| Auth and cancellation | PASS. Previously 401 at initiation or PUT did not refresh. One refresh per run now covers both. Repeated rejection, permission and quota route to distinct action categories. Cancel interrupts a 30 s backoff without another PUT. SQLite records the wait count. |
+| Expiry | PASS. Previously the expired PUT skipped lookup and no restart control existed. Four bytes remain confirmed until approval. Ordinary resume is rejected. Two lookups guard expiry and approved restart. Only that case creates two sessions for one ID. Existing committed-expiry coverage reconciles without a new create. Declining the UI prompt makes no call. |
+
+Implementation commits 9f7f2e6 (internal/auth and internal/drive), a52cda4 (internal/app, internal/checkpoint, internal/e2e and internal/transfer), 6635cc0 (frontend/src). Separate upload-run and retry helpers keep POST, PUT and read replay rules distinct. Read and create retries use up to three retries with jitter. Server hints over 60 seconds stop automatic retry. Idle monitoring tracks transport body reads, which can include buffering.
+
+Final commands
+
+    go test -count=1 ./...
+    go test -race -count=1 ./internal/drive ./internal/transfer ./internal/app ./internal/e2e
+    npm.cmd test
+    npm.cmd run build -- --outDir <temporary-output-directory>
+
+PASS for nine Go packages, four race-tested packages, eleven UI tests and the TypeScript/Vite build. NOT RUN live Drive, real OAuth, desktop WebView or a dedicated TLS stall. These tests establish local protocol behavior. ID and size checks do not establish content integrity. Next eligible R07 requires separate authorization.
