@@ -223,3 +223,42 @@ Changes by commit
 - 954da0c - internal/app/integrity_test.go integration and restart matrix.
 
 NOT RUN live Drive, desktop WebView, forced machine power loss or non-Windows publication. An accepted transfer without a remote digest remains unverified. Next eligible R08 requires separate authorization.
+
+## R08 - Concurrency and shutdown
+
+Baseline a42efca. Windows tests use Go synctest, controlled callbacks, temporary SQLite, real application workers and a loopback upload server. Existing code already removed a queue entry and registered its active execution under one mutex. The worker checked stopped on each dequeue. Neither duplicate dispatch nor a post-cancellation unlocked job read was reproduced. The interrupt waiter reads the execution result after done closes. These synchronization points remain in place.
+
+Reproduction commands, run before the corresponding repairs
+
+    go test -count=1 -run TestR08 ./internal/transfer
+    go test -count=1 -run TestR08 ./internal/app
+    go test -run TestR08DelayedNotifications ./internal/app
+    go test -run TestR08ShutdownStopsTransportBeforeWrite ./internal/transfer
+    go test -count=1 -run TestR08RemoveDuringAbort ./internal/app
+    npm.cmd test -- transferEvents.test.tsx
+
+| Criterion | Evidence |
+|---|---|
+| Worker and publisher lifetime | PASS. A blocked command publisher outlived Shutdown. A synchronous callback pausing its worker exceeded its deadline. A single asynchronous FIFO now runs outside the dispatch mutex. Shutdown closes admission, cancels the active context before a slow pause write, then joins worker, timers, publishers and admitted bridge calls before SQLite closes. Concurrent shutdown callers share one close. |
+| Pause, resume and cancel | PASS. Four pause/resume cycles with competing resumes reject duplicate admission. Delayed progress from a retired execution cannot advance its successor. Four cancellation callers and three shutdown callers converge without double close. |
+| Removal and event order | PASS. Removal previously overtook a committed runner and the job returned. Pending Queued and Cancelled events also survived removal. Removal now joins the writer, commits deletion under the manager lock and drops pending events. A callback already in progress may finish. A delayed DB read originally reported four completions for one job. Superseded state notifications are now dropped. |
+| Remote cleanup | PASS. A held session DELETE allowed removal to delete the checkpoint before cleanup, producing record not found. Cancel and remove now serialize session cleanup through the final write. |
+| Shutdown and restart | PASS. A stopped manager previously left a rejected upload queued in SQLite. Enqueue and initial persistence now share one admission decision. One held PUT and two queued uploads produced one session and one PUT. Concurrent shutdown cancelled the request. Reopening SQLite returned three paused jobs at offset zero. |
+| UI removal | PASS. A refresh after removal previously restored a stale active card. Both list and event paths now exclude removed IDs. |
+
+Final commands
+
+    go test -race -count=50 -timeout 240s -run "^Test(R08|R04SnapshotPayload)" ./internal/app ./internal/transfer
+    go test -count=1 ./...
+    go test -race -count=1 ./...
+    npm.cmd test
+    npm.cmd run build -- --outDir <temporary-output-directory>
+    git diff --check a42efca HEAD
+
+PASS for 50 race-instrumented repetitions of the targeted tests, all nine Go test packages with and without race instrumentation, thirteen frontend tests, TypeScript/Vite build and diff checks.
+
+- 4fafe74 - frontend/src/useTransferJobs.ts and transferEvents.test.tsx.
+- 93d75ea - internal/transfer manager, FIFO delivery and shutdown tests.
+- 3e29dbe - internal/app transfer commands, snapshot filtering and SQLite/HTTP integration tests.
+
+NOT RUN live Drive, desktop WebView or forced process termination. Orderly shutdown assumes the event sink eventually returns. The tests establish behavior for the exercised schedules. Next eligible R09 requires separate authorization.
