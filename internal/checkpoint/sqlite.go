@@ -392,17 +392,17 @@ func (s *SQLiteStore) SaveRemoteFileID(ctx context.Context, id transfer.JobID, r
 	})
 }
 
-// RecoverInterruptedJobs resets any active in-flight states to Paused on startup.
+// RecoverInterruptedJobs pauses stranded jobs and finishes pending cancellations atomically.
 func (s *SQLiteStore) RecoverInterruptedJobs(ctx context.Context) (int64, error) {
 	var affected int64
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `
 			UPDATE jobs
-			SET state = ?, updated_at = ?
-			WHERE state IN (?, ?, ?, ?, ?, ?);
-		`,
-			string(transfer.StatePaused),
-			time.Now().UnixNano(),
+			SET state = CASE WHEN state = ? THEN ? ELSE ? END, updated_at = ?
+ WHERE state IN (?, ?, ?, ?, ?, ?, ?);
+ `,
+			string(transfer.StateCancelling), string(transfer.StateCancelled),
+			string(transfer.StatePaused), time.Now().UnixNano(), string(transfer.StateQueued),
 			string(transfer.StatePreparing),
 			string(transfer.StateTransferring),
 			string(transfer.StateRetryWaiting),

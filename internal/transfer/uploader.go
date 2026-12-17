@@ -192,8 +192,6 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 	noProgress := 0
 	for offset < total {
 		if err := ctx.Err(); err != nil {
-			_ = u.store.UpdateJobState(ctx, id, StatePausing, "", "")
-			_ = u.store.UpdateJobState(ctx, id, StatePaused, "", "")
 			return nil, err
 		}
 
@@ -205,6 +203,9 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 
 		res, err := u.drive.UploadChunk(ctx, sessionURI, reader, offset, chunkLen, total)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			// On lost final response, reconcile pre-generated ID before failing.
 			if offset+chunkLen == total {
 				if entry, metaErr := u.drive.GetFileMetadata(ctx, fileID); metaErr == nil && entry.Size == total {

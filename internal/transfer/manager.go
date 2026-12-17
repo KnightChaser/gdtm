@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -19,32 +20,55 @@ type TelemetrySnapshot struct {
 	Timestamp      time.Time `json:"timestamp"`
 }
 
-// Manager coordinates a FIFO queue with a single active worker and throttled snapshots.
+// LifecycleStore keeps protocol checkpoints independent of scheduling.
+type LifecycleStore interface {
+	GetJob(context.Context, JobID) (*Job, error)
+	UpdateJobState(context.Context, JobID, State, string, string) error
+}
+
+var ErrRecoveryRequired = errors.New("transfer state unavailable; recovery required")
+
+type execution struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	id     JobID
+	result State
+	err    error
+}
+
+// Manager serializes lifecycle decisions with dispatch. Never wait for a
+// worker under mu. Each execution has its own cancellation and completion.
 type Manager struct {
 	mu           sync.Mutex
 	jobs         map[JobID]*Job
 	queue        []JobID
-	activeID     JobID
-	activeCancel context.CancelFunc
-	activeDone   chan struct{}
+	active       *execution
+	store        LifecycleStore
+	validate     func(context.Context, string) error
+	stopped      bool
 	runner       RunnerFunc
 	onSnapshot   func(TelemetrySnapshot)
 	emitInterval time.Duration
 	lastEmit     time.Time
 	now          func() time.Time
-
-	notifyCh chan struct{}
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
+	notifyCh     chan struct{}
+	stopCh       chan struct{}
+	wg           sync.WaitGroup
 }
 
-// NewManager creates and starts a single-worker transfer Manager.
-func NewManager(runner RunnerFunc, onSnapshot func(TelemetrySnapshot)) *Manager {
+func NewManager(runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
+	return NewPersistentManager(nil, nil, runner, sink)
+}
+
+func NewPersistentManager(store LifecycleStore, validate func(context.Context, string) error, runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
 	m := &Manager{
 		jobs:         make(map[JobID]*Job),
+		store:        store,
+		validate:     validate,
 		runner:       runner,
-		onSnapshot:   onSnapshot,
-		emitInterval: 250 * time.Millisecond, // ~4 Hz
+		onSnapshot:   sink,
+		emitInterval: 250 * time.Millisecond,
 		now:          time.Now,
 		notifyCh:     make(chan struct{}, 1),
 		stopCh:       make(chan struct{}),
@@ -54,127 +78,184 @@ func NewManager(runner RunnerFunc, onSnapshot func(TelemetrySnapshot)) *Manager 
 	return m
 }
 
-// Enqueue adds a job to the FIFO queue.
+func (m *Manager) publish(j Job) {
+	m.emitSnapshot(j.ID, j.State, j.ConfirmedOffset, j.TotalBytes, true)
+}
+
 func (m *Manager) Enqueue(job *Job) error {
 	if job == nil || job.ID == "" {
-		return errors.New("job and job.ID must not be empty")
+		return errors.New("missing job ID")
+	}
+	j := *job
+	if j.State == "" {
+		j.State = StateQueued
 	}
 	m.mu.Lock()
-	cp := *job
-	if cp.State == "" {
-		cp.State = StateQueued
-	}
-	m.jobs[cp.ID] = &cp
-	m.queue = append(m.queue, cp.ID)
-	m.mu.Unlock()
-
-	m.emitSnapshot(cp.ID, cp.State, cp.ConfirmedOffset, cp.TotalBytes, true)
-	m.signal()
-	return nil
-}
-
-// Pause requests pausing an active or queued job.
-func (m *Manager) Pause(_ context.Context, id JobID) error {
-	m.mu.Lock()
-	j, ok := m.jobs[id]
-	if !ok {
-		m.mu.Unlock()
-		return errors.New("job not found")
-	}
-	if IsTerminal(j.State) || j.State == StatePaused {
-		m.mu.Unlock()
-		return nil
-	}
-	if m.activeID == id && m.activeCancel != nil {
-		j.State = StatePausing
-		cancel := m.activeCancel
-		m.mu.Unlock()
-		cancel()
-		m.emitSnapshot(id, StatePausing, j.ConfirmedOffset, j.TotalBytes, true)
-		return nil
-	}
-	j.State = StatePaused
-	m.mu.Unlock()
-	m.emitSnapshot(id, StatePaused, j.ConfirmedOffset, j.TotalBytes, true)
-	return nil
-}
-
-// Resume re-queues a Paused or FailedRecoverable job.
-func (m *Manager) Resume(_ context.Context, id JobID) error {
-	m.mu.Lock()
-	j, ok := m.jobs[id]
-	if !ok {
-		m.mu.Unlock()
-		return errors.New("job not found")
-	}
-	if j.State != StatePaused && j.State != StateFailedRecoverable && j.State != StateActionRequired {
+	if m.stopped || m.jobs[j.ID] != nil || j.State != StateQueued {
 		m.mu.Unlock()
 		return ErrInvalidTransition
 	}
-	j.State = StateQueued
-	m.queue = append(m.queue, id)
+	cp := j
+	m.jobs[j.ID] = &cp
+	m.queue = append(m.queue, j.ID)
 	m.mu.Unlock()
-
-	m.emitSnapshot(id, StateQueued, j.ConfirmedOffset, j.TotalBytes, true)
+	m.publish(j)
 	m.signal()
 	return nil
 }
 
-// Cancel cancels an active, paused, or queued job.
-func (m *Manager) Cancel(_ context.Context, id JobID) error {
-	m.mu.Lock()
-	j, ok := m.jobs[id]
-	if !ok {
-		m.mu.Unlock()
-		return errors.New("job not found")
+// Refresh offsets at command boundaries, even when progress events are throttled.
+func (m *Manager) loadLocked(ctx context.Context, id JobID) (*Job, error) {
+	if m.store != nil {
+		j, err := m.store.GetJob(ctx, id)
+		if err != nil {
+			return nil, errors.Join(ErrRecoveryRequired, err)
+		}
+		m.jobs[id] = j
 	}
-	if IsTerminal(j.State) {
-		m.mu.Unlock()
-		return nil
+	j := m.jobs[id]
+	if j == nil {
+		return nil, errors.New("job not found")
 	}
-	if m.activeID == id && m.activeCancel != nil {
-		j.State = StateCancelling
-		cancel := m.activeCancel
-		m.mu.Unlock()
-		cancel()
-		m.emitSnapshot(id, StateCancelling, j.ConfirmedOffset, j.TotalBytes, true)
-		return nil
+	return j, nil
+}
+
+func (m *Manager) setLocked(ctx context.Context, j *Job, to State, category, message string) error {
+	if m.store != nil {
+		if err := m.store.UpdateJobState(ctx, j.ID, to, category, message); err != nil {
+			return errors.Join(ErrRecoveryRequired, err)
+		}
 	}
-	j.State = StateCancelled
-	m.mu.Unlock()
-	m.emitSnapshot(id, StateCancelled, j.ConfirmedOffset, j.TotalBytes, true)
+	j.State, j.ErrorCategory, j.SanitizedError = to, category, message
 	return nil
 }
 
-// CancelAndWait cancels the job (if present in memory) and waits for any active worker to exit.
-func (m *Manager) CancelAndWait(ctx context.Context, id JobID) error {
+// Transition is the only worker lifecycle write path in the application.
+// The runner receives the exact context created for this execution.
+func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, message string) error {
 	m.mu.Lock()
-	var doneCh chan struct{}
-	if m.activeID == id && m.activeCancel != nil {
-		if j, ok := m.jobs[id]; ok {
-			j.State = StateCancelling
-		}
-		cancel := m.activeCancel
-		doneCh = m.activeDone
+	var event *Job
+	defer func() {
 		m.mu.Unlock()
-		cancel()
-		if doneCh != nil {
-			select {
-			case <-doneCh:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+		if event != nil {
+			m.publish(*event)
 		}
-		return nil
+	}()
+	r := m.active
+	if r == nil || r.id != id || r.ctx != ctx || ctx.Err() != nil {
+		return context.Canceled
 	}
-	if j, ok := m.jobs[id]; ok && !IsTerminal(j.State) {
-		j.State = StateCancelled
+	if r.err != nil {
+		return r.err
 	}
+	j := m.jobs[id]
+	if j.State == StatePausing || j.State == StateCancelling {
+		return context.Canceled
+	}
+	r.err = m.setLocked(ctx, j, to, category, message)
+	if r.err == nil && to == StateTransferring {
+		cp := *j
+		event = &cp
+	}
+	return r.err
+}
+
+func (m *Manager) Resume(ctx context.Context, id JobID) error {
+	m.mu.Lock()
+	if m.stopped || m.active != nil && m.active.id == id {
+		m.mu.Unlock()
+		return ErrInvalidTransition
+	}
+	j, err := m.loadLocked(ctx, id)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	accountAction := j.State == StateActionRequired && j.ErrorCategory == "account_mismatch" && m.validate != nil
+	if j.State != StatePaused && j.State != StateFailedRecoverable && !accountAction {
+		m.mu.Unlock()
+		return ErrInvalidTransition
+	}
+	if m.validate != nil {
+		if err = m.validate(ctx, j.AccountID); err != nil {
+			m.mu.Unlock()
+			return errors.New("sign in to the job account before resuming")
+		}
+	}
+	if err = m.setLocked(ctx, j, StateQueued, "", ""); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.queue = append(m.queue, id)
+	cp := *j
 	m.mu.Unlock()
+	m.publish(cp)
+	m.signal()
 	return nil
 }
 
-// Remove deletes a job from the in-memory queue/map after cancelling it if active.
+func (m *Manager) Pause(ctx context.Context, id JobID) error {
+	return m.interrupt(ctx, id, StatePausing)
+}
+
+func (m *Manager) Cancel(ctx context.Context, id JobID) error {
+	return m.interrupt(ctx, id, StateCancelling)
+}
+
+func (m *Manager) CancelAndWait(ctx context.Context, id JobID) error { return m.Cancel(ctx, id) }
+
+func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
+	m.mu.Lock()
+	j, err := m.loadLocked(ctx, id)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	final := StatePaused
+	if target == StateCancelling {
+		final = StateCancelled
+	}
+	if j.State == final || target == StateCancelling && j.State == StateCompleted {
+		m.mu.Unlock()
+		return nil
+	}
+	if j.State != target {
+		if !CanTransition(j.State, target) {
+			m.mu.Unlock()
+			return ErrInvalidTransition
+		}
+		if err = m.setLocked(ctx, j, target, "", ""); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	}
+	r := m.active
+	if r == nil || r.id != id {
+		m.queue = slices.DeleteFunc(m.queue, func(q JobID) bool { return q == id })
+		err = m.setLocked(ctx, j, final, "", "")
+		cp := *j
+		m.mu.Unlock()
+		m.publish(cp)
+		return err
+	}
+	cp := *j
+	m.mu.Unlock()
+	m.publish(cp)
+	r.cancel()
+	select {
+	case <-r.done:
+		if r.err != nil {
+			return r.err
+		}
+		if r.result != final {
+			return ErrInvalidTransition
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (m *Manager) Remove(ctx context.Context, id JobID) error {
 	if err := m.CancelAndWait(ctx, id); err != nil {
 		return err
@@ -185,7 +266,6 @@ func (m *Manager) Remove(ctx context.Context, id JobID) error {
 	return nil
 }
 
-// GetJob returns a copy of the job state.
 func (m *Manager) GetJob(id JobID) (*Job, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -197,14 +277,21 @@ func (m *Manager) GetJob(id JobID) (*Job, bool) {
 	return &cp, true
 }
 
-// Shutdown cancels any active job and waits for the worker goroutine to exit.
 func (m *Manager) Shutdown() {
-	close(m.stopCh)
 	m.mu.Lock()
-	if m.activeCancel != nil {
-		m.activeCancel()
+	if !m.stopped {
+		m.stopped = true
+		close(m.stopCh)
 	}
+	r := m.active
 	m.mu.Unlock()
+	if r != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := m.Pause(ctx, r.id); err != nil {
+			r.cancel()
+		}
+	}
 	m.wg.Wait()
 }
 
@@ -223,80 +310,84 @@ func (m *Manager) workerLoop() {
 			return
 		case <-m.notifyCh:
 			for {
-				job := m.dequeueNext()
-				if job == nil {
+				m.mu.Lock()
+				if m.stopped || len(m.queue) == 0 {
+					m.mu.Unlock()
 					break
 				}
-				m.runOne(job)
+				id := m.queue[0]
+				m.queue = m.queue[1:]
+				j := m.jobs[id]
+				if j == nil || j.State != StateQueued {
+					m.mu.Unlock()
+					continue
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				r := &execution{ctx: ctx, cancel: cancel, done: make(chan struct{}), id: id}
+				m.active = r
+				if m.store == nil {
+					j.State = StateTransferring
+				}
+				cp := *j
+				m.mu.Unlock()
+				m.runOne(r, cp)
 			}
 		}
 	}
 }
 
-func (m *Manager) dequeueNext() *Job {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for len(m.queue) > 0 {
-		id := m.queue[0]
-		m.queue = m.queue[1:]
-		j, ok := m.jobs[id]
-		if !ok || j.State != StateQueued {
-			continue
-		}
-		j.State = StateTransferring
-		cp := *j
-		return &cp
+func (m *Manager) runOne(r *execution, job Job) {
+	if m.store == nil {
+		m.publish(job)
 	}
-	return nil
-}
-
-func (m *Manager) runOne(job *Job) {
-	ctx, cancel := context.WithCancel(context.Background())
-	doneCh := make(chan struct{})
-	m.mu.Lock()
-	m.activeID = job.ID
-	m.activeCancel = cancel
-	m.activeDone = doneCh
-	m.mu.Unlock()
-
-	m.emitSnapshot(job.ID, StateTransferring, job.ConfirmedOffset, job.TotalBytes, true)
-
-	err := m.runner(ctx, job, func(confirmed int64) {
+	err := m.runner(r.ctx, &job, func(n int64) {
 		m.mu.Lock()
-		if cur, ok := m.jobs[job.ID]; ok {
-			cur.ConfirmedOffset = confirmed
+		j := m.jobs[r.id]
+		if m.active != r || j == nil || j.State != StateTransferring {
+			m.mu.Unlock()
+			return
 		}
+		j.ConfirmedOffset = n
 		m.mu.Unlock()
-		m.emitSnapshot(job.ID, StateTransferring, confirmed, job.TotalBytes, false)
+		m.emitSnapshot(r.id, StateTransferring, n, job.TotalBytes, false)
 	})
-
-	cancel()
+	r.cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	m.mu.Lock()
-	m.activeID = ""
-	m.activeCancel = nil
-	m.activeDone = nil
-	close(doneCh)
-	if cur, ok := m.jobs[job.ID]; ok {
-		switch {
-		case cur.State == StatePausing:
-			cur.State = StatePaused
-		case cur.State == StateCancelling:
-			cur.State = StateCancelled
-		case err != nil:
-			cur.State = StateFailedRecoverable
-			cur.SanitizedError = err.Error()
+	j, readErr := m.loadLocked(ctx, r.id)
+	if readErr != nil {
+		r.err = readErr
+		j = m.jobs[r.id]
+	} else {
+		switch j.State {
+		case StatePausing:
+			r.err = m.setLocked(ctx, j, StatePaused, "", "")
+		case StateCancelling:
+			r.err = m.setLocked(ctx, j, StateCancelled, "", "")
+		case StateCompleted, StateCancelled, StateFailedRecoverable, StateActionRequired:
+		// Preserve the engine's committed outcome and sanitized reason.
 		default:
-			cur.State = StateCompleted
-			cur.ConfirmedOffset = cur.TotalBytes
+			if m.store == nil && err == nil {
+				j.State = StateCompleted
+				j.ConfirmedOffset = j.TotalBytes
+			} else {
+				category, message := "transfer_error", "transfer failed"
+				if r.err != nil || err == nil || errors.Is(err, ErrRecoveryRequired) {
+					category, message = "recovery_required", ErrRecoveryRequired.Error()
+				}
+				if failure := m.setLocked(ctx, j, StateFailedRecoverable, category, message); failure != nil {
+					r.err = failure
+				}
+			}
 		}
-		finalState := cur.State
-		finalOff := cur.ConfirmedOffset
-		total := cur.TotalBytes
-		m.mu.Unlock()
-		m.emitSnapshot(job.ID, finalState, finalOff, total, true)
-		return
 	}
+	cp := *j
+	r.result = cp.State
+	m.active = nil
+	close(r.done)
 	m.mu.Unlock()
+	m.publish(cp)
 }
 
 func (m *Manager) emitSnapshot(id JobID, state State, confirmed, total int64, force bool) {

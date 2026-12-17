@@ -10,8 +10,11 @@ var ErrInvalidTransition = errors.New("invalid job state transition")
 
 var allowedTransitions = map[State]map[State]bool{
 	StateQueued: {
-		StatePreparing:  true,
-		StateCancelling: true,
+		StatePausing:           true,
+		StateFailedRecoverable: true,
+		StateActionRequired:    true,
+		StatePreparing:         true,
+		StateCancelling:        true,
 	},
 	StatePreparing: {
 		StateTransferring:      true,

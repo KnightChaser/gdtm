@@ -138,8 +138,6 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 
 	for offset < job.TotalBytes {
 		if err := ctx.Err(); err != nil {
-			_ = d.store.UpdateJobState(ctx, id, StatePausing, "", "")
-			_ = d.store.UpdateJobState(ctx, id, StatePaused, "", "")
 			return err
 		}
 
@@ -153,6 +151,9 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 			// Truncate any partial uncommitted bytes before failing.
 			_ = f.Truncate(offset)
 			_ = f.Sync()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			_ = d.store.UpdateJobState(ctx, id, StateFailedRecoverable, "download_error", "range download failed")
 			return err
 		}

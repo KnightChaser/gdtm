@@ -111,3 +111,43 @@ func TestManagerPauseAndResume(t *testing.T) {
 	}
 	wait(2, StateCompleted)
 }
+
+func TestManagerRejectsStaleProgress(t *testing.T) {
+	starts := make(chan func(int64), 2)
+	m := NewManager(func(ctx context.Context, _ *Job, report func(int64)) error {
+		starts <- report
+		<-ctx.Done()
+		return ctx.Err()
+	}, nil)
+	defer m.Shutdown()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	next := func() func(int64) {
+		select {
+		case report := <-starts:
+			return report
+		case <-ctx.Done():
+			t.Fatal("worker did not start")
+			return nil
+		}
+	}
+	if err := m.Enqueue(&Job{ID: "run", TotalBytes: 100}); err != nil {
+		t.Fatal(err)
+	}
+	old := next()
+	if err := m.Pause(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Resume(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+	current := next()
+	current(50)
+	old(99)
+	if j, _ := m.GetJob("run"); j.ConfirmedOffset != 50 {
+		t.Fatalf("stale callback changed checkpoint to %d", j.ConfirmedOffset)
+	}
+	if err := m.Cancel(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+}

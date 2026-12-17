@@ -46,35 +46,36 @@ type DriveListResult struct {
 
 // JobView is the UI-safe representation of a transfer job with formatted metrics.
 type JobView struct {
-	ID                 string `json:"id"`
-	Direction          string `json:"direction"`
-	OriginalName       string `json:"originalName"`
-	LocalPath          string `json:"localPath"`
-	RemoteParentID     string `json:"remoteParentId,omitempty"`
-	RemoteFileID       string `json:"remoteFileId,omitempty"`
-	State              string `json:"state"`
-	TotalBytes         string `json:"totalBytes"`
-	ConfirmedBytes     string `json:"confirmedBytes"`
-	PercentText        string `json:"percentText"`
+	ID                 string  `json:"id"`
+	Direction          string  `json:"direction"`
+	OriginalName       string  `json:"originalName"`
+	LocalPath          string  `json:"localPath"`
+	RemoteParentID     string  `json:"remoteParentId,omitempty"`
+	RemoteFileID       string  `json:"remoteFileId,omitempty"`
+	State              string  `json:"state"`
+	TotalBytes         string  `json:"totalBytes"`
+	ConfirmedBytes     string  `json:"confirmedBytes"`
+	PercentText        string  `json:"percentText"`
 	PercentValue       float64 `json:"percentValue"`
-	FractionText       string `json:"fractionText"`
-	SpeedText          string `json:"speedText"`
-	ETAText            string `json:"etaText"`
-	ChunkSizeText      string `json:"chunkSizeText"`
-	ChunksText         string `json:"chunksText"`
-	CurrentChunkText   string `json:"currentChunkText"`
-	CheckpointText     string `json:"checkpointText"`
-	RetryCount         int    `json:"retryCount"`
-	ErrorCategory      string `json:"errorCategory,omitempty"`
-	SanitizedError     string `json:"sanitizedError,omitempty"`
-	VerificationLevel  string `json:"verificationLevel,omitempty"`
-	VerificationResult string `json:"verificationResult,omitempty"`
+	FractionText       string  `json:"fractionText"`
+	SpeedText          string  `json:"speedText"`
+	ETAText            string  `json:"etaText"`
+	ChunkSizeText      string  `json:"chunkSizeText"`
+	ChunksText         string  `json:"chunksText"`
+	CurrentChunkText   string  `json:"currentChunkText"`
+	CheckpointText     string  `json:"checkpointText"`
+	RetryCount         int     `json:"retryCount"`
+	ErrorCategory      string  `json:"errorCategory,omitempty"`
+	SanitizedError     string  `json:"sanitizedError,omitempty"`
+	VerificationLevel  string  `json:"verificationLevel,omitempty"`
+	VerificationResult string  `json:"verificationResult,omitempty"`
 }
 
 // App is the Wails-bound application shell.
 type App struct {
 	ctx       context.Context
 	mu        sync.Mutex
+	cancelMu  sync.Mutex
 	store     *checkpoint.SQLiteStore
 	protector platform.SecretProtector
 	authSvc   *auth.Service
@@ -120,7 +121,9 @@ func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
 		_ = store.Close()
 		return err
 	}
-	_, _ = store.RecoverInterruptedJobs(ctx)
+	if _, err := store.RecoverInterruptedJobs(ctx); err != nil {
+		return errors.Join(transfer.ErrRecoveryRequired, err, store.Close())
+	}
 
 	a.mu.Lock()
 	a.store = store
@@ -132,7 +135,7 @@ func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
 			a.prefs = loaded
 		}
 	}
-	a.manager = transfer.NewManager(a.runJob, func(snap transfer.TelemetrySnapshot) {
+	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, func(snap transfer.TelemetrySnapshot) {
 		a.estimator.Record(snap.ConfirmedBytes)
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "transfer:snapshot", snap)
@@ -395,23 +398,11 @@ func (a *App) ResumeJob(id string) error {
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
+	if err := a.manager.Resume(context.Background(), transfer.JobID(id)); err != nil {
+		return err
+	}
 	a.estimator.Reset()
-	jobID := transfer.JobID(id)
-	if err := a.manager.Resume(context.Background(), jobID); err == nil {
-		return nil
-	}
-	job, err := a.store.GetJob(context.Background(), jobID)
-	if err != nil {
-		return err
-	}
-	if job.State != transfer.StatePaused && job.State != transfer.StateFailedRecoverable && job.State != transfer.StateActionRequired {
-		return fmt.Errorf("cannot resume job in state %s", job.State)
-	}
-	if err := a.store.UpdateJobState(context.Background(), jobID, transfer.StateQueued, "", ""); err != nil {
-		return err
-	}
-	job.State = transfer.StateQueued
-	return a.manager.Enqueue(job)
+	return nil
 }
 
 // CancelJob cancels a job, aborts any incomplete remote upload session, and persists Cancelled.
@@ -419,6 +410,9 @@ func (a *App) CancelJob(id string) error {
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
+	// Serialize remote cleanup as well as the durable cancellation.
+	a.cancelMu.Lock()
+	defer a.cancelMu.Unlock()
 	ctx := context.Background()
 	jobID := transfer.JobID(id)
 	if err := a.manager.CancelAndWait(ctx, jobID); err != nil {
@@ -428,14 +422,23 @@ func (a *App) CancelJob(id string) error {
 	if err != nil {
 		return err
 	}
-	if job.Direction == transfer.DirectionUpload && job.State != transfer.StateCompleted && len(job.EncryptedSessionURI) > 0 && a.driveCli != nil {
-		if rawURI, decErr := a.protector.Unprotect(job.EncryptedSessionURI); decErr == nil {
-			abortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			_ = a.driveCli.AbortUploadSession(abortCtx, string(rawURI))
-			cancel()
-		}
+	if job.Direction != transfer.DirectionUpload || job.State != transfer.StateCancelled || len(job.EncryptedSessionURI) == 0 {
+		return nil
 	}
-	return a.store.CancelJobRecord(ctx, jobID)
+	rawURI, err := a.protector.Unprotect(job.EncryptedSessionURI)
+	if err != nil {
+		return errors.New("job cancelled; session cleanup unavailable")
+	}
+	abortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err = a.driveCli.AbortUploadSession(abortCtx, string(rawURI)); err != nil {
+		return errors.New("job cancelled; remote cleanup failed")
+	}
+	// Clear only after successful cleanup so a failed abort remains retryable.
+	if err = a.store.SaveEncryptedSessionURI(ctx, jobID, nil, time.Now().UTC()); err != nil {
+		return errors.Join(transfer.ErrRecoveryRequired, err)
+	}
+	return nil
 }
 
 // RemoveJob permanently removes a job from the queue/history, aborting any incomplete remote upload
@@ -460,7 +463,9 @@ func (a *App) RemoveJob(id string) error {
 			return rmErr
 		}
 	}
-	_ = a.manager.Remove(ctx, jobID)
+	if err := a.manager.Remove(ctx, jobID); err != nil {
+		return err
+	}
 	return a.store.DeleteJob(ctx, jobID)
 }
 
@@ -491,9 +496,36 @@ func (a *App) SavePreferences(p metrics.Preferences) error {
 	return nil
 }
 
+// workerStore delegates checkpoint data to SQLite and lifecycle decisions to Manager.
+type workerStore struct {
+	*checkpoint.SQLiteStore
+	manager       *transfer.Manager
+	checkpointErr error
+}
+
+// A rejected checkpoint must prevent subsequent completion, including
+// engine paths that currently discard a persistence error.
+func (s *workerStore) UpdateConfirmedOffset(ctx context.Context, id transfer.JobID, n int64, at time.Time) error {
+	if err := s.SQLiteStore.UpdateConfirmedOffset(ctx, id, n, at); err != nil {
+		s.checkpointErr = errors.Join(transfer.ErrRecoveryRequired, err)
+		return s.checkpointErr
+	}
+	return nil
+}
+
+func (s *workerStore) UpdateJobState(ctx context.Context, id transfer.JobID, to transfer.State, category, message string) error {
+	if s.checkpointErr != nil {
+		return s.checkpointErr
+	}
+	return s.manager.Transition(ctx, id, to, category, message)
+}
+
 func (a *App) runJob(ctx context.Context, job *transfer.Job, _ func(int64)) error {
+	store := &workerStore{SQLiteStore: a.store, manager: a.manager}
 	if err := a.authSvc.ValidateAccount(ctx, job.AccountID); err != nil {
-		_ = a.store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, "account_mismatch", err.Error())
+		if writeErr := store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, "account_mismatch", "sign in to the original account"); writeErr != nil {
+			return writeErr
+		}
 		return err
 	}
 	if job.Direction == transfer.DirectionUpload {
@@ -506,11 +538,11 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, _ func(int64)) erro
 		if err != nil {
 			return err
 		}
-		up := transfer.NewUploader(a.store, a.driveCli, a.protector)
+		up := transfer.NewUploader(store, a.driveCli, a.protector)
 		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size()})
-		return err
+		return errors.Join(err, store.checkpointErr)
 	}
-	dl := transfer.NewDownloader(a.store, a.driveCli)
+	dl := transfer.NewDownloader(store, a.driveCli)
 	return dl.RunDownload(ctx, job.ID, false)
 }
 
