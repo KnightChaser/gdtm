@@ -84,3 +84,28 @@ The production constructors already share workerStore in App.runJob. Reporting t
 - PASS go test -race -count=2 -run "^Test(R01|R02|R03|Manager)" ./internal/app ./internal/transfer (exit 0).
 - Changed internal/app/{app.go,progress_test.go,r01_test.go,upload_integration_test.go}, internal/transfer/{manager.go,progress_test.go,snapshot.go} and this log.
 - NOT RUN live Drive, Wails/React delivery, physical disk failure or pre-ACK activity. TestR01SinglePUT remains opt-in for R05. Next eligible R04 requires authorization.
+
+## R04 Wails and React delivery
+
+Baseline a7ef39f. Go changes 954e232, frontend changes beca578.
+
+### Before
+
+- go test -count=1 -run "^TestR04" ./internal/app (exit 1). The Wails transport received telemetry without a versioned JobView. The first fixture attempt omitted the loopback override and failed with a URL error using synthetic credentials. Only the corrected loopback run counts as reproduction.
+- From frontend, npm.cmd test -- transferEvents.test.tsx (exit 1). Five failures included zero StrictMode subscriptions, missing 50% and Pausing updates, absent reconnect refresh and a raw rejection in the alert.
+
+### Delivery contract
+
+Manager snapshots trigger one SQLite job read. ListJobs and event reads share a lock and an increasing process-local revision across runs. Each event keeps the original telemetry fields and carries a formatted job. Missing rows are discarded. A read failure sends no view so React can surface a safe error. No DB schema change.
+
+The typed runtime adapter subscribes to transfer:snapshot and returns the individual listener disposer. useTransferJobs subscribes before listing and reconciles on focus and online. It compares revisions by job ID, keeps new rows received during a list request and rejects superseded requests. JobActions centralizes command availability. Preferences have a separate draft.
+
+### After
+
+- PASS go test -count=1 ./... (exit 0, nine tested packages). The production app manager, SQLite and HTTP downloader emitted a JSON view for 4 of 8 bytes at 50% while the second request was held. No checkpoint time appeared before commit. Pausing preceded Paused/4 and ListJobs returned a later revision.
+- PASS go test -race -count=2 -run "^TestR04" ./internal/app (exit 0).
+- PASS npm.cmd test (exit 0, nine tests). StrictMode left one listener mounted and zero after cleanup. Unsolicited progress, active worker selection, lower corrected offsets, history movement, stale lists, reconnect, unsaved preferences, disabled commands, safe failures, account recovery and delayed events after removal passed.
+- PASS tsc --noEmit and npm.cmd run build -- --outDir <temporary-output-directory> (exit 0). Existing frontend/dist was preserved.
+- NOT RUN live desktop WebView, live Drive/OAuth or pre-ACK activity. Go tests replaced Wails emission at the transport boundary. React tests exercised the production adapter with an in-memory runtime. No end-to-end desktop claim.
+
+Files changed in internal/app include app.go, snapshot.go and snapshot_test.go. Frontend changes in frontend/src include App.tsx, App.test.tsx, api.ts, types.ts, JobActions.tsx, useTransferJobs.ts and transferEvents.test.tsx. This log records the handoff. Next eligible R05 requires authorization.
