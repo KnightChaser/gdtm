@@ -15,6 +15,7 @@ export interface BackendAPI {
   listJobs(): Promise<JobView[]>;
   pauseJob(id: string): Promise<void>;
   restartExpiredUpload(id: string): Promise<void>;
+  acknowledgeUnverified(id: string): Promise<void>;
   resumeJob(id: string): Promise<void>;
   cancelJob(id: string): Promise<void>;
   removeJob(id: string): Promise<void>;
@@ -113,6 +114,11 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Transfer service unavailable");
     return app.RestartExpiredUpload(id);
+  },
+  async acknowledgeUnverified(id: string) {
+    const app = wailsApp();
+    if (!app) throw new Error("Transfer service unavailable");
+    return app.AcknowledgeUnverified(id);
   },
   async resumeJob(id: string) {
     const app = wailsApp();

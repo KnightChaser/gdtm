@@ -23,6 +23,7 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     listJobs: vi.fn().mockResolvedValue([]),
     pauseJob: vi.fn().mockResolvedValue(undefined),
     restartExpiredUpload: vi.fn().mockResolvedValue(undefined),
+    acknowledgeUnverified: vi.fn().mockResolvedValue(undefined),
     resumeJob: vi.fn().mockResolvedValue(undefined),
     cancelJob: vi.fn().mockResolvedValue(undefined),
     removeJob: vi.fn().mockResolvedValue(undefined),

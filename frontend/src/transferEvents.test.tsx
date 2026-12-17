@@ -211,3 +211,16 @@ it("requires explicit confirmation to restart an expired session", async () => {
   await waitFor(() => expect(restartExpiredUpload).toHaveBeenCalledWith("a"));
   expect(restartExpiredUpload).toHaveBeenCalledTimes(1);
 });
+
+it("requires acknowledgment for uploads without a checksum", async () => {
+  const { api } = bridge([job(1, { state: "ActionRequired", errorCategory: "checksum_missing", verificationResult: "no_remote_checksum" })]);
+  const acknowledgeUnverified = vi.fn().mockResolvedValue(undefined);
+  vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  render(<App api={{ ...api, acknowledgeUnverified }} />);
+  await screen.findByLabelText("Active transfer");
+  const button = card().getByText("Accept unverified");
+  fireEvent.click(button);
+  expect(acknowledgeUnverified).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await waitFor(() => expect(acknowledgeUnverified).toHaveBeenCalledWith("a"));
+});

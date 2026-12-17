@@ -121,6 +121,10 @@ export function App({ api = defaultBackend }: AppProps) {
   const runJobAction = async (job: JobView, command: JobCommand) => {
     const { id } = job;
     if (pending[id]) return;
+    if (command === "Accept unverified") {
+      const message = `Drive supplied no checksum for "${job.originalName}". Accept this transfer without verifying its content?`;
+      if (!window.confirm(message)) return;
+    }
     if (command === "Restart upload") {
       const message = `Restart "${job.originalName}" from byte zero? Drive will first be checked for a completed upload.`;
       if (!window.confirm(message)) return;
@@ -137,6 +141,7 @@ export function App({ api = defaultBackend }: AppProps) {
     const actions = {
       Pause: () => api.pauseJob(id),
       Resume: () => api.resumeJob(id),
+      "Accept unverified": () => api.acknowledgeUnverified(id),
       "Restart upload": () => api.restartExpiredUpload(id),
       Cancel: () => api.cancelJob(id),
       Remove: () => api.removeJob(id)
@@ -270,6 +275,7 @@ export function App({ api = defaultBackend }: AppProps) {
                   <div className="num">{primaryJob.checkpointText}</div>
                 </div>
               </div>
+              {primaryJob.verificationResult && <p>Verification: {verificationText(primaryJob)}</p>}
               {primaryJob.sanitizedError && <p role="alert">{primaryJob.sanitizedError}</p>}
               <div className="card-actions">
                 {jobActions(primaryJob, "card")}
@@ -512,6 +518,7 @@ export function App({ api = defaultBackend }: AppProps) {
           </div>
           <div>Exact bytes: {inspectedJob.confirmedBytes} / {inspectedJob.totalBytes}</div>
           <div>Retries: {inspectedJob.retryCount}</div>
+          <div>Verification: {verificationText(inspectedJob)}</div>
           <div>Last error: {inspectedJob.sanitizedError || "None"}</div>
         </aside>
       )}
@@ -521,6 +528,8 @@ export function App({ api = defaultBackend }: AppProps) {
 
 function verificationText(job: JobView) {
   const missing = job.direction === "upload" && job.state === "Completed" ? "Not verified" : "—";
+  if (job.verificationResult === "acknowledged_unverified") return "Unverified (accepted)";
+  if (job.verificationResult === "no_remote_checksum") return "Unverified (no Drive checksum)";
   const result = job.verificationResult || missing;
   return job.verificationLevel ? `${job.verificationLevel} · ${result}` : result;
 }
