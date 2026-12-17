@@ -1,0 +1,42 @@
+# gdtm — Project Progress
+
+**Project:** `gdtm` (Google Drive Transfer Manager)  
+**Target:** Windows 11 x64 (`Go + Wails v2 + React/TypeScript/Vite`)  
+**Authoritative Spec:** [SPECIFICATION.md](../SPECIFICATION.md)
+
+## Task Status
+
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| T01 | Bootstrap architecture and build | Done | Go/Wails v2.9.2, React/TS/Vite, `internal/` stubs, CI, `README.md` |
+| T02 | Persistence, state model and secret store | Pending | Awaiting authorization |
+| T03 | OAuth and Drive metadata/directory adapter | Pending | — |
+| T04 | Resumable upload engine | Pending | — |
+| T05 | Resumable download engine | Pending | — |
+| T06 | Retry, integrity and crash reconciliation | Pending | — |
+| T07 | Transfer queue, control and metrics | Pending | — |
+| T08 | Desktop UI and preferences | Pending | — |
+| T09 | Failure injection and acceptance testing | Pending | — |
+| T10 | Windows packaging and documentation | Pending | — |
+
+---
+
+## T01 — Bootstrap architecture and build (2026-12-17)
+
+### Summary & Decisions
+- **Toolchain**: `go1.21.5 windows/amd64`, `node v22.16.0`, `npm 10.9.2`, `wails v2.17.1`.
+- **Wails version**: Pinned `github.com/wailsapp/wails/v2 v2.9.2` in `go.mod` for compatibility with Go 1.21.5.
+- **Module boundaries**: Created interface/stub packages under `internal/` (`auth`, `drive`, `transfer`, `checkpoint`, `metrics`, `integrity`, `platform`) with no T02+ implementation.
+- **Verification**:
+  - `npm run build` (`frontend/`): PASS
+  - `npm test` (`frontend/`): PASS (`1 passed`)
+  - `go mod tidy`, `go vet ./...`, `go test ./...`: PASS
+  - `wails build`: PASS (`build/bin/gdtm.exe`)
+  - Interactive GUI launch of `build/bin/gdtm.exe`: NOT RUN in headless session (manual launch recommended).
+
+### Commits
+- `5d22faf` `chore: initialize Go module, Wails v2 config, and gitignore`
+- `391cb16` `feat(core): add Wails desktop shell and internal package stubs`
+- `ac88919` `feat(frontend): bootstrap React TypeScript Vite shell and tests`
+- `0abfd5d` `chore(ci): add build/test scripts and GitHub Actions CI skeleton`
+- `74e5b60` `docs: add README with prerequisites and build instructions`
