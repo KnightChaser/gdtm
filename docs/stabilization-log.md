@@ -109,3 +109,40 @@ The typed runtime adapter subscribes to transfer:snapshot and returns the indivi
 - NOT RUN live desktop WebView, live Drive/OAuth or pre-ACK activity. Go tests replaced Wails emission at the transport boundary. React tests exercised the production adapter with an in-memory runtime. No end-to-end desktop claim.
 
 Files changed in internal/app include app.go, snapshot.go and snapshot_test.go. Frontend changes in frontend/src include App.tsx, App.test.tsx, api.ts, types.ts, JobActions.tsx, useTransferJobs.ts and transferEvents.test.tsx. This log records the handoff. Next eligible R05 requires authorization.
+
+## R05 local activity, throughput and ETA
+
+Baseline 01e59bc. Windows amd64, Go 1.26.0. Commits e64763b (test synchronization), 2e1862c (Go) and 690f9cb (React).
+
+### Reproduction
+
+- go test -tags r01 -count=1 -run "^Test(R01SinglePUT|R05)" ./internal/app ./internal/metrics (exit 1 before, 0 after). No positive body activity during the held PUT or after seven download bytes. Verifying could display 100%. A stalled rate remained 400 B/s. Extreme values produced an infinite speed or zero ETA.
+- go test -count=1 -run "^TestR05" ./internal/transfer (exit 1 before, 0 after). Both paced jobs completed without detectable live activity, stable useful rate, short attempt or stall.
+- In frontend, npm.cmd test -- transferEvents.test.tsx (exit 1 before). The transfer card lacked a local activity label.
+- During verification, virtual time exposed a stale 32 B/s reading between response and DB commit. Retiring the whole reading fixed it. An initial Windows ThreadSanitizer run failed to restore an address. A verbose race run identified unsynchronized reads of the R03 test event slice. The recorder now returns locked copies with the same assertions.
+
+### Implementation and evidence
+
+Payload readers and writers count actual returned bytes in a separate atomic counter per attempt. The execution owns its sampling windows. A single timer coalesces activity at 250 ms. Rate windows retain at most 48 observations over ten seconds. One second of inactivity clears rates. ETA requires two observed durable advances and a sample span of at least one second. Local reads may be buffered. Only SQLite checkpoints determine progress and resume offsets.
+
+| Criterion | Result |
+|---|---|
+| Single PUT | PASS. Server held bytes 0-4194303/4194304 before 200. App j1 run 1 reported positive activity up to 4194304 while DB and list stayed at zero. Final bytes and independent SHA-256 matched. TestR01SinglePUT now runs by default. |
+| Download | PASS. Held a 17-byte response after seven written bytes. Event and list showed 7 B locally, 0 confirmed, no checkpoint time, unknown ETA. Paused cleared activity. |
+| Retry and rollback | PASS. Partial ACK and no-progress retry started new baselines. Probe corrections did not contribute useful speed. Existing pause/reopen matrix passed. |
+| Sampling | PASS. Two virtual-time jobs, a final five-byte attempt, stalled I/O and a timer between response and commit. No leaked rates, double counting or negative/nonfinite samples. |
+| Numeric limits | PASS. Zero bytes, near completion at 0/2/6 decimals and large ETA bounds. A virtual 300 GiB source exercised the final byte of each section, 76800 at 4 MiB and 4800 at 64 MiB, without allocating the file. |
+| UI | PASS in jsdom. Activity, buffering notice, confirmed fraction and checkpoint remain separate. Upload history shows Not verified when the result is missing. |
+
+Final commands (all exit 0)
+
+    go test -count=100 -run "^TestR05(PacedUpload|TimerBetweenResponseAndCommit)$" ./internal/transfer
+    go test -race -count=50 -run "^Test(R03|R05)" ./internal/transfer
+    go test -count=1 ./...
+    go test -race -count=2 -run "^Test(R0[1-5]|Manager|Spec300|EdgeCases)" ./internal/app ./internal/metrics ./internal/transfer
+    npm.cmd test
+    npm.cmd run build -- --outDir <temporary-output-directory>
+
+Nine Go packages and ten frontend tests passed. Changes cover internal/transfer (instrumentation, manager, snapshots and tests), internal/metrics (estimator, formatting and tests), internal/app (views, snapshots and integration tests), frontend/src (App, styles, types and tests) and this log.
+
+NOT RUN real Drive or desktop WebView, full 300 GiB transfer or production checksum enforcement. The local read rate does not establish remote acceptance. R07 verification work remains separate. Next eligible R06 requires authorization.
