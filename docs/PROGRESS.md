@@ -10,8 +10,8 @@
 |---|---|---|---|
 | T01 | Bootstrap architecture and build | Done | Go/Wails v2.9.2, React/TS/Vite, `internal/` stubs, CI, `README.md` |
 | T02 | Persistence, state model and secret store | Done | `internal/platform` (DPAPI, mutex), `internal/transfer` (Job, state machine), `internal/checkpoint` (SQLite) |
-| T03 | OAuth and Drive metadata/directory adapter | Pending | Awaiting authorization |
-| T04 | Resumable upload engine | Pending | — |
+| T03 | OAuth and Drive metadata/directory adapter | Done | `internal/auth` (PKCE, refresh, account binding), `internal/drive` (v3 metadata, pagination, folder/IDs) |
+| T04 | Resumable upload engine | Pending | Awaiting authorization |
 | T05 | Resumable download engine | Pending | — |
 | T06 | Retry, integrity and crash reconciliation | Pending | — |
 | T07 | Transfer queue, control and metrics | Pending | — |
@@ -52,4 +52,16 @@
 - **Verification**:
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (including native Windows DPAPI round-trip, single-instance guard, 300 GiB / 5 TiB round-trip, invalid transition rejection, transaction rollback, crash recovery, no-plaintext-secrets scan, and corrupt/unavailable DB handling)
+  - `npm test` (`frontend/`): PASS (`1 passed`)
+
+---
+
+## T03 — OAuth and Drive metadata/directory adapter (2026-12-17)
+
+### Summary & Decisions
+- **OAuth (`internal/auth`)**: Implemented Desktop OAuth 2.0 Authorization Code + PKCE S256 (`127.0.0.1:0` loopback), `state` validation, denial handling, DPAPI-encrypted config/token/account storage, coordinated token refresh preserving `refresh_token`, `ValidateAccount` (`ErrAccountMismatch`), and `Disconnect` (preserving job checkpoints).
+- **Drive v3 (`internal/drive`)**: Implemented `Client` with cross-host redirect protection (`ErrCrossHostRedirect`), `GetAboutUser`, `EscapeQueryValue`, paginated `ListChildren` (classifying folders, Google-native docs, shortcuts, and `int64` sizes), `GetFileMetadata`, `CreateFolder`, and `GenerateID`.
+- **Verification**:
+  - `go vet ./...`: PASS
+  - `go test ./...`: PASS (mocked PKCE/callback/refresh/denial/state mismatch/wrong-account/redaction, paginated `ListChildren`, `GenerateID`, `CreateFolder`, `GetAboutUser`, cross-host redirect refusal; `TestRealDriveSmoke` skipped unless `GDTM_REAL_DRIVE_SMOKE=1`).
   - `npm test` (`frontend/`): PASS (`1 passed`)
