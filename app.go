@@ -1,6 +1,28 @@
 package main
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/KnightChaser/gdtm/internal/auth"
+	"github.com/KnightChaser/gdtm/internal/checkpoint"
+	"github.com/KnightChaser/gdtm/internal/drive"
+	"github.com/KnightChaser/gdtm/internal/integrity"
+	"github.com/KnightChaser/gdtm/internal/metrics"
+	"github.com/KnightChaser/gdtm/internal/platform"
+	"github.com/KnightChaser/gdtm/internal/transfer"
+	"github.com/google/uuid"
+	"github.com/pkg/browser"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+const prefKeyUI = "ui_preferences"
 
 // AppInfo describes the application's bootstrap identity and readiness state.
 type AppInfo struct {
@@ -9,30 +31,475 @@ type AppInfo struct {
 	Status  string `json:"status"`
 }
 
+// AuthStatus describes the current Google Drive connection state.
+type AuthStatus struct {
+	Connected    bool   `json:"connected"`
+	AccountID    string `json:"accountId,omitempty"`
+	DisplayEmail string `json:"displayEmail,omitempty"`
+}
+
+// JobView is the UI-safe representation of a transfer job with formatted metrics.
+type JobView struct {
+	ID                 string `json:"id"`
+	Direction          string `json:"direction"`
+	OriginalName       string `json:"originalName"`
+	LocalPath          string `json:"localPath"`
+	RemoteParentID     string `json:"remoteParentId,omitempty"`
+	RemoteFileID       string `json:"remoteFileId,omitempty"`
+	State              string `json:"state"`
+	TotalBytes         string `json:"totalBytes"`
+	ConfirmedBytes     string `json:"confirmedBytes"`
+	PercentText        string `json:"percentText"`
+	PercentValue       float64 `json:"percentValue"`
+	FractionText       string `json:"fractionText"`
+	SpeedText          string `json:"speedText"`
+	ETAText            string `json:"etaText"`
+	ChunkSizeText      string `json:"chunkSizeText"`
+	ChunksText         string `json:"chunksText"`
+	CurrentChunkText   string `json:"currentChunkText"`
+	CheckpointText     string `json:"checkpointText"`
+	RetryCount         int    `json:"retryCount"`
+	ErrorCategory      string `json:"errorCategory,omitempty"`
+	SanitizedError     string `json:"sanitizedError,omitempty"`
+	VerificationLevel  string `json:"verificationLevel,omitempty"`
+	VerificationResult string `json:"verificationResult,omitempty"`
+}
+
 // App is the Wails-bound application shell.
 type App struct {
-	ctx context.Context
+	ctx       context.Context
+	mu        sync.Mutex
+	store     *checkpoint.SQLiteStore
+	protector platform.SecretProtector
+	authSvc   *auth.Service
+	driveCli  *drive.Client
+	manager   *transfer.Manager
+	estimator *metrics.SpeedEstimator
+	prefs     metrics.Preferences
+	initErr   string
 }
 
 // NewApp creates a new App instance.
 func NewApp() *App {
-	return &App{}
+	return &App{
+		protector: platform.NewDPAPIProtector(),
+		estimator: metrics.NewSpeedEstimator(10*time.Second, time.Now),
+		prefs:     metrics.DefaultPreferences(),
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	dataDir, err := platform.AppDataDir()
+	if err != nil {
+		a.initErr = err.Error()
+		return
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		a.initErr = err.Error()
+		return
+	}
+	if err := a.InitWithDBPath(ctx, filepath.Join(dataDir, "gdtm.db")); err != nil {
+		a.initErr = err.Error()
+	}
 }
 
-// HealthCheck returns a simple readiness string for bootstrap verification.
+// InitWithDBPath initializes the SQLite store, services, and transfer manager.
+func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
+	store, err := checkpoint.Open(ctx, dbPath)
+	if err != nil {
+		return err
+	}
+	if err := store.Migrate(ctx); err != nil {
+		_ = store.Close()
+		return err
+	}
+	_, _ = store.RecoverInterruptedJobs(ctx)
+
+	a.mu.Lock()
+	a.store = store
+	a.authSvc = auth.NewService(store, a.protector)
+	a.driveCli = drive.NewClient(a.authSvc)
+	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {
+		var loaded metrics.Preferences
+		if json.Unmarshal([]byte(raw), &loaded) == nil && loaded.Validate() == nil {
+			a.prefs = loaded
+		}
+	}
+	a.manager = transfer.NewManager(a.runJob, func(snap transfer.TelemetrySnapshot) {
+		a.estimator.Record(snap.ConfirmedBytes)
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "transfer:snapshot", snap)
+		}
+	})
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *App) shutdown(_ context.Context) {
+	a.mu.Lock()
+	mgr := a.manager
+	store := a.store
+	a.mu.Unlock()
+
+	if mgr != nil {
+		mgr.Shutdown()
+	}
+	if store != nil {
+		_ = store.Close()
+	}
+}
+
+// HealthCheck returns a simple readiness string.
 func (a *App) HealthCheck() string {
+	if a.initErr != "" {
+		return "error: " + a.initErr
+	}
 	return "ready"
 }
 
-// AppInfo returns basic application metadata without requiring OAuth.
+// AppInfo returns basic application metadata.
 func (a *App) AppInfo() AppInfo {
 	return AppInfo{
 		Name:    "gdtm — Google Drive Transfer Manager",
-		Version: "0.1.0-bootstrap",
-		Status:  "ready",
+		Version: "0.1.0",
+		Status:  a.HealthCheck(),
+	}
+}
+
+// GetAuthStatus returns the current Google Drive connection state.
+func (a *App) GetAuthStatus() AuthStatus {
+	if a.authSvc == nil {
+		return AuthStatus{}
+	}
+	acct, err := a.authSvc.CurrentAccount(context.Background())
+	if err != nil || acct == nil {
+		return AuthStatus{}
+	}
+	return AuthStatus{
+		Connected:    true,
+		AccountID:    acct.ID,
+		DisplayEmail: acct.DisplayEmail,
+	}
+}
+
+// ImportOAuthClientJSON validates and stores the user's Desktop OAuth client JSON.
+func (a *App) ImportOAuthClientJSON(rawJSON string) error {
+	if a.authSvc == nil {
+		return errors.New("application store not initialized")
+	}
+	_, err := a.authSvc.ImportClientConfig(context.Background(), []byte(rawJSON))
+	return err
+}
+
+// SignIn launches the system browser OAuth PKCE flow.
+func (a *App) SignIn() (AuthStatus, error) {
+	if a.authSvc == nil || a.driveCli == nil {
+		return AuthStatus{}, errors.New("application store not initialized")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	acct, err := a.authSvc.SignIn(ctx, func(_ context.Context, authURL string) error {
+		return browser.OpenURL(authURL)
+	}, a.driveCli)
+	if err != nil {
+		return AuthStatus{}, err
+	}
+	return AuthStatus{
+		Connected:    true,
+		AccountID:    acct.ID,
+		DisplayEmail: acct.DisplayEmail,
+	}, nil
+}
+
+// Disconnect clears stored OAuth tokens while preserving job checkpoints.
+func (a *App) Disconnect() error {
+	if a.authSvc == nil {
+		return nil
+	}
+	return a.authSvc.Disconnect(context.Background())
+}
+
+// ListDriveFolder lists children of parentID ("root" for My Drive).
+func (a *App) ListDriveFolder(parentID string, pageToken string) ([]drive.RemoteEntry, string, error) {
+	if a.driveCli == nil {
+		return nil, "", errors.New("drive client not initialized")
+	}
+	return a.driveCli.ListChildren(context.Background(), parentID, pageToken)
+}
+
+// CreateDriveFolder creates a folder under parentID.
+func (a *App) CreateDriveFolder(parentID, name string) (*drive.RemoteEntry, error) {
+	if a.driveCli == nil {
+		return nil, errors.New("drive client not initialized")
+	}
+	return a.driveCli.CreateFolder(context.Background(), parentID, name)
+}
+
+// PickLocalFiles opens the native multi-file picker.
+func (a *App) PickLocalFiles() ([]string, error) {
+	if a.ctx == nil {
+		return nil, errors.New("no window context")
+	}
+	return wailsRuntime.OpenMultipleFilesDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "Select files to upload",
+	})
+}
+
+// PickLocalDirectory opens the native folder picker.
+func (a *App) PickLocalDirectory() (string, error) {
+	if a.ctx == nil {
+		return "", errors.New("no window context")
+	}
+	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "Select destination folder",
+	})
+}
+
+// EnqueueUpload queues a local file for upload to remoteParentID.
+func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
+	if a.store == nil || a.manager == nil {
+		return JobView{}, errors.New("transfer manager not initialized")
+	}
+	acct, err := a.authSvc.CurrentAccount(context.Background())
+	if err != nil {
+		return JobView{}, err
+	}
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return JobView{}, err
+	}
+	if info.IsDir() {
+		return JobView{}, errors.New("directory upload is not supported in MVP; select files")
+	}
+	if remoteParentID == "" {
+		remoteParentID = "root"
+	}
+
+	a.mu.Lock()
+	chunkSize := a.prefs.ChunkSizeBytes
+	a.mu.Unlock()
+
+	now := time.Now().UTC()
+	job := &transfer.Job{
+		ID:             transfer.JobID(uuid.NewString()),
+		Direction:      transfer.DirectionUpload,
+		AccountID:      acct.ID,
+		LocalPath:      localPath,
+		RemoteParentID: remoteParentID,
+		OriginalName:   filepath.Base(localPath),
+		MimeType:       "application/octet-stream",
+		TotalBytes:     info.Size(),
+		ChunkSize:      chunkSize,
+		State:          transfer.StateQueued,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := a.store.CreateJob(context.Background(), job); err != nil {
+		return JobView{}, err
+	}
+	if err := a.manager.Enqueue(job); err != nil {
+		return JobView{}, err
+	}
+	return a.toJobView(job), nil
+}
+
+// EnqueueDownload queues a remote Drive file for download into destDir.
+func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
+	if a.store == nil || a.manager == nil {
+		return JobView{}, errors.New("transfer manager not initialized")
+	}
+	acct, err := a.authSvc.CurrentAccount(context.Background())
+	if err != nil {
+		return JobView{}, err
+	}
+	meta, err := a.driveCli.GetFileMetadata(context.Background(), remoteFileID)
+	if err != nil {
+		return JobView{}, err
+	}
+	if meta.UnsupportedReason != "" {
+		return JobView{}, errors.New(meta.UnsupportedReason)
+	}
+	targetPath, err := platform.SafeTargetPath(destDir, meta.Name)
+	if err != nil {
+		return JobView{}, err
+	}
+
+	a.mu.Lock()
+	chunkSize := a.prefs.ChunkSizeBytes
+	a.mu.Unlock()
+
+	id := transfer.JobID(uuid.NewString())
+	now := time.Now().UTC()
+	job := &transfer.Job{
+		ID:            id,
+		Direction:     transfer.DirectionDownload,
+		AccountID:     acct.ID,
+		LocalPath:     targetPath,
+		PartPath:      platform.PartFilePath(targetPath, string(id)),
+		RemoteFileID:  meta.ID,
+		RemoteVersion: meta.Version,
+		OriginalName:  meta.Name,
+		MimeType:      meta.MimeType,
+		TotalBytes:    meta.Size,
+		ChunkSize:     chunkSize,
+		State:         transfer.StateQueued,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := a.store.CreateJob(context.Background(), job); err != nil {
+		return JobView{}, err
+	}
+	if err := a.manager.Enqueue(job); err != nil {
+		return JobView{}, err
+	}
+	return a.toJobView(job), nil
+}
+
+// ListJobs returns all persisted jobs formatted with current preferences.
+func (a *App) ListJobs() ([]JobView, error) {
+	if a.store == nil {
+		return nil, nil
+	}
+	jobs, err := a.store.ListJobs(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	views := make([]JobView, 0, len(jobs))
+	for _, j := range jobs {
+		views = append(views, a.toJobView(j))
+	}
+	return views, nil
+}
+
+// PauseJob pauses a job by ID.
+func (a *App) PauseJob(id string) error {
+	if a.manager == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	return a.manager.Pause(context.Background(), transfer.JobID(id))
+}
+
+// ResumeJob resumes a paused or failed job by ID.
+func (a *App) ResumeJob(id string) error {
+	if a.manager == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	a.estimator.Reset()
+	return a.manager.Resume(context.Background(), transfer.JobID(id))
+}
+
+// CancelJob cancels a job by ID.
+func (a *App) CancelJob(id string) error {
+	if a.manager == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	return a.manager.Cancel(context.Background(), transfer.JobID(id))
+}
+
+// GetPreferences returns the current user preferences.
+func (a *App) GetPreferences() metrics.Preferences {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.prefs
+}
+
+// SavePreferences validates and persists user preferences.
+func (a *App) SavePreferences(p metrics.Preferences) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if a.store != nil {
+		if err := a.store.SetPreference(context.Background(), prefKeyUI, string(raw)); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.prefs = p
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *App) runJob(ctx context.Context, job *transfer.Job, _ func(int64)) error {
+	if err := a.authSvc.ValidateAccount(ctx, job.AccountID); err != nil {
+		_ = a.store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, "account_mismatch", err.Error())
+		return err
+	}
+	if job.Direction == transfer.DirectionUpload {
+		f, err := os.Open(job.LocalPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		up := transfer.NewUploader(a.store, a.driveCli, a.protector)
+		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size()})
+		return err
+	}
+	dl := transfer.NewDownloader(a.store, a.driveCli)
+	return dl.RunDownload(ctx, job.ID, false)
+}
+
+type fileSource struct {
+	f    *os.File
+	size int64
+}
+
+func (s fileSource) ReadAt(p []byte, off int64) (int, error) { return s.f.ReadAt(p, off) }
+func (s fileSource) Size() int64                             { return s.size }
+
+func (a *App) toJobView(j *transfer.Job) JobView {
+	a.mu.Lock()
+	p := a.prefs
+	a.mu.Unlock()
+
+	completed := j.State == transfer.StateCompleted
+	bps := 0.0
+	if j.State == transfer.StateTransferring {
+		bps = a.estimator.BytesPerSecond()
+	}
+	pctVal := 0.0
+	if j.TotalBytes > 0 {
+		pctVal = (float64(j.ConfirmedOffset) / float64(j.TotalBytes)) * 100.0
+	} else if completed {
+		pctVal = 100.0
+	}
+
+	cpText := "—"
+	if j.CheckpointAt != nil {
+		cpText = j.CheckpointAt.Local().Format("15:04:05")
+	}
+
+	return JobView{
+		ID:                 string(j.ID),
+		Direction:          string(j.Direction),
+		OriginalName:       j.OriginalName,
+		LocalPath:          j.LocalPath,
+		RemoteParentID:     j.RemoteParentID,
+		RemoteFileID:       j.RemoteFileID,
+		State:              string(j.State),
+		TotalBytes:         fmt.Sprintf("%d", j.TotalBytes),
+		ConfirmedBytes:     fmt.Sprintf("%d", j.ConfirmedOffset),
+		PercentText:        metrics.FormatPercent(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
+		PercentValue:       pctVal,
+		FractionText:       metrics.FormatFraction(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.BytePrecision),
+		SpeedText:          metrics.FormatSpeed(bps, p.SpeedUnit, p.SpeedPrecision),
+		ETAText:            metrics.FormatETA(j.TotalBytes-j.ConfirmedOffset, bps, p.ETAFormat),
+		ChunkSizeText:      metrics.FormatFraction(j.ChunkSize, j.ChunkSize, p.UnitSystem, 0),
+		ChunksText:         fmt.Sprintf("%d / %d", metrics.CompletedChunks(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize), metrics.TotalChunks(j.TotalBytes, j.ChunkSize)),
+		CurrentChunkText:   metrics.CurrentChunk(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, completed),
+		CheckpointText:     cpText,
+		RetryCount:         j.RetryCount,
+		ErrorCategory:      j.ErrorCategory,
+		SanitizedError:     integrity.Redact(j.SanitizedError),
+		VerificationLevel:  j.VerificationLevel,
+		VerificationResult: j.VerificationResult,
 	}
 }

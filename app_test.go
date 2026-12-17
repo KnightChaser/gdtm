@@ -1,6 +1,12 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/KnightChaser/gdtm/internal/metrics"
+)
 
 func TestAppInfoAndHealthCheck(t *testing.T) {
 	app := NewApp()
@@ -15,5 +21,34 @@ func TestAppInfoAndHealthCheck(t *testing.T) {
 	}
 	if info.Status != "ready" {
 		t.Fatalf("AppInfo().Status = %q, want %q", info.Status, "ready")
+	}
+}
+
+func TestPreferencesSurviveRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "prefs.db")
+	ctx := context.Background()
+
+	app1 := NewApp()
+	if err := app1.InitWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("InitWithDBPath(1) error = %v", err)
+	}
+	custom := metrics.DefaultPreferences()
+	custom.UnitSystem = metrics.UnitSI
+	custom.PercentPrecision = 4
+	custom.Theme = "dark"
+	if err := app1.SavePreferences(custom); err != nil {
+		t.Fatalf("SavePreferences() error = %v", err)
+	}
+	app1.shutdown(ctx)
+
+	app2 := NewApp()
+	if err := app2.InitWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("InitWithDBPath(2) error = %v", err)
+	}
+	defer app2.shutdown(ctx)
+
+	got := app2.GetPreferences()
+	if got.UnitSystem != metrics.UnitSI || got.PercentPrecision != 4 || got.Theme != "dark" {
+		t.Fatalf("reloaded preferences = %+v, want %+v", got, custom)
 	}
 }
