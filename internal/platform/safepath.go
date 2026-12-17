@@ -78,12 +78,12 @@ func PartFilePath(targetPath, jobID string) string {
 
 // FinalizePartFile atomically renames partPath to targetPath, refusing to overwrite unless allowReplace is true.
 func FinalizePartFile(partPath, targetPath string, allowReplace bool) error {
-	if !allowReplace {
-		if _, err := os.Stat(targetPath); err == nil {
-			return fmt.Errorf("%w: %s", ErrTargetExists, targetPath)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if allowReplace {
+		return os.Rename(partPath, targetPath)
 	}
-	return os.Rename(partPath, targetPath)
+	err := moveExclusive(partPath, targetPath)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%w: %s", ErrTargetExists, targetPath)
+	}
+	return err
 }

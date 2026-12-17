@@ -15,8 +15,8 @@ import (
 
 // DownloadStore defines the persistence operations required by Downloader.
 type DownloadStore interface {
+	evidenceStore
 	GetJob(ctx context.Context, id JobID) (*Job, error)
-	UpdateJobState(ctx context.Context, id JobID, to State, errCategory, sanitizedErr string) error
 	UpdateConfirmedOffset(ctx context.Context, id JobID, offset int64, checkpointAt time.Time) error
 }
 
@@ -42,93 +42,136 @@ func NewDownloader(store DownloadStore, driveClient DownloadDriveClient) *Downlo
 	}
 }
 
-// RunDownload executes or resumes a download job into its .part file and atomically finalizes it.
+// RunDownload never publishes a partial or unacknowledged file.
 func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace bool) error {
-	job, err := d.store.GetJob(ctx, id)
+	j, err := d.store.GetJob(ctx, id)
 	if err != nil {
 		return err
 	}
-	if job.Direction != DirectionDownload {
+	if j.Direction != DirectionDownload {
 		return fmt.Errorf("job %s is not a download job", id)
 	}
-	if err := d.store.UpdateJobState(ctx, id, StatePreparing, "", ""); err != nil {
+	if err = d.store.UpdateJobState(ctx, id, StatePreparing, "", ""); err != nil {
 		return err
 	}
-
 	retry := &requestRetry{store: d.store, id: id, client: d.drive}
-	metadata := func() (*drive.RemoteEntry, error) { return d.drive.GetFileMetadata(ctx, job.RemoteFileID) }
+	metadata := func() (*drive.RemoteEntry, error) { return d.drive.GetFileMetadata(ctx, j.RemoteFileID) }
 	meta, err := retryRead(ctx, retry, StatePreparing, metadata)
 	if err != nil {
 		return retry.fail(ctx, err)
 	}
-	if meta.Trashed || meta.IsFolder || meta.IsGoogleNative || meta.IsShortcut || !meta.CanDownload {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "unsupported_remote", "remote item cannot be downloaded")
-		return errors.New("remote item cannot be downloaded")
+	if !sameDownload(j, meta) {
+		return mismatch(ctx, d.store, j, "remote_changed", "Remote file changed or is unavailable")
 	}
-	if meta.Size != job.TotalBytes || (job.RemoteVersion != "" && meta.Version != "" && meta.Version != job.RemoteVersion) {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "remote_changed", "remote file changed since job creation")
-		return errors.New("remote file changed")
-	}
-
-	partPath := job.PartPath
-	if partPath == "" {
-		partPath = platform.PartFilePath(job.LocalPath, string(job.ID))
-	}
-
-	// Idempotent crash-after-rename reconciliation: if .part is gone but target exists and matches, complete.
-	if _, partErr := os.Stat(partPath); errors.Is(partErr, os.ErrNotExist) {
-		if targetInfo, targetErr := os.Stat(job.LocalPath); targetErr == nil && targetInfo.Size() == job.TotalBytes && job.ConfirmedOffset == job.TotalBytes {
-			s256, m5, hashErr := integrity.NewStreamingVerifier().HashFile(ctx, job.LocalPath)
-			if hashErr == nil {
-				if _, verErr := integrity.VerifyContent(s256, m5, meta.SHA256Checksum, meta.MD5Checksum); verErr == nil {
-					_ = d.store.UpdateJobState(ctx, id, StateVerifying, "", "")
-					return d.store.UpdateJobState(ctx, id, StateCompleted, "", "")
-				}
-			}
-		}
-	}
-
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "local_io", "failed to open .part file")
+	j.RemoteVersion = meta.Version
+	j.RemoteChecksum = RemoteDigest(meta)
+	if err = d.store.SaveEvidence(ctx, j); err != nil {
 		return err
 	}
-	defer f.Close()
+	part := j.PartPath
+	if part == "" {
+		part = platform.PartFilePath(j.LocalPath, string(id))
+	}
+	path := part
+	// Reconcile a prior rename only with digest evidence. A same-size
+	// existing destination without a checkpoint is never treated as ours.
+	if _, err := os.Lstat(part); errors.Is(err, os.ErrNotExist) && j.ConfirmedOffset == j.TotalBytes {
+		if info, err := os.Lstat(j.LocalPath); err == nil && !allowReplace {
+			hasEvidence := j.RemoteChecksum != "" || (j.FinalizationIntent && j.SourceChecksum != "")
+			if !info.Mode().IsRegular() || info.Size() != j.TotalBytes || !hasEvidence {
+				return mismatch(ctx, d.store, j, "target_exists", "Cannot identify existing target")
+			}
+			path = j.LocalPath
+		}
+	}
+	if path == part {
+		if err := d.receive(ctx, j, part, retry); err != nil {
+			return err
+		}
+	}
+	if err := d.store.UpdateJobState(ctx, id, StateVerifying, "", ""); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != j.TotalBytes {
+		return mismatch(ctx, d.store, j, "local_corrupt", "Unexpected local file")
+	}
+	sha, md5, err := integrity.NewStreamingVerifier().HashFile(ctx, path)
+	if err != nil {
+		return err
+	}
+	if j.SourceChecksum != "" && j.SourceChecksum != sha {
+		return mismatch(ctx, d.store, j, "local_corrupt", "Local content changed")
+	}
+	j.SourceChecksum = sha
+	latest, err := retryRead(ctx, retry, StateVerifying, metadata)
+	if err != nil {
+		return retry.fail(ctx, err)
+	}
+	if !sameDownload(j, latest) || latest.Version != meta.Version || latest.HeadRevisionID != meta.HeadRevisionID || RemoteDigest(latest) != RemoteDigest(meta) {
+		return mismatch(ctx, d.store, j, "remote_changed", "Remote file changed before finalization")
+	}
+	ready, err := verifyContent(ctx, d.store, j, sha, md5, latest)
+	if err != nil || !ready {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+		return mismatch(ctx, d.store, j, "local_corrupt", "File changed during verification")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if path == part {
+		if err := platform.FinalizePartFile(part, j.LocalPath, allowReplace); err != nil {
+			return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "target_exists", "Cannot publish download without replacing the target"))
+		}
+	}
+	return d.store.UpdateJobState(ctx, id, StateCompleted, "", "")
+}
 
-	// Reconcile .part size against durable ConfirmedOffset: truncate uncommitted crash tail.
+func sameDownload(j *Job, e *drive.RemoteEntry) bool {
+	return e != nil && e.ID == j.RemoteFileID && !e.SizeMissing && e.Size == j.TotalBytes &&
+		!e.Trashed && !e.IsFolder && !e.IsShortcut && !e.IsGoogleNative && e.CanDownload &&
+		(j.RemoteVersion == "" || j.RemoteVersion == e.Version) &&
+		(j.RemoteChecksum == "" || j.RemoteChecksum == RemoteDigest(e))
+}
+
+func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, retry *requestRetry) (result error) {
+	id := job.ID
+	if info, err := os.Lstat(partPath); err == nil && !info.Mode().IsRegular() {
+		return mismatch(ctx, d.store, job, "local_corrupt", "Invalid partial file")
+	}
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "local_io", "Cannot open partial file"))
+	}
+	defer func() { result = errors.Join(result, f.Close()) }()
 	stat, err := f.Stat()
 	if err != nil {
 		return err
 	}
+	if target, err := os.Stat(job.LocalPath); err == nil && os.SameFile(stat, target) {
+		return mismatch(ctx, d.store, job, "target_exists", "Partial file aliases the destination")
+	}
 	offset := job.ConfirmedOffset
+	if stat.Size() < offset {
+		return mismatch(ctx, d.store, job, "local_corrupt", "Partial file shorter than checkpoint")
+	}
 	if stat.Size() > offset {
 		if err := f.Truncate(offset); err != nil {
-			_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "local_io", "failed to truncate uncommitted tail")
 			return err
 		}
-		if err := f.Sync(); err != nil {
-			return err
-		}
-	} else if stat.Size() < offset {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "local_corrupt", ".part file shorter than durable checkpoint")
-		return errors.New(".part file shorter than durable checkpoint")
 	}
-
-	if job.TotalBytes == 0 {
-		if err := f.Sync(); err != nil {
-			return err
-		}
-		_ = f.Close()
-		if err := d.store.UpdateJobState(ctx, id, StateVerifying, "", ""); err != nil {
-			return err
-		}
-		if err := platform.FinalizePartFile(partPath, job.LocalPath, allowReplace); err != nil {
-			_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "target_exists", err.Error())
-			return err
-		}
-		return d.store.UpdateJobState(ctx, id, StateCompleted, "", "")
+	if err := f.Sync(); err != nil {
+		return err
 	}
-
 	if err := d.store.UpdateJobState(ctx, id, StateTransferring, "", ""); err != nil {
 		return err
 	}
@@ -183,34 +226,5 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		}
 	}
 
-	_ = f.Close()
-	if err := d.store.UpdateJobState(ctx, id, StateVerifying, "", ""); err != nil {
-		return err
-	}
-
-	// Re-verify remote metadata and local streaming checksum before atomic rename.
-	latest, err := retryRead(ctx, retry, StateVerifying, metadata)
-	if err != nil {
-		return retry.fail(ctx, err)
-	}
-	if latest.Size != job.TotalBytes || (job.RemoteVersion != "" && latest.Version != "" && latest.Version != job.RemoteVersion) {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "remote_changed", "remote file changed before finalization")
-		return errors.New("remote file changed before finalization")
-	}
-
-	s256, m5, err := integrity.NewStreamingVerifier().HashFile(ctx, partPath)
-	if err != nil {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "local_io", "failed to hash downloaded .part file")
-		return err
-	}
-	if _, err := integrity.VerifyContent(s256, m5, latest.SHA256Checksum, latest.MD5Checksum); err != nil {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "checksum_mismatch", "downloaded content checksum mismatch")
-		return err
-	}
-
-	if err := platform.FinalizePartFile(partPath, job.LocalPath, allowReplace); err != nil {
-		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "target_exists", err.Error())
-		return err
-	}
-	return d.store.UpdateJobState(ctx, id, StateCompleted, "", "")
+	return nil
 }

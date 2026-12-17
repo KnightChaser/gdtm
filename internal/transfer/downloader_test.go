@@ -15,9 +15,9 @@ import (
 )
 
 type mockDownloadDrive struct {
-	data       []byte
-	version    string
-	sha256Hex  string
+	data      []byte
+	version   string
+	sha256Hex string
 }
 
 func (m *mockDownloadDrive) GetFileMetadata(_ context.Context, fileID string) (*drive.RemoteEntry, error) {
@@ -54,7 +54,7 @@ func TestDownloaderByteIdenticalAndZeroByte(t *testing.T) {
 		ChunkSize:     16,
 		State:         StateQueued,
 	})
-	drv := &mockDownloadDrive{data: payload, version: "v1"}
+	drv := &mockDownloadDrive{data: payload, sha256Hex: sha256Hex(payload), version: "v1"}
 	if err := NewDownloader(store, drv).RunDownload(context.Background(), "d1", false); err != nil {
 		t.Fatalf("RunDownload() error = %v", err)
 	}
@@ -68,7 +68,7 @@ func TestDownloaderByteIdenticalAndZeroByte(t *testing.T) {
 	zStore := newMemUploadStore(&Job{
 		ID: "dz", Direction: DirectionDownload, RemoteFileID: "rf-z", LocalPath: zTarget, TotalBytes: 0, ChunkSize: 16, State: StateQueued,
 	})
-	if err := NewDownloader(zStore, &mockDownloadDrive{data: nil}).RunDownload(context.Background(), "dz", false); err != nil {
+	if err := NewDownloader(zStore, &mockDownloadDrive{data: nil, sha256Hex: sha256Hex(nil)}).RunDownload(context.Background(), "dz", false); err != nil {
 		t.Fatalf("zero-byte RunDownload() error = %v", err)
 	}
 	if info, err := os.Stat(zTarget); err != nil || info.Size() != 0 {
@@ -98,7 +98,7 @@ func TestDownloaderCrashTailTruncatedAndNoOverwriteAndVersionChange(t *testing.T
 		ChunkSize:       8,
 		State:           StatePaused,
 	})
-	if err := NewDownloader(store, &mockDownloadDrive{data: payload, version: "v1"}).RunDownload(context.Background(), "dr", false); err != nil {
+	if err := NewDownloader(store, &mockDownloadDrive{data: payload, sha256Hex: sha256Hex(payload), version: "v1"}).RunDownload(context.Background(), "dr", false); err != nil {
 		t.Fatalf("resume RunDownload() error = %v", err)
 	}
 	got, _ := os.ReadFile(target)
@@ -110,7 +110,7 @@ func TestDownloaderCrashTailTruncatedAndNoOverwriteAndVersionChange(t *testing.T
 	storeNoOverwrite := newMemUploadStore(&Job{
 		ID: "dno", Direction: DirectionDownload, RemoteFileID: "rf-r", RemoteVersion: "v1", LocalPath: target, TotalBytes: 16, ChunkSize: 8, State: StateQueued,
 	})
-	if err := NewDownloader(storeNoOverwrite, &mockDownloadDrive{data: payload, version: "v1"}).RunDownload(context.Background(), "dno", false); !errors.Is(err, platform.ErrTargetExists) {
+	if err := NewDownloader(storeNoOverwrite, &mockDownloadDrive{data: payload, sha256Hex: sha256Hex(payload), version: "v1"}).RunDownload(context.Background(), "dno", false); !errors.Is(err, platform.ErrTargetExists) {
 		t.Fatalf("expected ErrTargetExists, got %v", err)
 	}
 
@@ -118,7 +118,7 @@ func TestDownloaderCrashTailTruncatedAndNoOverwriteAndVersionChange(t *testing.T
 	storeChanged := newMemUploadStore(&Job{
 		ID: "dc", Direction: DirectionDownload, RemoteFileID: "rf-r", RemoteVersion: "v1", LocalPath: filepath.Join(dir, "c.bin"), TotalBytes: 16, ChunkSize: 8, State: StateQueued,
 	})
-	if err := NewDownloader(storeChanged, &mockDownloadDrive{data: payload, version: "v2"}).RunDownload(context.Background(), "dc", false); err == nil {
+	if err := NewDownloader(storeChanged, &mockDownloadDrive{data: payload, sha256Hex: sha256Hex(payload), version: "v2"}).RunDownload(context.Background(), "dc", false); err == nil {
 		t.Fatal("expected remote version change to fail")
 	}
 	jobC, _ := storeChanged.GetJob(context.Background(), "dc")
@@ -156,7 +156,7 @@ func TestDownloaderChecksumMismatchNeverCompletedAndIdempotentRename(t *testing.
 		PartPath: platform.PartFilePath(okTarget, "drec"), ConfirmedOffset: int64(len(payload)),
 		TotalBytes: int64(len(payload)), ChunkSize: 16, State: StatePaused,
 	})
-	if err := NewDownloader(storeReconcile, &mockDownloadDrive{data: payload}).RunDownload(context.Background(), "drec", false); err != nil {
+	if err := NewDownloader(storeReconcile, &mockDownloadDrive{data: payload, sha256Hex: sha256Hex(payload)}).RunDownload(context.Background(), "drec", false); err != nil {
 		t.Fatalf("idempotent rename reconciliation error = %v", err)
 	}
 	jRec, _ := storeReconcile.GetJob(context.Background(), "drec")
@@ -165,25 +165,29 @@ func TestDownloaderChecksumMismatchNeverCompletedAndIdempotentRename(t *testing.
 	}
 }
 
-type interruptedDownload struct{
- mockDownloadDrive
- calls int
+type interruptedDownload struct {
+	mockDownloadDrive
+	calls int
 }
 
-func(d *interruptedDownload) DownloadRange(ctx context.Context,id string,start,end,total int64,w io.Writer)(int64,error){
- d.calls++
- if d.calls==2{
- n,err:=w.Write([]byte("xx"))
- return int64(n),errors.Join(err,drive.ErrShortRead)
- }
- return d.mockDownloadDrive.DownloadRange(ctx,id,start,end,total,w)
+func (d *interruptedDownload) DownloadRange(ctx context.Context, id string, start, end, total int64, w io.Writer) (int64, error) {
+	d.calls++
+	if d.calls == 2 {
+		n, err := w.Write([]byte("xx"))
+		return int64(n), errors.Join(err, drive.ErrShortRead)
+	}
+	return d.mockDownloadDrive.DownloadRange(ctx, id, start, end, total, w)
 }
 
-func TestR06RetryTruncatesAndSeeks(t *testing.T){
- target:=filepath.Join(t.TempDir(),"out")
- store:=newMemUploadStore(&Job{ID:"retry",Direction:DirectionDownload,RemoteFileID:"r",LocalPath:target,TotalBytes:8,ChunkSize:4,State:StateQueued})
- d:=&interruptedDownload{mockDownloadDrive:mockDownloadDrive{data:[]byte("12345678")}}
- if err:=NewDownloader(store,d).RunDownload(context.Background(),"retry",false);err!=nil{t.Fatal(err)}
- got,err:=os.ReadFile(target)
- if err!=nil || string(got)!="12345678" || d.calls!=3{t.Fatalf("data=%q calls=%d err=%v",got,d.calls,err)}
+func TestR06RetryTruncatesAndSeeks(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "out")
+	store := newMemUploadStore(&Job{ID: "retry", Direction: DirectionDownload, RemoteFileID: "r", LocalPath: target, TotalBytes: 8, ChunkSize: 4, State: StateQueued})
+	d := &interruptedDownload{mockDownloadDrive: mockDownloadDrive{data: []byte("12345678"), sha256Hex: sha256Hex([]byte("12345678"))}}
+	if err := NewDownloader(store, d).RunDownload(context.Background(), "retry", false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "12345678" || d.calls != 3 {
+		t.Fatalf("data=%q calls=%d err=%v", got, d.calls, err)
+	}
 }
