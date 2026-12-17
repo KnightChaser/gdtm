@@ -11,8 +11,8 @@
 | T01 | Bootstrap architecture and build | Done | Go/Wails v2.9.2, React/TS/Vite, `internal/` stubs, CI, `README.md` |
 | T02 | Persistence, state model and secret store | Done | `internal/platform` (DPAPI, mutex), `internal/transfer` (Job, state machine), `internal/checkpoint` (SQLite) |
 | T03 | OAuth and Drive metadata/directory adapter | Done | `internal/auth` (PKCE, refresh, account binding), `internal/drive` (v3 metadata, pagination, folder/IDs) |
-| T04 | Resumable upload engine | Pending | Awaiting authorization |
-| T05 | Resumable download engine | Pending | — |
+| T04 | Resumable upload engine | Done | `internal/drive/upload.go` (308/Range/probe), `internal/transfer/uploader.go` (bounded reads, reconciliation) |
+| T05 | Resumable download engine | Pending | Awaiting authorization |
 | T06 | Retry, integrity and crash reconciliation | Pending | — |
 | T07 | Transfer queue, control and metrics | Pending | — |
 | T08 | Desktop UI and preferences | Pending | — |
@@ -64,4 +64,17 @@
 - **Verification**:
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (mocked PKCE/callback/refresh/denial/state mismatch/wrong-account/redaction, paginated `ListChildren`, `GenerateID`, `CreateFolder`, `GetAboutUser`, cross-host redirect refusal; `TestRealDriveSmoke` skipped unless `GDTM_REAL_DRIVE_SMOKE=1`).
+  - `npm test` (`frontend/`): PASS (`1 passed`)
+
+---
+
+## T04 — Resumable upload engine (2026-12-17)
+
+### Summary & Decisions
+- **Drive Upload Protocol (`internal/drive/upload.go`)**: Implemented `InitiateResumableUpload`, `CreateZeroByteFile`, `UploadChunk`, `ProbeUploadSession`, and `ParseRangeHeader`; updated `CheckRedirect` to return `http.ErrUseLastResponse` on `308 Resume Incomplete`.
+- **Checkpoint (`internal/checkpoint/sqlite.go`)**: Added `SaveRemoteFileID` to persist pre-generated Drive file IDs before create.
+- **Upload Engine (`internal/transfer/uploader.go`)**: Implemented `Uploader.RunUpload` with bounded `io.NewSectionReader` reads, DPAPI-encrypted session URI persistence before payload PUTs, server-authoritative resume probe, lost-final-response reconciliation via `GetFileMetadata`, zero-byte create path, and `ActionRequired` (`session_expired`) on 404/410.
+- **Verification**:
+  - `go vet ./...`: PASS
+  - `go test ./...`: PASS (308/Range parsing, 300 GiB headers, byte-identical upload with partial ack & short last chunk, zero-byte upload, resume without resending confirmed prefix, lost final response reconciliation, forced session expiration)
   - `npm test` (`frontend/`): PASS (`1 passed`)
