@@ -262,6 +262,12 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 			if pause && run.Load() == 2 && s.State == transfer.StateTransferring && s.ConfirmedBytes == chunk && keep != 0 {
 				t.Error("transferring with stale pre-probe offset")
 			}
+			if s.State != transfer.StateTransferring && s.Activity != (transfer.Activity{}) {
+				t.Error("activity leaked across a state transition")
+			}
+			if s.State == transfer.StateTransferring && run.Load() == 2 && s.ConfirmedBytes == int64(chunk+keep) && s.UsefulBPS != 0 {
+				t.Error("probe correction contributed to useful throughput")
+			}
 			seq := run.Load()
 			if s.State == transfer.StateQueued || (s.State == transfer.StateTransferring && active.Load() == 0) {
 				seq++

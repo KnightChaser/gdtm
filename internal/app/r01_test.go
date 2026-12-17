@@ -1,5 +1,3 @@
-//go:build r01
-
 package app
 
 import "testing"

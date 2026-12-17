@@ -15,7 +15,6 @@ type transferEvent struct {
 }
 
 func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
-	a.estimator.Record(snap.ConfirmedBytes)
 	if a.ctx == nil {
 		return
 	}
@@ -42,19 +41,27 @@ func (a *App) readTransferEvent(snap transfer.TelemetrySnapshot) (transferEvent,
 	if err != nil {
 		return transferEvent{}, err
 	}
-	view := a.versionedView(j)
 	// The writer may have advanced since the manager queued this event.
+	snap.Activity = a.activityFor(j)
+	view := a.versionedView(j, snap.Activity)
 	snap.State = j.State
 	snap.ConfirmedBytes = j.ConfirmedOffset
 	return transferEvent{TelemetrySnapshot: snap, Job: &view}, nil
 }
 
-func (a *App) versionedView(j *transfer.Job) JobView {
+func (a *App) versionedView(j *transfer.Job, live transfer.Activity) JobView {
 	a.revision++
-	view := a.toJobView(j)
+	view := a.formatJob(j, live)
 	view.Revision = a.revision
 	if j.State == transfer.StateActionRequired && j.ErrorCategory == "account_mismatch" {
 		view.AccountResolved = a.authSvc.ValidateAccount(context.Background(), j.AccountID) == nil
 	}
 	return view
+}
+
+func (a *App) activityFor(j *transfer.Job) transfer.Activity {
+	if a.manager == nil || j.State != transfer.StateTransferring {
+		return transfer.Activity{}
+	}
+	return a.manager.ActivityFor(j.ID, j.ConfirmedOffset)
 }

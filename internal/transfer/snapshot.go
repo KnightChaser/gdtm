@@ -9,12 +9,26 @@ func (m *Manager) snapshotLocked(j *Job) {
 		return
 	}
 	now := m.now()
+	var activity Activity
 	if r := m.active; r != nil && r.id == j.ID {
 		m.stopTimerLocked(r)
 		r.lastEmit = now
+		if j.State == StateTransferring {
+			activity = r.live.sample(now, j.ConfirmedOffset)
+			if r.live.current != nil && !r.live.current.finished.Load() {
+				m.scheduleLocked(r)
+			}
+		} else {
+			r.live = activityWindow{}
+		}
 	}
 	m.events = append(m.events, TelemetrySnapshot{
-		JobID: j.ID, State: j.State, ConfirmedBytes: j.ConfirmedOffset, TotalBytes: j.TotalBytes, Timestamp: now,
+		JobID:          j.ID,
+		State:          j.State,
+		ConfirmedBytes: j.ConfirmedOffset,
+		TotalBytes:     j.TotalBytes,
+		Timestamp:      now,
+		Activity:       activity,
 	})
 }
 
@@ -48,6 +62,7 @@ func (m *Manager) progress(r *execution, n int64) {
 	// Probe reconciliation can move backward during Preparing. The next
 	// transition must carry this new value even if no payload has run yet.
 	j.ConfirmedOffset = n
+	r.live.commit(n)
 	if m.onSnapshot == nil {
 		return
 	}
@@ -56,9 +71,14 @@ func (m *Manager) progress(r *execution, n int64) {
 		m.snapshotLocked(j)
 		return
 	}
-	if r.timer != nil {
+	m.scheduleLocked(r)
+}
+
+func (m *Manager) scheduleLocked(r *execution) {
+	if m.onSnapshot == nil || r.timer != nil {
 		return
 	}
+	remaining := max(0, m.emitInterval-m.now().Sub(r.lastEmit))
 	// Only one timer per active job. Read the latest committed value at expiry.
 	m.timers.Add(1)
 	var timer *time.Timer

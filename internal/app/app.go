@@ -46,6 +46,8 @@ type DriveListResult struct {
 
 // JobView is the UI-safe representation of a transfer job with formatted metrics.
 type JobView struct {
+	InFlightBytes      int64   `json:"inFlightBytes"`
+	ActivityText       string  `json:"activityText"`
 	Revision           uint64  `json:"revision"`
 	AccountResolved    bool    `json:"accountResolved,omitempty"`
 	ID                 string  `json:"id"`
@@ -86,7 +88,6 @@ type App struct {
 	authSvc   *auth.Service
 	driveCli  *drive.Client
 	manager   *transfer.Manager
-	estimator *metrics.SpeedEstimator
 	prefs     metrics.Preferences
 	initErr   string
 }
@@ -96,7 +97,6 @@ func NewApp() *App {
 	return &App{
 		emit:      wailsRuntime.EventsEmit,
 		protector: platform.NewDPAPIProtector(),
-		estimator: metrics.NewSpeedEstimator(10*time.Second, time.Now),
 		prefs:     metrics.DefaultPreferences(),
 	}
 }
@@ -383,7 +383,7 @@ func (a *App) ListJobs() ([]JobView, error) {
 	}
 	views := make([]JobView, 0, len(jobs))
 	for _, j := range jobs {
-		views = append(views, a.versionedView(j))
+		views = append(views, a.versionedView(j, a.activityFor(j)))
 	}
 	return views, nil
 }
@@ -401,11 +401,7 @@ func (a *App) ResumeJob(id string) error {
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
-	if err := a.manager.Resume(context.Background(), transfer.JobID(id)); err != nil {
-		return err
-	}
-	a.estimator.Reset()
-	return nil
+	return a.manager.Resume(context.Background(), transfer.JobID(id))
 }
 
 // CancelJob cancels a job, aborts any incomplete remote upload session, and persists Cancelled.
@@ -562,22 +558,15 @@ func (s fileSource) ReadAt(p []byte, off int64) (int, error) { return s.f.ReadAt
 func (s fileSource) Size() int64                             { return s.size }
 
 func (a *App) toJobView(j *transfer.Job) JobView {
+	return a.formatJob(j, a.activityFor(j))
+}
+
+func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 	a.mu.Lock()
 	p := a.prefs
 	a.mu.Unlock()
 
 	completed := j.State == transfer.StateCompleted
-	bps := 0.0
-	if j.State == transfer.StateTransferring {
-		bps = a.estimator.BytesPerSecond()
-	}
-	pctVal := 0.0
-	if j.TotalBytes > 0 {
-		pctVal = (float64(j.ConfirmedOffset) / float64(j.TotalBytes)) * 100.0
-	} else if completed {
-		pctVal = 100.0
-	}
-
 	cpText := "—"
 	if j.CheckpointAt != nil {
 		cpText = j.CheckpointAt.Local().Format("15:04:05")
@@ -594,10 +583,12 @@ func (a *App) toJobView(j *transfer.Job) JobView {
 		TotalBytes:         fmt.Sprintf("%d", j.TotalBytes),
 		ConfirmedBytes:     fmt.Sprintf("%d", j.ConfirmedOffset),
 		PercentText:        metrics.FormatPercent(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
-		PercentValue:       pctVal,
+		PercentValue:       metrics.PercentValue(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
+		InFlightBytes:      live.InFlightBytes,
+		ActivityText:       metrics.FormatSize(live.InFlightBytes, p.UnitSystem, p.BytePrecision),
 		FractionText:       metrics.FormatFraction(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.BytePrecision),
-		SpeedText:          metrics.FormatSpeed(bps, p.SpeedUnit, p.SpeedPrecision),
-		ETAText:            metrics.FormatETA(j.TotalBytes-j.ConfirmedOffset, bps, p.ETAFormat),
+		SpeedText:          metrics.FormatSpeed(live.LocalBPS, p.SpeedUnit, p.SpeedPrecision),
+		ETAText:            metrics.FormatETA(j.TotalBytes-j.ConfirmedOffset, live.UsefulBPS, p.ETAFormat),
 		ChunkSizeText:      metrics.FormatSize(j.ChunkSize, p.UnitSystem, 0),
 		ChunksText:         fmt.Sprintf("%d / %d", metrics.CompletedChunks(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize), metrics.TotalChunks(j.TotalBytes, j.ChunkSize)),
 		CurrentChunkText:   metrics.CurrentChunk(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, completed),

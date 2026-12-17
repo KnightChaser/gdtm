@@ -13,6 +13,7 @@ type RunnerFunc func(ctx context.Context, job *Job, onProgress func(confirmedByt
 
 // TelemetrySnapshot is a coalesced job progress event published at ~4 Hz.
 type TelemetrySnapshot struct {
+	Activity
 	JobID          JobID     `json:"jobId"`
 	State          State     `json:"state"`
 	ConfirmedBytes int64     `json:"confirmedBytes"`
@@ -29,6 +30,7 @@ type LifecycleStore interface {
 var ErrRecoveryRequired = errors.New("transfer state unavailable; recovery required")
 
 type execution struct {
+	live     activityWindow
 	ctx      context.Context
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -321,6 +323,10 @@ func (m *Manager) workerLoop() {
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				r := &execution{ctx: ctx, cancel: cancel, done: make(chan struct{}), id: id}
+				start := startAttempt(func(offset, length int64) *attempt {
+					return m.beginAttempt(r, offset, length)
+				})
+				r.ctx = context.WithValue(ctx, activityKey{}, start)
 				m.active = r
 				if m.store == nil {
 					j.State = StateTransferring

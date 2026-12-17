@@ -47,35 +47,21 @@ func CurrentChunk(completedBytes, totalBytes, chunkSize int64, completed bool) s
 	return fmt.Sprintf("%d", cur)
 }
 
-// FormatPercent formats completion percentage, capping incomplete transfers below 100%.
-func FormatPercent(completedBytes, totalBytes int64, completed bool, precision int) string {
-	if precision < 0 {
-		precision = 0
+// PercentValue keeps the bar and the label below 100 until completion.
+func PercentValue(n, total int64, completed bool, precision int) float64 {
+	if completed && n >= total {
+		return 100
 	}
-	if precision > 6 {
-		precision = 6
+	if n <= 0 || total <= 0 {
+		return 0
 	}
-	if totalBytes <= 0 {
-		if completed {
-			return fmt.Sprintf("%.*f%%", precision, 100.0)
-		}
-		return fmt.Sprintf("%.*f%%", precision, 0.0)
-	}
-	if completedBytes >= totalBytes && completed {
-		return fmt.Sprintf("%.*f%%", precision, 100.0)
-	}
-	pct := (float64(completedBytes) / float64(totalBytes)) * 100.0
-	if math.IsNaN(pct) || math.IsInf(pct, 0) || pct < 0 {
-		pct = 0
-	}
-	maxIncomplete := 100.0 - math.Pow10(-precision)
-	if precision == 0 {
-		maxIncomplete = 99.0
-	}
-	if completedBytes < totalBytes && pct > maxIncomplete {
-		pct = maxIncomplete
-	}
-	return fmt.Sprintf("%.*f%%", precision, pct)
+	precision = min(6, max(0, precision))
+	return min(float64(n)/float64(total)*100, 100-math.Pow10(-precision))
+}
+
+func FormatPercent(n, total int64, completed bool, precision int) string {
+	precision = min(6, max(0, precision))
+	return fmt.Sprintf("%.*f%%", precision, PercentValue(n, total, completed, precision))
 }
 
 // FormatFraction formats "completed / total UNIT" using a single unit chosen from totalBytes.
@@ -111,7 +97,7 @@ func FormatSpeed(bytesPerSec float64, unit SpeedUnit, precision int) string {
 	case SpeedMBs:
 		return fmt.Sprintf("%.*f MB/s", precision, bytesPerSec/1_000_000.0)
 	case SpeedMbps:
-		return fmt.Sprintf("%.*f Mbps", precision, (bytesPerSec*8.0)/1_000_000.0)
+		return fmt.Sprintf("%.*f Mbps", precision, bytesPerSec/125_000.0)
 	default: // SpeedMiBs
 		return fmt.Sprintf("%.*f MiB/s", precision, bytesPerSec/(1024.0*1024.0))
 	}
@@ -122,11 +108,11 @@ func FormatETA(remainingBytes int64, bytesPerSec float64, format string) string 
 	if remainingBytes <= 0 || bytesPerSec <= 0 || math.IsNaN(bytesPerSec) || math.IsInf(bytesPerSec, 0) {
 		return "—"
 	}
-	secs := int64(math.Round(float64(remainingBytes) / bytesPerSec))
-	if secs < 0 {
+	seconds := math.Round(float64(remainingBytes) / bytesPerSec)
+	if seconds > float64(math.MaxInt64/int64(time.Second)) {
 		return "—"
 	}
-	d := time.Duration(secs) * time.Second
+	d := time.Duration(max(1, seconds)) * time.Second
 	h := int64(d.Hours())
 	m := int64(d.Minutes()) % 60
 	s := int64(d.Seconds()) % 60

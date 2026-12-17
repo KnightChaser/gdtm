@@ -146,7 +146,15 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 			end = job.TotalBytes - 1
 		}
 
-		n, err := d.drive.DownloadRange(ctx, job.RemoteFileID, offset, end, job.TotalBytes, f)
+		var destination io.Writer = f
+		activity := beginAttempt(ctx, offset, end-offset+1)
+		if activity != nil {
+			destination = fileWriter{Writer: f, attempt: activity}
+		}
+		n, err := d.drive.DownloadRange(ctx, job.RemoteFileID, offset, end, job.TotalBytes, destination)
+		if activity != nil {
+			activity.finished.Store(true)
+		}
 		if err != nil {
 			// Truncate any partial uncommitted bytes before failing.
 			_ = f.Truncate(offset)

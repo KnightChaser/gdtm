@@ -12,7 +12,7 @@ type sample struct {
 }
 
 // SpeedEstimator computes smoothed throughput (bytes/sec) over a rolling window
-// of unique confirmed bytes, ignoring regressions and NaN/Inf.
+// of monotonically increasing positions. Regressions start a new baseline.
 type SpeedEstimator struct {
 	mu          sync.Mutex
 	window      time.Duration
@@ -40,31 +40,30 @@ func NewSpeedEstimator(window time.Duration, now func() time.Time) *SpeedEstimat
 func (e *SpeedEstimator) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.samples = nil
+	e.samples = e.samples[:0]
 	e.lastBytes = 0
 	e.hasBaseline = false
 }
 
-// Record adds a confirmed byte offset observation. Regressions are ignored.
-func (e *SpeedEstimator) Record(confirmedBytes int64) {
+// Record adds a byte position observation. Regressions reset the baseline.
+func (e *SpeedEstimator) Record(position int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	t := e.now()
-	if !e.hasBaseline {
+	if !e.hasBaseline || position < e.lastBytes {
 		e.hasBaseline = true
-		e.lastBytes = confirmedBytes
-		e.samples = []sample{{at: t, bytes: confirmedBytes}}
-		return
+		e.samples = e.samples[:0]
 	}
-	if confirmedBytes < e.lastBytes {
-		// Server offset regressed; reset window to avoid negative speed.
-		e.lastBytes = confirmedBytes
-		e.samples = []sample{{at: t, bytes: confirmedBytes}}
-		return
+	e.lastBytes = position
+
+	// Ten seconds at 4 Hz plus headroom. Bound memory for faster callers too.
+	const maxSamples = 48
+	if len(e.samples) == maxSamples {
+		copy(e.samples, e.samples[1:])
+		e.samples = e.samples[:maxSamples-1]
 	}
-	e.lastBytes = confirmedBytes
-	e.samples = append(e.samples, sample{at: t, bytes: confirmedBytes})
+	e.samples = append(e.samples, sample{at: t, bytes: position})
 
 	cutoff := t.Add(-e.window)
 	pruneIdx := 0
@@ -72,12 +71,23 @@ func (e *SpeedEstimator) Record(confirmedBytes int64) {
 		pruneIdx++
 	}
 	if pruneIdx > 0 {
-		e.samples = e.samples[pruneIdx:]
+		remaining := copy(e.samples, e.samples[pruneIdx:])
+		e.samples = e.samples[:remaining]
 	}
 }
 
 // BytesPerSecond returns the smoothed throughput in bytes/sec, or 0 if insufficient samples.
 func (e *SpeedEstimator) BytesPerSecond() float64 {
+	return e.rate(false)
+}
+
+// StableRate requires at least two observed advances over a second before
+// using the rate to predict remaining time.
+func (e *SpeedEstimator) StableRate() float64 {
+	return e.rate(true)
+}
+
+func (e *SpeedEstimator) rate(stable bool) float64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -86,6 +96,23 @@ func (e *SpeedEstimator) BytesPerSecond() float64 {
 	}
 	first := e.samples[0]
 	last := e.samples[len(e.samples)-1]
+	if e.now().Sub(last.at) >= e.window {
+		return 0
+	}
+	if stable {
+		if last.at.Sub(first.at) < time.Second {
+			return 0
+		}
+		advances := 0
+		for i := 1; i < len(e.samples); i++ {
+			if e.samples[i].bytes > e.samples[i-1].bytes {
+				advances++
+			}
+		}
+		if advances < 2 {
+			return 0
+		}
+	}
 	dt := last.at.Sub(first.at).Seconds()
 	if dt <= 0 {
 		return 0

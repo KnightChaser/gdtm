@@ -199,9 +199,16 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 		if offset+chunkLen > total {
 			chunkLen = total - offset
 		}
-		reader := io.NewSectionReader(src, offset, chunkLen)
+		var reader io.Reader = io.NewSectionReader(src, offset, chunkLen)
+		activity := beginAttempt(ctx, offset, chunkLen)
+		if activity != nil {
+			reader = bodyReader{Reader: reader, attempt: activity}
+		}
 
 		res, err := u.drive.UploadChunk(ctx, sessionURI, reader, offset, chunkLen, total)
+		if activity != nil {
+			activity.finished.Store(true)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
