@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 )
 
-const appDirName = "DriveTransferManager"
+const appDirName = "gdtm"
 
-// AppDataDir returns the local application data directory (%LOCALAPPDATA%\DriveTransferManager).
+// AppDataDir returns the local application data directory (%LOCALAPPDATA%\gdtm).
 func AppDataDir() (string, error) {
 	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
 		return filepath.Join(localAppData, appDirName), nil

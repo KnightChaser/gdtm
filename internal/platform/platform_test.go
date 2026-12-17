@@ -61,3 +61,13 @@ func TestSingleInstanceGuard(t *testing.T) {
 	}
 	_ = g2.Release()
 }
+
+func TestAppDataDir(t *testing.T) {
+	dir, err := AppDataDir()
+	if err != nil {
+		t.Fatalf("AppDataDir() error = %v", err)
+	}
+	if len(dir) == 0 || dir[len(dir)-len("gdtm"):] != "gdtm" {
+		t.Fatalf("AppDataDir() = %q, want suffix %q", dir, "gdtm")
+	}
+}
