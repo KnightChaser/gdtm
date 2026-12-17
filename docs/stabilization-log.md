@@ -59,3 +59,28 @@ Baseline 8b02f4d. Windows amd64 Go 1.26.0. All tests use temporary stores and lo
 - PASS queued pause, duplicate commands, stale callback, account correction, expired session refusal, download pause/cancel/shutdown, recovery transaction rejection and restart reconciliation. Upload cancel at 4194304 issued one DELETE across two calls. Cancellation before final ACK yielded Cancelled. Cancellation after local completion preserved Completed. Rejected pause reported recovery required. Rejected final checkpoint yielded FailedRecoverable/0 with recovery_required.
 - FAIL (known, outside R02) go test -tags r01 -count=1 -run "^TestR01(ConfirmedProgress|SinglePUT)$" . (exit 1). Missing intermediate snapshot at 4194304 and missing pre-ACK activity. Next eligible R03 requires authorization.
 - NOT RUN live OAuth/Drive, Wails runtime, product digest verification, crash during remote cleanup or exhaustive concurrency stress. Startup resolves local Cancelling records without automatically contacting Drive. Restart tests reopen the app and store inside one test process.
+
+## R03 confirmed progress
+
+Baseline 254f29e, implementation a7edbbe. Windows amd64, Go 1.26.0.
+
+Reproduction command (exit 1 before, exit 0 after)
+
+    go test -tags r01 -count=1 -run "^Test(R01ConfirmedProgress|R03|R02CheckpointRefusal)" ./internal/app ./internal/transfer
+
+Before, the server accepted PUT 0-4194303 with 308 and held the second PUT. ListJobs and SQLite reported Transferring/4194304 but the Go sink missed that checkpoint for five seconds. Both engines produced empty callback sequences. After a rollback probe returned 3145728, the next Transferring event still showed 4194304. The virtual clock test lost the last pending value.
+
+The production constructors already share workerStore in App.runJob. Reporting there after SQLite commit covers both engines without changing their public APIs. DownloadRange returns before file Sync, then the downloader writes the offset. The Manager captures values under its lock, orders snapshots in a FIFO and invokes the sink outside the lock. One timer per execution reads the latest offset. State changes supersede delayed progress.
+
+| Criterion | Result and evidence |
+|---|---|
+| Confirmed upload | PASS. Runner callbacks 4194304, 8388608, 10485777. The intermediate Transferring/4194304 snapshot arrived while PUT 2 was held. The default suite now runs TestR01ConfirmedProgress. |
+| Probe correction | PASS. Job j1 run 1 paused at 4194304. Run 2 empty PUT returned 308 at 3145728. Next PUT began at 3145728. Callbacks continued at 7340032 and 10485777. Retained and discarded prefix cases passed too. |
+| Download | PASS. Two 206 responses produced callbacks 4 and 8 with committed offsets and timestamps, Verifying/8 and Completed/8. Sync ordering verified in code. |
+| Rejected checkpoint | PASS. SQLite triggers rejected the final update. Download callbacks stopped at 4 and upload produced no callback for the failed single PUT. Neither published the rejected offset. |
+| Coalescing and ordering | PASS. Virtual time, callbacks 10, 80, 45. Another job queued at 200 ms. First job emitted 45 at 250 ms. Pause and completion flushed immediately with no late progress after one virtual second. Sink reentered GetJob. |
+
+- PASS go test -count=1 ./... (exit 0, nine tested packages).
+- PASS go test -race -count=2 -run "^Test(R01|R02|R03|Manager)" ./internal/app ./internal/transfer (exit 0).
+- Changed internal/app/{app.go,progress_test.go,r01_test.go,upload_integration_test.go}, internal/transfer/{manager.go,progress_test.go,snapshot.go} and this log.
+- NOT RUN live Drive, Wails/React delivery, physical disk failure or pre-ACK activity. TestR01SinglePUT remains opt-in for R05. Next eligible R04 requires authorization.
