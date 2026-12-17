@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -27,7 +27,7 @@ func appR02(t *testing.T) (*App, string) {
 	a.protector = testSecrets{}
 	ctx := context.Background()
 	mustR02(t, a.InitWithDBPath(ctx, path))
-	t.Cleanup(func() { a.shutdown(ctx) })
+	t.Cleanup(func() { Shutdown(a, ctx) })
 	mustR02(t, a.store.SaveSecret(ctx, "oauth_account", []byte(`{"ID":"a1"}`)))
 	mustR02(t, a.store.SaveSecret(ctx, "oauth_token", []byte(`{"access_token":"fixture"}`)))
 	return a, path
@@ -81,7 +81,7 @@ func TestR02Recovery(t *testing.T) {
 		b := NewApp()
 		err := b.InitWithDBPath(context.Background(), path)
 		if err == nil {
-			defer b.shutdown(context.Background())
+			defer Shutdown(b, context.Background())
 		}
 		if reject {
 			if !errors.Is(err, transfer.ErrRecoveryRequired) || b.manager != nil {

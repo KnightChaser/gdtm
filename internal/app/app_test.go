@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -39,13 +39,13 @@ func TestPreferencesSurviveRestart(t *testing.T) {
 	if err := app1.SavePreferences(custom); err != nil {
 		t.Fatalf("SavePreferences() error = %v", err)
 	}
-	app1.shutdown(ctx)
+	Shutdown(app1, ctx)
 
 	app2 := NewApp()
 	if err := app2.InitWithDBPath(ctx, dbPath); err != nil {
 		t.Fatalf("InitWithDBPath(2) error = %v", err)
 	}
-	defer app2.shutdown(ctx)
+	defer Shutdown(app2, ctx)
 
 	got := app2.GetPreferences()
 	if got.UnitSystem != metrics.UnitSI || got.PercentPrecision != 4 || got.Theme != "dark" {

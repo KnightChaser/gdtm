@@ -1,6 +1,6 @@
 //go:build r01
 
-package main
+package app
 
 import "testing"
 

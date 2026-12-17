@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"embed"
+
+	"github.com/KnightChaser/gdtm/internal/app"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -11,8 +14,11 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+// App preserves the window.go.main.App namespace for the Wails bridge.
+type App struct{ *app.App }
+
 func main() {
-	app := NewApp()
+	backend := &App{app.NewApp()}
 
 	err := wails.Run(&options.App{
 		Title:     "gdtm — Google Drive Transfer Manager",
@@ -23,10 +29,10 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
+		OnStartup:  func(ctx context.Context) { app.Startup(backend.App, ctx) },
+		OnShutdown: func(ctx context.Context) { app.Shutdown(backend.App, ctx) },
 		Bind: []interface{}{
-			app,
+			backend,
 		},
 	})
 	if err != nil {

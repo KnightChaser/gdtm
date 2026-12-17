@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -95,7 +95,7 @@ func NewApp() *App {
 	}
 }
 
-func (a *App) startup(ctx context.Context) {
+func Startup(a *App, ctx context.Context) {
 	a.ctx = ctx
 	dataDir, err := platform.AppDataDir()
 	if err != nil {
@@ -145,7 +145,7 @@ func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
 	return nil
 }
 
-func (a *App) shutdown(_ context.Context) {
+func Shutdown(a *App, _ context.Context) {
 	a.mu.Lock()
 	mgr := a.manager
 	store := a.store

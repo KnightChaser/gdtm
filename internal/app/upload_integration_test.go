@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -232,7 +232,7 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 	a := open()
 	defer func() {
 		if a != nil {
-			a.shutdown(ctx)
+			Shutdown(a, ctx)
 		}
 	}()
 	check(a.store.SaveSecret(ctx, "oauth_account", []byte(`{"ID":"a1"}`)))
@@ -380,7 +380,7 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 		mu.Unlock()
 		inspect(transfer.StatePaused, chunk)
 		if restart {
-			a.shutdown(ctx)
+			Shutdown(a, ctx)
 			a = nil
 			a = open()
 			inspect(transfer.StatePaused, chunk)
