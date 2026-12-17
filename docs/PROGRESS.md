@@ -13,8 +13,8 @@
 | T03 | OAuth and Drive metadata/directory adapter | Done | `internal/auth` (PKCE, refresh, account binding), `internal/drive` (v3 metadata, pagination, folder/IDs) |
 | T04 | Resumable upload engine | Done | `internal/drive/upload.go` (308/Range/probe), `internal/transfer/uploader.go` (bounded reads, reconciliation) |
 | T05 | Resumable download engine | Done | `internal/platform/safepath.go`, `internal/drive/download.go` (206/416), `internal/transfer/downloader.go` |
-| T06 | Retry, integrity and crash reconciliation | Pending | Awaiting authorization |
-| T07 | Transfer queue, control and metrics | Pending | — |
+| T06 | Retry, integrity and crash reconciliation | Done | `internal/integrity` (SHA-256/MD5/redact), `internal/transfer/retry.go`, checksum & rename reconciliation |
+| T07 | Transfer queue, control and metrics | Pending | Awaiting authorization |
 | T08 | Desktop UI and preferences | Pending | — |
 | T09 | Failure injection and acceptance testing | Pending | — |
 | T10 | Windows packaging and documentation | Pending | — |
@@ -90,4 +90,17 @@
 - **Verification**:
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (Windows filename/no-overwrite tests, 206/200/416 validation, byte-identical download, crash-tail truncation, remote version change rejection, zero-byte download)
+  - `npm test` (`frontend/`): PASS (`1 passed`)
+
+---
+
+## T06 — Retry, integrity and crash reconciliation (2026-12-17)
+
+### Summary & Decisions
+- **Integrity & Redaction (`internal/integrity`)**: Implemented `StreamingVerifier` (`SHA256`, `HashFile` single-pass SHA-256 + MD5, `VerifyContent` preferring SHA-256 > MD5 > size-only) and `Redact` (stripping bearer tokens, OAuth secrets, and resumable upload session URIs).
+- **Retry Policy (`internal/transfer/retry.go`)**: Implemented `ClassifyError` (`ClassTransient`, `ClassAuthReconnect`, `ClassPermanent`, `ClassDiskOrPermission`) and `RetryPolicy.Do` with injectable `Sleep`/`RandFloat64`, `Retry-After` support, full jitter, and immediate `ctx.Done()` cancellation.
+- **Downloader Refinement (`internal/transfer/downloader.go`)**: Added streaming checksum verification before `FinalizePartFile` (mismatch -> `ActionRequired`, never `Completed`) and idempotent crash-after-rename reconciliation.
+- **Verification**:
+  - `go vet ./...`: PASS
+  - `go test ./...`: PASS (SHA-256/MD5/size-only/mismatch, secret redaction, injectable backoff, permanent/permission no-retry, backoff cancellation, checksum mismatch never Completed, idempotent rename reconciliation)
   - `npm test` (`frontend/`): PASS (`1 passed`)
