@@ -12,8 +12,8 @@
 | T02 | Persistence, state model and secret store | Done | `internal/platform` (DPAPI, mutex), `internal/transfer` (Job, state machine), `internal/checkpoint` (SQLite) |
 | T03 | OAuth and Drive metadata/directory adapter | Done | `internal/auth` (PKCE, refresh, account binding), `internal/drive` (v3 metadata, pagination, folder/IDs) |
 | T04 | Resumable upload engine | Done | `internal/drive/upload.go` (308/Range/probe), `internal/transfer/uploader.go` (bounded reads, reconciliation) |
-| T05 | Resumable download engine | Pending | Awaiting authorization |
-| T06 | Retry, integrity and crash reconciliation | Pending | — |
+| T05 | Resumable download engine | Done | `internal/platform/safepath.go`, `internal/drive/download.go` (206/416), `internal/transfer/downloader.go` |
+| T06 | Retry, integrity and crash reconciliation | Pending | Awaiting authorization |
 | T07 | Transfer queue, control and metrics | Pending | — |
 | T08 | Desktop UI and preferences | Pending | — |
 | T09 | Failure injection and acceptance testing | Pending | — |
@@ -77,4 +77,17 @@
 - **Verification**:
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (308/Range parsing, 300 GiB headers, byte-identical upload with partial ack & short last chunk, zero-byte upload, resume without resending confirmed prefix, lost final response reconciliation, forced session expiration)
+  - `npm test` (`frontend/`): PASS (`1 passed`)
+
+---
+
+## T05 — Resumable download engine (2026-12-17)
+
+### Summary & Decisions
+- **Safe Path & Finalization (`internal/platform/safepath.go`)**: Implemented `ValidateWindowsFileName` (rejecting reserved names, illegal chars, control chars, trailing dots/spaces, traversal), `SafeTargetPath`, `PartFilePath`, and `FinalizePartFile` (no-overwrite by default).
+- **Drive Download Protocol (`internal/drive/download.go`)**: Implemented `ParseContentRange` and `DownloadRange` with `Accept-Encoding: identity`, strict `206` `Content-Range` validation, `200`-at-nonzero rejection (`ErrUnexpectedFullResponse`), and `416` handling (`ErrRangeNotSatisfiable`).
+- **Download Engine (`internal/transfer/downloader.go`)**: Implemented `Downloader.RunDownload` with `.part` durability (`File.Sync` before `UpdateConfirmedOffset`), crash-tail truncation on resume, remote version/size change rejection, zero-byte download, and atomic `.part` rename.
+- **Verification**:
+  - `go vet ./...`: PASS
+  - `go test ./...`: PASS (Windows filename/no-overwrite tests, 206/200/416 validation, byte-identical download, crash-tail truncation, remote version change rejection, zero-byte download)
   - `npm test` (`frontend/`): PASS (`1 passed`)
