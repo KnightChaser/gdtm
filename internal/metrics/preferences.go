@@ -1,0 +1,75 @@
+package metrics
+
+import "errors"
+
+const (
+	MinChunkSizeBytes     int64 = 4 * 1024 * 1024
+	MaxChunkSizeBytes     int64 = 256 * 1024 * 1024
+	ChunkAlignmentBytes   int64 = 256 * 1024
+	DefaultChunkSizeBytes int64 = 64 * 1024 * 1024
+)
+
+// UnitSystem selects IEC (1024-based) or SI (1000-based) byte units.
+type UnitSystem string
+
+const (
+	UnitIEC UnitSystem = "iec"
+	UnitSI  UnitSystem = "si"
+)
+
+// SpeedUnit selects how transfer throughput is displayed.
+type SpeedUnit string
+
+const (
+	SpeedMiBs UnitSpeed = "mib_s"
+	SpeedMBs  SpeedUnit = "mb_s"
+	SpeedMbps SpeedUnit = "mbps"
+)
+
+// UnitSpeed is an alias for SpeedUnit.
+type UnitSpeed = SpeedUnit
+
+// Preferences stores user display and transfer configuration (§3.3).
+type Preferences struct {
+	UnitSystem       UnitSystem `json:"unitSystem"`
+	SpeedUnit        SpeedUnit  `json:"speedUnit"`
+	PercentPrecision int        `json:"percentPrecision"` // 0..6, default 2
+	BytePrecision    int        `json:"bytePrecision"`    // 0..4, default 2
+	SpeedPrecision   int        `json:"speedPrecision"`   // 0..4, default 2
+	LocaleGrouping   bool       `json:"localeGrouping"`
+	ETAFormat        string     `json:"etaFormat"`      // "hhmmss" or "compact"
+	ChunkSizeBytes   int64      `json:"chunkSizeBytes"` // default 64 MiB
+	Theme            string     `json:"theme"`          // "system", "light", "dark"
+}
+
+// DefaultPreferences returns the §3.3 default preferences.
+func DefaultPreferences() Preferences {
+	return Preferences{
+		UnitSystem:       UnitIEC,
+		SpeedUnit:        SpeedMiBs,
+		PercentPrecision: 2,
+		BytePrecision:    2,
+		SpeedPrecision:   2,
+		LocaleGrouping:   true,
+		ETAFormat:        "hhmmss",
+		ChunkSizeBytes:   DefaultChunkSizeBytes,
+		Theme:            "system",
+	}
+}
+
+// Validate checks bounds on precision and chunk size.
+func (p Preferences) Validate() error {
+	if p.PercentPrecision < 0 || p.PercentPrecision > 6 {
+		return errors.New("percentPrecision must be between 0 and 6")
+	}
+	if p.BytePrecision < 0 || p.BytePrecision > 4 {
+		return errors.New("bytePrecision must be between 0 and 4")
+	}
+	if p.SpeedPrecision < 0 || p.SpeedPrecision > 4 {
+		return errors.New("speedPrecision must be between 0 and 4")
+	}
+	if p.ChunkSizeBytes < MinChunkSizeBytes || p.ChunkSizeBytes > MaxChunkSizeBytes || p.ChunkSizeBytes%ChunkAlignmentBytes != 0 {
+		return errors.New("chunkSizeBytes must be between 4 MiB and 256 MiB and divisible by 256 KiB")
+	}
+	return nil
+}
