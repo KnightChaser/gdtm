@@ -453,11 +453,42 @@ func TestE2ELargeVirtualInputMemoryAndThroughput(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 
+	// Sample live heap during preflight, streaming and verification. This is
+	// a sampled maximum, distinct from the retained heap after the final GC.
+	stop := make(chan struct{})
+	peak := make(chan uint64, 1)
+	go func() {
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		high := before.HeapAlloc
+		for {
+			var sample runtime.MemStats
+			runtime.ReadMemStats(&sample)
+			high = max(high, sample.HeapAlloc)
+			select {
+			case <-stop:
+				peak <- high
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	start := time.Now()
-	if _, err := transfer.NewUploader(store, cli, prot).RunUpload(ctx, job.ID, src); err != nil {
+	_, err := transfer.NewUploader(store, cli, prot).RunUpload(ctx, job.ID, src)
+	elapsed := time.Since(start)
+	close(stop)
+	high := <-peak
+	if err != nil {
 		t.Fatalf("512 MiB virtual upload failed: %v", err)
 	}
-	elapsed := time.Since(start)
+	sampledMiB := float64(high-before.HeapAlloc) / (1 << 20)
+	t.Logf("VIRTUAL_512MIB: sampled heap increase=%.2f MiB (10 ms interval)", sampledMiB)
+	if sampledMiB >= float64(chunkSize)/(1<<20) {
+		t.Errorf("sampled heap increase %.2f MiB reached one full chunk", sampledMiB)
+	}
+	if got := atomic.LoadInt32(&srv.uploadPUTCount); int64(got) != totalSize/chunkSize {
+		t.Fatalf("streamed %d chunks", got)
+	}
 
 	runtime.GC()
 	runtime.ReadMemStats(&after)
