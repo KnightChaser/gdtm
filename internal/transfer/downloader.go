@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/KnightChaser/gdtm/internal/drive"
+	"github.com/KnightChaser/gdtm/internal/integrity"
 	"github.com/KnightChaser/gdtm/internal/platform"
 )
 
@@ -71,6 +72,19 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	partPath := job.PartPath
 	if partPath == "" {
 		partPath = platform.PartFilePath(job.LocalPath, string(job.ID))
+	}
+
+	// Idempotent crash-after-rename reconciliation: if .part is gone but target exists and matches, complete.
+	if _, partErr := os.Stat(partPath); errors.Is(partErr, os.ErrNotExist) {
+		if targetInfo, targetErr := os.Stat(job.LocalPath); targetErr == nil && targetInfo.Size() == job.TotalBytes && job.ConfirmedOffset == job.TotalBytes {
+			s256, m5, hashErr := integrity.NewStreamingVerifier().HashFile(ctx, job.LocalPath)
+			if hashErr == nil {
+				if _, verErr := integrity.VerifyContent(s256, m5, meta.SHA256Checksum, meta.MD5Checksum); verErr == nil {
+					_ = d.store.UpdateJobState(ctx, id, StateVerifying, "", "")
+					return d.store.UpdateJobState(ctx, id, StateCompleted, "", "")
+				}
+			}
+		}
 	}
 
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -156,11 +170,21 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		return err
 	}
 
-	// Re-verify remote metadata before atomic rename.
+	// Re-verify remote metadata and local streaming checksum before atomic rename.
 	latest, err := d.drive.GetFileMetadata(ctx, job.RemoteFileID)
 	if err != nil || latest.Size != job.TotalBytes || (job.RemoteVersion != "" && latest.Version != "" && latest.Version != job.RemoteVersion) {
 		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "remote_changed", "remote file changed before finalization")
 		return errors.New("remote file changed before finalization")
+	}
+
+	s256, m5, err := integrity.NewStreamingVerifier().HashFile(ctx, partPath)
+	if err != nil {
+		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "local_io", "failed to hash downloaded .part file")
+		return err
+	}
+	if _, err := integrity.VerifyContent(s256, m5, latest.SHA256Checksum, latest.MD5Checksum); err != nil {
+		_ = d.store.UpdateJobState(ctx, id, StateActionRequired, "checksum_mismatch", "downloaded content checksum mismatch")
+		return err
 	}
 
 	if err := platform.FinalizePartFile(partPath, job.LocalPath, allowReplace); err != nil {

@@ -10,21 +10,24 @@ import (
 	"testing"
 
 	"github.com/KnightChaser/gdtm/internal/drive"
+	"github.com/KnightChaser/gdtm/internal/integrity"
 	"github.com/KnightChaser/gdtm/internal/platform"
 )
 
 type mockDownloadDrive struct {
-	data    []byte
-	version string
+	data       []byte
+	version    string
+	sha256Hex  string
 }
 
 func (m *mockDownloadDrive) GetFileMetadata(_ context.Context, fileID string) (*drive.RemoteEntry, error) {
 	return &drive.RemoteEntry{
-		ID:          fileID,
-		Name:        "remote.bin",
-		Size:        int64(len(m.data)),
-		Version:     m.version,
-		CanDownload: true,
+		ID:             fileID,
+		Name:           "remote.bin",
+		Size:           int64(len(m.data)),
+		Version:        m.version,
+		SHA256Checksum: m.sha256Hex,
+		CanDownload:    true,
 	}, nil
 }
 
@@ -121,5 +124,43 @@ func TestDownloaderCrashTailTruncatedAndNoOverwriteAndVersionChange(t *testing.T
 	jobC, _ := storeChanged.GetJob(context.Background(), "dc")
 	if jobC.State != StateActionRequired || jobC.ErrorCategory != "remote_changed" {
 		t.Fatalf("job state = (%s, %s), want (ActionRequired, remote_changed)", jobC.State, jobC.ErrorCategory)
+	}
+}
+
+func TestDownloaderChecksumMismatchNeverCompletedAndIdempotentRename(t *testing.T) {
+	dir := t.TempDir()
+	payload := []byte("verified-content-1234")
+	badTarget := filepath.Join(dir, "bad.bin")
+
+	storeBad := newMemUploadStore(&Job{
+		ID: "dbad", Direction: DirectionDownload, RemoteFileID: "rf-bad", LocalPath: badTarget,
+		TotalBytes: int64(len(payload)), ChunkSize: 16, State: StateQueued,
+	})
+	drvBad := &mockDownloadDrive{data: payload, sha256Hex: "0000000000000000"}
+	err := NewDownloader(storeBad, drvBad).RunDownload(context.Background(), "dbad", false)
+	if !errors.Is(err, integrity.ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
+	}
+	jBad, _ := storeBad.GetJob(context.Background(), "dbad")
+	if jBad.State != StateActionRequired || jBad.ErrorCategory != "checksum_mismatch" {
+		t.Fatalf("bad job state = (%s, %s), want (ActionRequired, checksum_mismatch)", jBad.State, jBad.ErrorCategory)
+	}
+
+	// Crash-after-rename: .part is gone, target already exists with matching content.
+	okTarget := filepath.Join(dir, "already-renamed.bin")
+	if err := os.WriteFile(okTarget, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storeReconcile := newMemUploadStore(&Job{
+		ID: "drec", Direction: DirectionDownload, RemoteFileID: "rf-ok", LocalPath: okTarget,
+		PartPath: platform.PartFilePath(okTarget, "drec"), ConfirmedOffset: int64(len(payload)),
+		TotalBytes: int64(len(payload)), ChunkSize: 16, State: StatePaused,
+	})
+	if err := NewDownloader(storeReconcile, &mockDownloadDrive{data: payload}).RunDownload(context.Background(), "drec", false); err != nil {
+		t.Fatalf("idempotent rename reconciliation error = %v", err)
+	}
+	jRec, _ := storeReconcile.GetJob(context.Background(), "drec")
+	if jRec.State != StateCompleted {
+		t.Fatalf("reconciled job state = %s, want Completed", jRec.State)
 	}
 }
