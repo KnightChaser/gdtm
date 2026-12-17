@@ -327,6 +327,28 @@ func (s *SQLiteStore) SaveEncryptedSessionURI(ctx context.Context, id transfer.J
 	})
 }
 
+// SaveRemoteFileID persists the pre-generated Drive file ID before initiating an upload.
+func (s *SQLiteStore) SaveRemoteFileID(ctx context.Context, id transfer.JobID, remoteFileID string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET remote_file_id = ?, updated_at = ?
+			WHERE id = ?;
+		`, remoteFileID, time.Now().UnixNano(), string(id))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 // RecoverInterruptedJobs resets any active in-flight states to Paused on startup.
 func (s *SQLiteStore) RecoverInterruptedJobs(ctx context.Context) (int64, error) {
 	var affected int64
