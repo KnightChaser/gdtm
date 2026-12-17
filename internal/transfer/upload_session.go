@@ -12,6 +12,8 @@ import (
 const restartApproved = "restart_approved"
 
 type uploadRun struct {
+	job *Job
+	src UploadSource
 	*Uploader
 	retry *requestRetry
 	req   drive.InitUploadRequest
@@ -60,29 +62,12 @@ func (r *uploadRun) lookup(ctx context.Context, phase State) (*drive.RemoteEntry
 	})
 }
 
-func (r *uploadRun) complete(ctx context.Context, entry *drive.RemoteEntry) (*drive.RemoteEntry, error) {
-	id := r.retry.id
-	if entry == nil || entry.ID != r.req.FileID || entry.Size != r.req.TotalBytes || entry.Trashed {
-		return nil, errors.Join(errors.New("remote file mismatch"), r.store.UpdateJobState(ctx, id, StateActionRequired, "verification_failed", "Remote file mismatch"))
-	}
-	if err := r.store.UpdateConfirmedOffset(ctx, id, r.req.TotalBytes, r.now().UTC()); err != nil {
-		return nil, err
-	}
-	if err := r.store.UpdateJobState(ctx, id, StateVerifying, "", ""); err != nil {
-		return nil, err
-	}
-	if err := r.store.UpdateJobState(ctx, id, StateCompleted, "", ""); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
 // A full 308 prefix alone does not prove that Drive created the object.
 func (r *uploadRun) resolve(ctx context.Context, phase State, result drive.ChunkResult, cause error) (*drive.RemoteEntry, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if result.Completed && result.Entry != nil && result.Entry.ID != "" && result.Entry.Size == r.req.TotalBytes {
+	if result.Completed {
 		return r.complete(ctx, result.Entry)
 	}
 	if errors.Is(cause, drive.ErrPermission) || errors.Is(cause, drive.ErrQuota) || errors.Is(cause, drive.ErrUnauthorized) || errors.Is(cause, drive.ErrInvalidRange) {

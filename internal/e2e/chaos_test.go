@@ -385,11 +385,15 @@ func TestE2ESessionExpiryInterruptedFinalCommitAndMissingChecksums(t *testing.T)
 		t.Fatalf("expected exactly 1 GenerateID call (no duplicate), got %d", srv.GenerateIDCalls)
 	}
 
-	// Expired session (404) when committed -> reconciles to Completed
+	original, err := store.GetJob(ctx, j.ID)
+	if err != nil || original.State != transfer.StateActionRequired || original.SourceChecksum == "" || original.VerificationResult != "no_remote_checksum" {
+		t.Fatal("missing checksum must await approval")
+	}
+	// A committed expired session must also wait for acknowledgment.
 	ct, _ := prot.Protect([]byte(srv.srv.URL + "/upload/session/nonexistent-expired"))
 	jExpCommitted := &transfer.Job{
 		ID: "exp-ok", Direction: transfer.DirectionUpload, AccountID: "perm-e2e-1",
-		RemoteFileID: entry.ID, EncryptedSessionURI: ct, OriginalName: "fin.bin",
+		SourceChecksum: original.SourceChecksum, RemoteFileID: entry.ID, EncryptedSessionURI: ct, OriginalName: "fin.bin",
 		TotalBytes: 128 * 1024, ChunkSize: 256 * 1024, State: transfer.StatePaused, CreatedAt: now, UpdatedAt: now,
 	}
 	_ = store.CreateJob(ctx, jExpCommitted)
@@ -397,10 +401,14 @@ func TestE2ESessionExpiryInterruptedFinalCommitAndMissingChecksums(t *testing.T)
 		t.Fatalf("expired session with committed file should reconcile, got %v", err)
 	}
 
+	reconciled, err := store.GetJob(ctx, jExpCommitted.ID)
+	if err != nil || reconciled.State != transfer.StateActionRequired || reconciled.VerificationResult != "no_remote_checksum" {
+		t.Fatal("expired session bypassed verification")
+	}
 	// Expired session (404) when uncommitted -> ActionRequired
 	jExpUncommitted := &transfer.Job{
 		ID: "exp-fail", Direction: transfer.DirectionUpload, AccountID: "perm-e2e-1",
-		RemoteFileID: "never-committed-id", EncryptedSessionURI: ct, OriginalName: "x.bin",
+		SourceChecksum: original.SourceChecksum, RemoteFileID: "never-committed-id", EncryptedSessionURI: ct, OriginalName: "x.bin",
 		TotalBytes: 128 * 1024, ChunkSize: 256 * 1024, State: transfer.StatePaused, CreatedAt: now, UpdatedAt: now,
 	}
 	_ = store.CreateJob(ctx, jExpUncommitted)

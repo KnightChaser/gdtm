@@ -17,8 +17,8 @@ const (
 
 // UploadStore defines the persistence operations required by Uploader.
 type UploadStore interface {
+	evidenceStore
 	GetJob(ctx context.Context, id JobID) (*Job, error)
-	UpdateJobState(ctx context.Context, id JobID, to State, errCategory, sanitizedErr string) error
 	SaveRemoteFileID(ctx context.Context, id JobID, remoteFileID string) error
 	SaveEncryptedSessionURI(ctx context.Context, id JobID, ciphertext []byte, activityAt time.Time) error
 	UpdateConfirmedOffset(ctx context.Context, id JobID, offset int64, checkpointAt time.Time) error
@@ -74,9 +74,8 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 	}
 
 	total := src.Size()
-	if total != job.TotalBytes {
-		_ = u.store.UpdateJobState(ctx, id, StateActionRequired, "source_changed", "source file size changed")
-		return nil, errors.New("source file size changed")
+	if err := u.bindSource(ctx, job, src); err != nil {
+		return nil, err
 	}
 
 	// Step 1: Ensure pre-generated Drive file ID is durably saved before create.
@@ -103,7 +102,14 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 		},
 	}
 
-	run := uploadRun{Uploader: u, retry: retry, req: initReq}
+	run := uploadRun{Uploader: u, retry: retry, req: initReq, job: job, src: src}
+	if job.ErrorCategory == acceptUnverified {
+		entry, err := run.lookup(ctx, StatePreparing)
+		if err != nil {
+			return nil, retry.fail(ctx, err)
+		}
+		return run.complete(ctx, entry)
+	}
 	approved := job.ErrorCategory == restartApproved
 	if len(job.EncryptedSessionURI) > 0 && !approved {
 		uri, err := u.protector.Unprotect(job.EncryptedSessionURI)

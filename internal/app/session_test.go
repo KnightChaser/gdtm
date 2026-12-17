@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -68,7 +69,7 @@ func (s *sessionFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(404)
 			return
 		}
-		fmt.Fprint(w, `{"id":"f1","size":"12"}`)
+		fmt.Fprintf(w, `{"id":"f1","parents":["root"],"size":"12","sha256Checksum":"%x"}`, sha256.Sum256([]byte(s.stored)))
 	case "/private-session":
 		if r.Method == "DELETE" {
 			w.WriteHeader(204)
@@ -164,7 +165,7 @@ func disconnect(w http.ResponseWriter) {
 
 func (s *sessionFixture) reply(w http.ResponseWriter) {
 	if s.stored == sampleData {
-		fmt.Fprint(w, `{"id":"f1","size":"12"}`)
+		fmt.Fprintf(w, `{"id":"f1","parents":["root"],"size":"12","sha256Checksum":"%x"}`, sha256.Sum256([]byte(s.stored)))
 		return
 	}
 	if len(s.stored) > 0 {

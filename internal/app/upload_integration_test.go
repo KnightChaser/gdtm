@@ -196,7 +196,7 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 			return
 		}
 		status = 200
-		fmt.Fprintf(w, `{"id":"f1","size":"%d","sha256Checksum":"%x"}`, total, sha256.Sum256(remote))
+		fmt.Fprintf(w, `{"id":"f1","parents":["root"],"size":"%d","sha256Checksum":"%x"}`, total, sha256.Sum256(remote))
 	}))
 	defer server.Close()
 	events := make(chan transfer.TelemetrySnapshot, 64)

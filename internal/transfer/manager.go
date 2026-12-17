@@ -162,14 +162,18 @@ func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, 
 }
 
 func (m *Manager) Resume(ctx context.Context, id JobID) error {
-	return m.enqueueExisting(ctx, id, false)
+	return m.enqueueExisting(ctx, id, "")
 }
 
 func (m *Manager) RestartExpiredUpload(ctx context.Context, id JobID) error {
-	return m.enqueueExisting(ctx, id, true)
+	return m.enqueueExisting(ctx, id, restartApproved)
 }
 
-func (m *Manager) enqueueExisting(ctx context.Context, id JobID, restart bool) error {
+func (m *Manager) AcknowledgeUnverified(ctx context.Context, id JobID) error {
+	return m.enqueueExisting(ctx, id, acceptUnverified)
+}
+
+func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string) error {
 	m.mu.Lock()
 	if m.stopped || m.active != nil && m.active.id == id {
 		m.mu.Unlock()
@@ -182,10 +186,10 @@ func (m *Manager) enqueueExisting(ctx context.Context, id JobID, restart bool) e
 	}
 	accountAction := j.State == StateActionRequired && j.ErrorCategory == "account_mismatch" && m.validate != nil
 	allowed := j.State == StatePaused || j.State == StateFailedRecoverable || accountAction
-	category := ""
-	if restart {
+	if category == restartApproved {
 		allowed = j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == "session_expired"
-		category = restartApproved
+	} else if category == acceptUnverified {
+		allowed = j.State == StateActionRequired && j.ErrorCategory == "checksum_missing" && j.VerificationResult == "no_remote_checksum" && j.SourceChecksum != "" && j.ConfirmedOffset == j.TotalBytes
 	}
 	if !allowed {
 		m.mu.Unlock()

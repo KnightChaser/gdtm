@@ -296,18 +296,19 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 
 	now := time.Now().UTC()
 	job := &transfer.Job{
-		ID:             transfer.JobID(uuid.NewString()),
-		Direction:      transfer.DirectionUpload,
-		AccountID:      acct.ID,
-		LocalPath:      localPath,
-		RemoteParentID: remoteParentID,
-		OriginalName:   filepath.Base(localPath),
-		MimeType:       "application/octet-stream",
-		TotalBytes:     info.Size(),
-		ChunkSize:      chunkSize,
-		State:          transfer.StateQueued,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:                transfer.JobID(uuid.NewString()),
+		Direction:         transfer.DirectionUpload,
+		AccountID:         acct.ID,
+		LocalPath:         localPath,
+		LocalFileIdentity: info.ModTime().UTC().Format(time.RFC3339Nano),
+		RemoteParentID:    remoteParentID,
+		OriginalName:      filepath.Base(localPath),
+		MimeType:          "application/octet-stream",
+		TotalBytes:        info.Size(),
+		ChunkSize:         chunkSize,
+		State:             transfer.StateQueued,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	if err := a.store.CreateJob(context.Background(), job); err != nil {
 		return JobView{}, err
@@ -346,20 +347,21 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 	id := transfer.JobID(uuid.NewString())
 	now := time.Now().UTC()
 	job := &transfer.Job{
-		ID:            id,
-		Direction:     transfer.DirectionDownload,
-		AccountID:     acct.ID,
-		LocalPath:     targetPath,
-		PartPath:      platform.PartFilePath(targetPath, string(id)),
-		RemoteFileID:  meta.ID,
-		RemoteVersion: meta.Version,
-		OriginalName:  meta.Name,
-		MimeType:      meta.MimeType,
-		TotalBytes:    meta.Size,
-		ChunkSize:     chunkSize,
-		State:         transfer.StateQueued,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:             id,
+		Direction:      transfer.DirectionDownload,
+		AccountID:      acct.ID,
+		LocalPath:      targetPath,
+		PartPath:       platform.PartFilePath(targetPath, string(id)),
+		RemoteFileID:   meta.ID,
+		RemoteVersion:  meta.Version,
+		RemoteChecksum: transfer.RemoteDigest(meta),
+		OriginalName:   meta.Name,
+		MimeType:       meta.MimeType,
+		TotalBytes:     meta.Size,
+		ChunkSize:      chunkSize,
+		State:          transfer.StateQueued,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if err := a.store.CreateJob(context.Background(), job); err != nil {
 		return JobView{}, err
@@ -410,6 +412,14 @@ func (a *App) RestartExpiredUpload(id string) error {
 		return errors.New("transfer manager not initialized")
 	}
 	return a.manager.RestartExpiredUpload(context.Background(), transfer.JobID(id))
+}
+
+// AcknowledgeUnverified requests revalidation before accepting a missing checksum.
+func (a *App) AcknowledgeUnverified(id string) error {
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	return a.manager.AcknowledgeUnverified(context.Background(), transfer.JobID(id))
 }
 
 // CancelJob cancels a job, aborts any incomplete remote upload session, and persists Cancelled.
@@ -550,16 +560,30 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 			return err
 		}
 		up := transfer.NewUploader(store, a.driveCli, a.protector)
-		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size()})
+		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size(), initial: info, queued: job.LocalFileIdentity})
 		return errors.Join(err, store.checkpointErr)
 	}
 	dl := transfer.NewDownloader(store, a.driveCli)
 	return dl.RunDownload(ctx, job.ID, false)
 }
 
+func (s fileSource) Validate() error {
+	current, err := os.Stat(s.f.Name())
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(s.initial, current) || current.Size() != s.size || !current.ModTime().Equal(s.initial.ModTime()) ||
+		(s.queued != "" && current.ModTime().UTC().Format(time.RFC3339Nano) != s.queued) {
+		return errors.New("source path or modification time changed")
+	}
+	return nil
+}
+
 type fileSource struct {
-	f    *os.File
-	size int64
+	initial os.FileInfo
+	queued  string
+	f       *os.File
+	size    int64
 }
 
 func (s fileSource) ReadAt(p []byte, off int64) (int, error) { return s.f.ReadAt(p, off) }

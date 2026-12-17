@@ -56,10 +56,14 @@ type pacedDrive struct {
 }
 
 func (d *pacedDrive) UploadChunk(_ context.Context, _ string, r io.Reader, off, length, total int64) (drive.ChunkResult, error) {
+	if d.buf == nil {
+		d.buf = make([]byte, total)
+	}
 	d.calls++
 	for remaining := length; remaining > 0; {
 		n := min(remaining, int64(8))
-		if _, err := io.CopyN(io.Discard, r, n); err != nil {
+		start := off + length - remaining
+		if _, err := io.ReadFull(r, d.buf[start:start+n]); err != nil {
 			return drive.ChunkResult{}, err
 		}
 		remaining -= n
@@ -73,7 +77,7 @@ func (d *pacedDrive) UploadChunk(_ context.Context, _ string, r io.Reader, off, 
 	}
 	if off+length == total {
 		time.Sleep(2 * time.Second)
-		return drive.ChunkResult{Completed: true, ConfirmedBytes: total, Entry: &drive.RemoteEntry{ID:"pregen-id-1",Size: total}}, nil
+		return drive.ChunkResult{Completed: true, ConfirmedBytes: total, Entry: &drive.RemoteEntry{ID: "pregen-id-1", Size: total, SHA256Checksum: sha256Hex(d.buf)}}, nil
 	}
 	return drive.ChunkResult{ConfirmedBytes: off + length}, nil
 }

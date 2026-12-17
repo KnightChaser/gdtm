@@ -49,6 +49,16 @@ func (m *memUploadStore) UpdateJobState(_ context.Context, id JobID, to State, e
 	return nil
 }
 
+func (m *memUploadStore) SaveEvidence(_ context.Context, j *Job) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current := m.jobs[j.ID]
+	current.SourceChecksum, current.RemoteChecksum = j.SourceChecksum, j.RemoteChecksum
+	current.VerificationLevel, current.VerificationResult = j.VerificationLevel, j.VerificationResult
+	current.FinalizationIntent, current.RemoteVersion = j.FinalizationIntent, j.RemoteVersion
+	return nil
+}
+
 func (m *memUploadStore) SaveRemoteFileID(_ context.Context, id JobID, remoteFileID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -74,8 +84,10 @@ func (m *memUploadStore) UpdateConfirmedOffset(_ context.Context, id JobID, offs
 
 type noopProtector struct{}
 
-func (noopProtector) Protect(p []byte) ([]byte, error)   { return append([]byte("enc:"), p...), nil }
-func (noopProtector) Unprotect(c []byte) ([]byte, error) { return bytes.TrimPrefix(c, []byte("enc:")), nil }
+func (noopProtector) Protect(p []byte) ([]byte, error) { return append([]byte("enc:"), p...), nil }
+func (noopProtector) Unprotect(c []byte) ([]byte, error) {
+	return bytes.TrimPrefix(c, []byte("enc:")), nil
+}
 
 type bytesSource struct {
 	data []byte
@@ -95,14 +107,14 @@ func (b bytesSource) ReadAt(p []byte, off int64) (int, error) {
 func (b bytesSource) Size() int64 { return int64(len(b.data)) }
 
 type mockDrive struct {
-	mu               sync.Mutex
-	buf              []byte
-	confirmed        int64
-	partialAckOnce   bool
-	dropFinalResp    bool
-	expireOnProbe    bool
-	sentOffsets      []int64
-	zeroByteCreated  bool
+	mu              sync.Mutex
+	buf             []byte
+	confirmed       int64
+	partialAckOnce  bool
+	dropFinalResp   bool
+	expireOnProbe   bool
+	sentOffsets     []int64
+	zeroByteCreated bool
 }
 
 func (m *mockDrive) GenerateID(context.Context) (string, error) {
@@ -113,7 +125,7 @@ func (m *mockDrive) GetFileMetadata(_ context.Context, fileID string) (*drive.Re
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.confirmed == int64(len(m.buf)) && len(m.buf) > 0 {
-		return &drive.RemoteEntry{ID: fileID, Size: int64(len(m.buf))}, nil
+		return &drive.RemoteEntry{ID: fileID, Size: int64(len(m.buf)), SHA256Checksum: sha256Hex(m.buf)}, nil
 	}
 	return nil, errors.New("not found")
 }
@@ -122,7 +134,7 @@ func (m *mockDrive) CreateZeroByteFile(_ context.Context, req drive.InitUploadRe
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.zeroByteCreated = true
-	return &drive.RemoteEntry{ID: req.FileID, Name: req.Name, Size: 0}, nil
+	return &drive.RemoteEntry{ID: req.FileID, Name: req.Name, Size: 0, SHA256Checksum: sha256Hex(nil)}, nil
 }
 
 func (m *mockDrive) InitiateResumableUpload(_ context.Context, req drive.InitUploadRequest) (string, error) {
@@ -158,7 +170,7 @@ func (m *mockDrive) UploadChunk(_ context.Context, _ string, r io.Reader, offset
 		return drive.ChunkResult{
 			Completed:      true,
 			ConfirmedBytes: total,
-			Entry:          &drive.RemoteEntry{ID: "pregen-id-1", Size: total},
+			Entry:          &drive.RemoteEntry{ID: "pregen-id-1", Size: total, SHA256Checksum: sha256Hex(m.buf)},
 		}, nil
 	}
 	return drive.ChunkResult{Completed: false, ConfirmedBytes: m.confirmed}, nil
@@ -224,7 +236,7 @@ func TestUploaderZeroByteAndLostFinalResponseAndSessionExpiry(t *testing.T) {
 
 	// Forced session expiration -> ActionRequired
 	eStore := newMemUploadStore(&Job{
-		ID:                  "e1",
+		ID: "e1", SourceChecksum: sha256Hex(make([]byte, 100)),
 		Direction:           DirectionUpload,
 		OriginalName:        "exp.bin",
 		RemoteFileID:        "pregen-id-1",
@@ -247,7 +259,7 @@ func TestUploaderZeroByteAndLostFinalResponseAndSessionExpiry(t *testing.T) {
 func TestUploaderResumeDoesNotResendConfirmedPrefix(t *testing.T) {
 	payload := []byte("AAAABBBBCCCCDDDD")
 	store := newMemUploadStore(&Job{
-		ID:                  "r1",
+		ID: "r1", SourceChecksum: sha256Hex(payload),
 		Direction:           DirectionUpload,
 		OriginalName:        "res.bin",
 		RemoteFileID:        "pregen-id-1",
