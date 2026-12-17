@@ -224,3 +224,18 @@ it("requires acknowledgment for uploads without a checksum", async () => {
   fireEvent.click(button);
   await waitFor(() => expect(acknowledgeUnverified).toHaveBeenCalledWith("a"));
 });
+
+it("keeps removed jobs out of subsequent stale refreshes", async () => {
+  const { api, send } = bridge([job(1)]);
+  const removeJob = vi.fn().mockResolvedValue(undefined);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<App api={{ ...api, removeJob }} />);
+  await screen.findByLabelText("Active transfer");
+  await act(async () => fireEvent.click(card().getByText("Remove")));
+  expect(removeJob).toHaveBeenCalledWith("a");
+  await waitFor(() => expect(api.listJobs.mock.calls.length).toBeGreaterThan(1));
+  send(job(10, { state: "Completed" }));
+  expect(screen.queryByLabelText("Active transfer")).toBeNull();
+  fireEvent.click(screen.getByText("History"));
+  expect(screen.queryByText("data.bin")).toBeNull();
+});

@@ -37,7 +37,9 @@ export function useTransferJobs(api: BackendAPI) {
     try {
       const list = await api.listJobs();
       if (listing.current !== changed) return;
-      setJobs(rows => reconcile(rows, list, changed));
+      // A refresh started after removal can still return cached rows.
+      const visible = list.filter(job => !removed.current.has(job.id));
+      setJobs(rows => reconcile(rows, visible, changed));
       setError(null);
     } catch {
       if (listing.current === changed) setError("Could not refresh transfers.");
