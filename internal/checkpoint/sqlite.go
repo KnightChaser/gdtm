@@ -1,0 +1,459 @@
+package checkpoint
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/KnightChaser/gdtm/internal/transfer"
+	_ "modernc.org/sqlite"
+)
+
+var (
+	// ErrNotFound is returned when a requested job, preference, or secret does not exist.
+	ErrNotFound = errors.New("record not found")
+	// ErrInvalidOffset is returned when a checkpoint offset is negative or exceeds total bytes.
+	ErrInvalidOffset = errors.New("invalid checkpoint offset")
+	// ErrCorruptDB is returned when the SQLite database fails integrity verification.
+	ErrCorruptDB = errors.New("database failed integrity check")
+)
+
+// SQLiteStore implements durable checkpoint persistence using modernc.org/sqlite.
+type SQLiteStore struct {
+	db *sql.DB
+}
+
+// Open opens (or creates) the SQLite database at dbPath, configures WAL + synchronous=FULL,
+// and verifies integrity without destructively resetting a corrupt file.
+func Open(ctx context.Context, dbPath string) (*SQLiteStore, error) {
+	if dbPath == "" {
+		return nil, errors.New("dbPath must not be empty")
+	}
+	dir := filepath.Dir(dbPath)
+	if info, err := os.Stat(dir); err != nil {
+		return nil, fmt.Errorf("db directory unavailable: %w", err)
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("db parent is not a directory: %s", dir)
+	}
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+
+	var checkResult string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check;").Scan(&checkResult); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: %v", ErrCorruptDB, err)
+	}
+	if checkResult != "ok" {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: %s", ErrCorruptDB, checkResult)
+	}
+
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA synchronous=FULL;",
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+	}
+	for _, p := range pragmas {
+		if _, err := db.ExecContext(ctx, p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("configure %s: %w", p, err)
+		}
+	}
+
+	return &SQLiteStore{db: db}, nil
+}
+
+// Close closes the underlying SQLite database.
+func (s *SQLiteStore) Close() error {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// Migrate applies versioned schema migrations inside explicit transactions.
+func (s *SQLiteStore) Migrate(ctx context.Context) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS schema_migrations (
+				version INTEGER PRIMARY KEY,
+				applied_at INTEGER NOT NULL
+			);
+		`); err != nil {
+			return err
+		}
+
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 1;`).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			return nil
+		}
+
+		const v1Schema = `
+			CREATE TABLE jobs (
+				id TEXT PRIMARY KEY,
+				direction TEXT NOT NULL,
+				account_id TEXT NOT NULL,
+				local_path TEXT NOT NULL,
+				part_path TEXT NOT NULL DEFAULT '',
+				local_file_identity TEXT NOT NULL DEFAULT '',
+				remote_parent_id TEXT NOT NULL DEFAULT '',
+				remote_file_id TEXT NOT NULL DEFAULT '',
+				original_name TEXT NOT NULL,
+				mime_type TEXT NOT NULL DEFAULT '',
+				total_bytes INTEGER NOT NULL,
+				chunk_size INTEGER NOT NULL,
+				source_checksum TEXT NOT NULL DEFAULT '',
+				remote_checksum TEXT NOT NULL DEFAULT '',
+				remote_version TEXT NOT NULL DEFAULT '',
+				encrypted_session_uri BLOB,
+				session_last_active_at INTEGER,
+				confirmed_offset INTEGER NOT NULL DEFAULT 0,
+				state TEXT NOT NULL,
+				verification_level TEXT NOT NULL DEFAULT '',
+				verification_result TEXT NOT NULL DEFAULT '',
+				retry_count INTEGER NOT NULL DEFAULT 0,
+				error_category TEXT NOT NULL DEFAULT '',
+				sanitized_error TEXT NOT NULL DEFAULT '',
+				finalization_intent INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				checkpoint_at INTEGER
+			);
+
+			CREATE TABLE preferences (
+				key TEXT PRIMARY KEY,
+				value TEXT NOT NULL,
+				updated_at INTEGER NOT NULL
+			);
+
+			CREATE TABLE secrets (
+				key TEXT PRIMARY KEY,
+				ciphertext BLOB NOT NULL,
+				updated_at INTEGER NOT NULL
+			);
+		`
+		if _, err := tx.ExecContext(ctx, v1Schema); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?);`, time.Now().UnixNano())
+		return err
+	})
+}
+
+// WithTx executes fn inside an explicit SQLite transaction, rolling back on error or panic.
+func (s *SQLiteStore) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback()
+			panic(p)
+		}
+	}()
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// CreateJob inserts a new transfer job.
+func (s *SQLiteStore) CreateJob(ctx context.Context, j *transfer.Job) error {
+	if j == nil {
+		return errors.New("job must not be nil")
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO jobs (
+				id, direction, account_id, local_path, part_path, local_file_identity,
+				remote_parent_id, remote_file_id, original_name, mime_type,
+				total_bytes, chunk_size, source_checksum, remote_checksum, remote_version,
+				encrypted_session_uri, session_last_active_at, confirmed_offset, state,
+				verification_level, verification_result, retry_count, error_category,
+				sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+		`,
+			string(j.ID), string(j.Direction), j.AccountID, j.LocalPath, j.PartPath, j.LocalFileIdentity,
+			j.RemoteParentID, j.RemoteFileID, j.OriginalName, j.MimeType,
+			j.TotalBytes, j.ChunkSize, j.SourceChecksum, j.RemoteChecksum, j.RemoteVersion,
+			j.EncryptedSessionURI, toNullUnixNano(j.SessionLastActiveAt), j.ConfirmedOffset, string(j.State),
+			j.VerificationLevel, j.VerificationResult, j.RetryCount, j.ErrorCategory,
+			j.SanitizedError, boolToInt(j.FinalizationIntent), j.CreatedAt.UnixNano(), j.UpdatedAt.UnixNano(), toNullUnixNano(j.CheckpointAt),
+		)
+		return err
+	})
+}
+
+// GetJob retrieves a job by ID.
+func (s *SQLiteStore) GetJob(ctx context.Context, id transfer.JobID) (*transfer.Job, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT
+			id, direction, account_id, local_path, part_path, local_file_identity,
+			remote_parent_id, remote_file_id, original_name, mime_type,
+			total_bytes, chunk_size, source_checksum, remote_checksum, remote_version,
+			encrypted_session_uri, session_last_active_at, confirmed_offset, state,
+			verification_level, verification_result, retry_count, error_category,
+			sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at
+		FROM jobs WHERE id = ?;
+	`, string(id))
+
+	j, err := scanJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return j, nil
+}
+
+// ListJobs returns all jobs ordered by creation time ascending.
+func (s *SQLiteStore) ListJobs(ctx context.Context) ([]*transfer.Job, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			id, direction, account_id, local_path, part_path, local_file_identity,
+			remote_parent_id, remote_file_id, original_name, mime_type,
+			total_bytes, chunk_size, source_checksum, remote_checksum, remote_version,
+			encrypted_session_uri, session_last_active_at, confirmed_offset, state,
+			verification_level, verification_result, retry_count, error_category,
+			sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at
+		FROM jobs ORDER BY created_at ASC;
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []*transfer.Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+// UpdateJobState atomically validates and transitions a job's state.
+func (s *SQLiteStore) UpdateJobState(ctx context.Context, id transfer.JobID, to transfer.State, errCategory, sanitizedErr string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var currentRaw string
+		err := tx.QueryRowContext(ctx, `SELECT state FROM jobs WHERE id = ?;`, string(id)).Scan(&currentRaw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		current := transfer.State(currentRaw)
+		if err := transfer.ValidateTransition(current, to); err != nil {
+			return err
+		}
+
+		_, err = tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET state = ?, error_category = ?, sanitized_error = ?, updated_at = ?
+			WHERE id = ?;
+		`, string(to), errCategory, sanitizedErr, time.Now().UnixNano(), string(id))
+		return err
+	})
+}
+
+// UpdateConfirmedOffset atomically updates confirmed_offset and checkpoint_at after validating bounds.
+func (s *SQLiteStore) UpdateConfirmedOffset(ctx context.Context, id transfer.JobID, offset int64, checkpointAt time.Time) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var totalBytes int64
+		err := tx.QueryRowContext(ctx, `SELECT total_bytes FROM jobs WHERE id = ?;`, string(id)).Scan(&totalBytes)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if offset < 0 || offset > totalBytes {
+			return fmt.Errorf("%w: offset %d outside [0, %d]", ErrInvalidOffset, offset, totalBytes)
+		}
+
+		now := time.Now().UnixNano()
+		_, err = tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET confirmed_offset = ?, checkpoint_at = ?, updated_at = ?
+			WHERE id = ?;
+		`, offset, checkpointAt.UnixNano(), now, string(id))
+		return err
+	})
+}
+
+// SaveEncryptedSessionURI persists an opaque DPAPI-encrypted session URI.
+func (s *SQLiteStore) SaveEncryptedSessionURI(ctx context.Context, id transfer.JobID, ciphertext []byte, activityAt time.Time) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET encrypted_session_uri = ?, session_last_active_at = ?, updated_at = ?
+			WHERE id = ?;
+		`, ciphertext, activityAt.UnixNano(), time.Now().UnixNano(), string(id))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+// RecoverInterruptedJobs resets any active in-flight states to Paused on startup.
+func (s *SQLiteStore) RecoverInterruptedJobs(ctx context.Context) (int64, error) {
+	var affected int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET state = ?, updated_at = ?
+			WHERE state IN (?, ?, ?, ?, ?, ?);
+		`,
+			string(transfer.StatePaused),
+			time.Now().UnixNano(),
+			string(transfer.StatePreparing),
+			string(transfer.StateTransferring),
+			string(transfer.StateRetryWaiting),
+			string(transfer.StateVerifying),
+			string(transfer.StatePausing),
+			string(transfer.StateCancelling),
+		)
+		if err != nil {
+			return err
+		}
+		affected, err = res.RowsAffected()
+		return err
+	})
+	return affected, err
+}
+
+// SetPreference stores a key-value preference.
+func (s *SQLiteStore) SetPreference(ctx context.Context, key, value string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+		`, key, value, time.Now().UnixNano())
+		return err
+	})
+}
+
+// GetPreference retrieves a preference value by key.
+func (s *SQLiteStore) GetPreference(ctx context.Context, key string) (string, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM preferences WHERE key = ?;`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return val, err
+}
+
+// SaveSecret stores an encrypted secret blob.
+func (s *SQLiteStore) SaveSecret(ctx context.Context, key string, ciphertext []byte) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO secrets (key, ciphertext, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET ciphertext = excluded.ciphertext, updated_at = excluded.updated_at;
+		`, key, ciphertext, time.Now().UnixNano())
+		return err
+	})
+}
+
+// GetSecret retrieves an encrypted secret blob by key.
+func (s *SQLiteStore) GetSecret(ctx context.Context, key string) ([]byte, error) {
+	var ciphertext []byte
+	err := s.db.QueryRowContext(ctx, `SELECT ciphertext FROM secrets WHERE key = ?;`, key).Scan(&ciphertext)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return ciphertext, err
+}
+
+// DeleteSecret removes a stored secret by key.
+func (s *SQLiteStore) DeleteSecret(ctx context.Context, key string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE key = ?;`, key)
+		return err
+	})
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanJob(s rowScanner) (*transfer.Job, error) {
+	var j transfer.Job
+	var id, dir, state string
+	var sessionActive, checkpointAt sql.NullInt64
+	var finalIntent int
+	var createdAt, updatedAt int64
+
+	err := s.Scan(
+		&id, &dir, &j.AccountID, &j.LocalPath, &j.PartPath, &j.LocalFileIdentity,
+		&j.RemoteParentID, &j.RemoteFileID, &j.OriginalName, &j.MimeType,
+		&j.TotalBytes, &j.ChunkSize, &j.SourceChecksum, &j.RemoteChecksum, &j.RemoteVersion,
+		&j.EncryptedSessionURI, &sessionActive, &j.ConfirmedOffset, &state,
+		&j.VerificationLevel, &j.VerificationResult, &j.RetryCount, &j.ErrorCategory,
+		&j.SanitizedError, &finalIntent, &createdAt, &updatedAt, &checkpointAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	j.ID = transfer.JobID(id)
+	j.Direction = transfer.Direction(dir)
+	j.State = transfer.State(state)
+	j.FinalizationIntent = finalIntent != 0
+	j.CreatedAt = time.Unix(0, createdAt).UTC()
+	j.UpdatedAt = time.Unix(0, updatedAt).UTC()
+	if sessionActive.Valid {
+		t := time.Unix(0, sessionActive.Int64).UTC()
+		j.SessionLastActiveAt = &t
+	}
+	if checkpointAt.Valid {
+		t := time.Unix(0, checkpointAt.Int64).UTC()
+		j.CheckpointAt = &t
+	}
+	return &j, nil
+}
+
+func toNullUnixNano(t *time.Time) sql.NullInt64 {
+	if t == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: t.UnixNano(), Valid: true}
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
