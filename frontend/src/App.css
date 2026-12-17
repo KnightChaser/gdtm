@@ -65,6 +65,20 @@ body {
   margin: 8px 0;
 }
 
+.local-activity {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  margin-top: 12px;
+  padding: 10px 0;
+  border-block: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.local-activity small {
+  grid-column: 1 / -1;
+  opacity: 0.8;
+}
+
 .metrics-grid, .settings-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

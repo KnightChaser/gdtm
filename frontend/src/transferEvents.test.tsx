@@ -15,6 +15,7 @@ function job(revision: number, changes: Partial<JobView> = {}) {
   return {
     id: "a", revision, direction: "upload", originalName: "data.bin",
     localPath: "data.bin", state: "Transferring", totalBytes: "100",
+    inFlightBytes: 0, activityText: "0 B",
     confirmedBytes: "0", percentText: "0%", percentValue: 0,
     fractionText: "0 / 100 B", speedText: "—", etaText: "—",
     chunkSizeText: "10 B", chunksText: "0 / 10", currentChunkText: "1",
@@ -173,4 +174,24 @@ it("applies unsolicited jobs missing from the initial list and gates account rec
   expect((card().getByText("Resume") as HTMLButtonElement).disabled).toBe(true);
   send(job(3, { ...mismatch, accountResolved: true }));
   expect((card().getByText("Resume") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("separates local activity from saved bytes and clears it while verifying", async () => {
+  const { api, send } = bridge([job(1)]);
+  render(<App api={api} />);
+  await screen.findByLabelText("Active transfer");
+  const reading = { ...job(2), inFlightBytes: 80, activityText: "80 B" };
+  send(reading);
+  expect(card().getByText(/Local activity/i)).toBeTruthy();
+  expect(card().getByText("80 B")).toBeTruthy();
+  expect(card().getByText("0 / 100 B")).toBeTruthy();
+  expect((card().getByRole("progressbar") as HTMLProgressElement).value).toBe(0);
+  expect(card().getByText(/buffered/i)).toBeTruthy();
+  send(job(3, { state: "Verifying", confirmedBytes: "100", percentText: "99.99%", percentValue: 99.99 }));
+  expect(card().queryByText("80 B")).toBeNull();
+  expect(card().getByText("Verifying")).toBeTruthy();
+  expect(card().getByText("99.99%")).toBeTruthy();
+  send(job(4, { state: "Completed", confirmedBytes: "100" }));
+  fireEvent.click(screen.getByText("History"));
+  expect(screen.getByText("Not verified")).toBeTruthy();
 });

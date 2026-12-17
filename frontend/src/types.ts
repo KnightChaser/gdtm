@@ -20,6 +20,8 @@ export interface JobView {
   state: string;
   totalBytes: string;
   confirmedBytes: string;
+  inFlightBytes: number;
+  activityText: string;
   percentText: string;
   percentValue: number;
   fractionText: string;

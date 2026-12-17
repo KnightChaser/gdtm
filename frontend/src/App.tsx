@@ -231,20 +231,21 @@ export function App({ api = defaultBackend }: AppProps) {
                 <span>{displayState(primaryJob, pending[primaryJob.id])}</span>
               </div>
               <div className="card-path">{primaryJob.localPath}</div>
-              <progress value={primaryJob.percentValue} max={100} />
+              <progress aria-label="Confirmed progress" value={primaryJob.percentValue} max={100} />
               <div className="card-metrics-row">
                 <span className="num">{primaryJob.percentText}</span>
                 <span className="num" title={`${primaryJob.confirmedBytes} / ${primaryJob.totalBytes} B`}>
                   {primaryJob.fractionText}
                 </span>
               </div>
+              {primaryJob.state === "Transferring" && <LocalActivity job={primaryJob} />}
               <div className="metrics-grid">
                 <div>
-                  <label>Transfer speed</label>
+                  <label>Local I/O speed</label>
                   <div className="num">{primaryJob.speedText}</div>
                 </div>
                 <div>
-                  <label>Remaining time</label>
+                  <label>ETA from confirmed progress</label>
                   <div className="num">{primaryJob.etaText}</div>
                 </div>
                 <div>
@@ -283,7 +284,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 <th>Direction</th>
                 <th>Status</th>
                 <th className="num">Progress</th>
-                <th className="num">Speed</th>
+                <th className="num">Local speed</th>
                 <th className="num">ETA</th>
                 <th>Actions</th>
               </tr>
@@ -406,7 +407,7 @@ export function App({ api = defaultBackend }: AppProps) {
                   <td>{j.direction}</td>
                   <td>{displayState(j, pending[j.id])}</td>
                   <td className="num">{j.fractionText}</td>
-                  <td>{j.verificationLevel || "—"}</td>
+                  <td>{verificationText(j)}</td>
                   <td onClick={(e) => e.stopPropagation()}>
                     {jobActions(j, "history")}
                   </td>
@@ -510,6 +511,27 @@ export function App({ api = defaultBackend }: AppProps) {
         </aside>
       )}
     </main>
+  );
+}
+
+function verificationText(job: JobView) {
+  const missing = job.direction === "upload" && job.state === "Completed" ? "Not verified" : "—";
+  const result = job.verificationResult || missing;
+  return job.verificationLevel ? `${job.verificationLevel} · ${result}` : result;
+}
+
+function LocalActivity({ job }: { job: JobView }) {
+  const upload = job.direction === "upload";
+  return (
+    <div className="local-activity">
+      <span>Local activity · {upload ? "Request body read" : "Temporary file written"}</span>
+      <strong className="num" title={`${job.inFlightBytes} B`}>{job.activityText}</strong>
+      <small>
+        {upload
+          ? "Reads may be buffered before upload. Progress changes only after confirmation."
+          : "Writes are confirmed after the file is synced and the checkpoint is saved."}
+      </small>
+    </div>
   );
 }
 

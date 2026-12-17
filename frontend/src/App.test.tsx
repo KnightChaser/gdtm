@@ -63,6 +63,8 @@ describe("App", () => {
           state: "Transferring",
           totalBytes: "322122547200",
           confirmedBytes: "220331822285",
+          inFlightBytes: 0,
+          activityText: "0 B",
           percentText: "68.40%",
           percentValue: 68.4,
           fractionText: "205.20 / 300.00 GiB",
