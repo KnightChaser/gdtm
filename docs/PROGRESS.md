@@ -9,8 +9,8 @@
 | ID | Task | Status | Notes |
 |---|---|---|---|
 | T01 | Bootstrap architecture and build | Done | Go/Wails v2.9.2, React/TS/Vite, `internal/` stubs, CI, `README.md` |
-| T02 | Persistence, state model and secret store | Pending | Awaiting authorization |
-| T03 | OAuth and Drive metadata/directory adapter | Pending | — |
+| T02 | Persistence, state model and secret store | Done | `internal/platform` (DPAPI, mutex), `internal/transfer` (Job, state machine), `internal/checkpoint` (SQLite) |
+| T03 | OAuth and Drive metadata/directory adapter | Pending | Awaiting authorization |
 | T04 | Resumable upload engine | Pending | — |
 | T05 | Resumable download engine | Pending | — |
 | T06 | Retry, integrity and crash reconciliation | Pending | — |
@@ -40,3 +40,16 @@
 - `ac88919` `feat(frontend): bootstrap React TypeScript Vite shell and tests`
 - `0abfd5d` `chore(ci): add build/test scripts and GitHub Actions CI skeleton`
 - `74e5b60` `docs: add README with prerequisites and build instructions`
+
+---
+
+## T02 — Persistence, state model and secret store (2026-12-17)
+
+### Summary & Decisions
+- **SQLite (`internal/checkpoint`)**: Pure-Go `modernc.org/sqlite v1.29.10` with `WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `PRAGMA quick_check` on open (non-destructive on corrupt DB), versioned `schema_migrations`, explicit transactions (`WithTx`), `int64` offsets/sizes, and `RecoverInterruptedJobs` resetting active states to `Paused`.
+- **State Machine & Job (`internal/transfer`)**: Implemented `Job` struct (with `EncryptedSessionURI` excluded from JSON and `String()`) and `ValidateTransition` enforcing §5.1.
+- **Windows Security & Instance Guard (`internal/platform`)**: Implemented `DPAPIProtector` (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`), `AcquireInstanceGuard` (`CreateMutex` + `ERROR_ALREADY_EXISTS`), and `AppDataDir()` (`%LOCALAPPDATA%\DriveTransferManager`).
+- **Verification**:
+  - `go vet ./...`: PASS
+  - `go test ./...`: PASS (including native Windows DPAPI round-trip, single-instance guard, 300 GiB / 5 TiB round-trip, invalid transition rejection, transaction rollback, crash recovery, no-plaintext-secrets scan, and corrupt/unavailable DB handling)
+  - `npm test` (`frontend/`): PASS (`1 passed`)
