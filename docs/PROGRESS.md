@@ -16,8 +16,8 @@
 | T06 | Retry, integrity and crash reconciliation | Done | `internal/integrity` (SHA-256/MD5/redact), `internal/transfer/retry.go`, checksum & rename reconciliation |
 | T07 | Transfer queue, control and metrics | Done | `internal/metrics` (300 GiB fixture, estimator, preferences), `internal/transfer/manager.go` (FIFO, 4 Hz) |
 | T08 | Desktop UI and preferences | Done | `app.go` Wails bindings, React/TS UI (`Transfers`, `Google Drive`, `History`, `Settings`) |
-| T09 | Failure injection and acceptance testing | Pending | Awaiting authorization |
-| T10 | Windows packaging and documentation | Pending | — |
+| T09 | Failure injection and acceptance testing | Done | `internal/e2e` chaos suite, `go test -race`, 512 MiB streaming benchmark (`0.17 MiB` delta, `221.63 MiB/s`) |
+| T10 | Windows packaging and documentation | Pending | Awaiting authorization |
 
 ---
 
@@ -129,3 +129,13 @@
   - `npm test` (`frontend/`): PASS (`2 passed`)
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (including `TestPreferencesSurviveRestart`)
+
+---
+
+## T09 — Failure injection and acceptance testing (2026-12-17)
+
+### Summary & Decisions
+- **Bug Fix**: Wrapped `App.ListDriveFolder` return values in `DriveListResult` (`(DriveListResult, error)`) for Wails v2 binding compatibility (`app.go`, `frontend/src/api.ts`).
+- **E2E & Chaos Suite (`internal/e2e`)**: Built stateful mock Drive HTTP server with fault injection and bounded streaming sink, testing real SQLite + Windows DPAPI + `drive.Client` + `Uploader`/`Downloader`/`Manager` across Unicode/duplicate names, network cut & restart recovery, HTTP 429/503 retries, 401/permission/ENOSPC non-retryables, malformed 308/206/200/short responses, source mutation, failed DB tx rollback, session expiry, dropped final 200 reconciliation, missing checksums (`size_only`), graceful shutdown, and a 512 MiB virtual-source memory/throughput test.
+- **Metrics**: Uninstrumented 512 MiB virtual upload (64 MiB chunks): `221.63 MiB/s`, incremental heap delta `0.17 MiB` (`< 16 MiB` target). Under `-race`: `38.53 MiB/s`, delta `0.00 MiB`.
+- **Report**: Full details recorded in [docs/T09_TEST_REPORT.md](T09_TEST_REPORT.md).
