@@ -15,8 +15,8 @@
 | T05 | Resumable download engine | Done | `internal/platform/safepath.go`, `internal/drive/download.go` (206/416), `internal/transfer/downloader.go` |
 | T06 | Retry, integrity and crash reconciliation | Done | `internal/integrity` (SHA-256/MD5/redact), `internal/transfer/retry.go`, checksum & rename reconciliation |
 | T07 | Transfer queue, control and metrics | Done | `internal/metrics` (300 GiB fixture, estimator, preferences), `internal/transfer/manager.go` (FIFO, 4 Hz) |
-| T08 | Desktop UI and preferences | Pending | Awaiting authorization |
-| T09 | Failure injection and acceptance testing | Pending | — |
+| T08 | Desktop UI and preferences | Done | `app.go` Wails bindings, React/TS UI (`Transfers`, `Google Drive`, `History`, `Settings`) |
+| T09 | Failure injection and acceptance testing | Pending | Awaiting authorization |
 | T10 | Windows packaging and documentation | Pending | — |
 
 ---
@@ -116,3 +116,16 @@
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (§3.3 300 GiB / 64 MiB / 68.4% / 28.4 MiB/s fixture, zero-byte, near-100% cap, 5 TiB overflow safety, estimator regression protection, queue exclusivity/FIFO order, pause/resume, snapshot throttling)
   - `npm test` (`frontend/`): PASS (`1 passed`)
+
+---
+
+## T08 — Desktop UI and preferences (2026-12-17)
+
+### Summary & Decisions
+- **Wails Backend (`app.go`, `main.go`)**: Wired `SQLiteStore`, `DPAPIProtector`, `auth.Service`, `drive.Client`, `transfer.Manager`, `SpeedEstimator`, and persisted `metrics.Preferences` (`ui_preferences`). Exposed auth, Drive browsing/folder creation, native file/directory pickers, job enqueue/control, and preferences bindings.
+- **Desktop UI (`frontend/src/`)**: Implemented §3 layout with top bar, `Transfers`, `Google Drive`, `History`, and `Settings` tabs, active transfer card, queue table, Drive breadcrumb browser (disabling Google-native/shortcut items), details drawer, and separate `loadError` / dismissible `actionError` banners.
+- **Verification**:
+  - `npm run build` (`frontend/`): PASS
+  - `npm test` (`frontend/`): PASS (`2 passed`)
+  - `go vet ./...`: PASS
+  - `go test ./...`: PASS (including `TestPreferencesSurviveRestart`)
