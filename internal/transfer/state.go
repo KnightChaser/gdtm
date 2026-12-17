@@ -51,14 +51,17 @@ var allowedTransitions = map[State]map[State]bool{
 		StateCancelling:        true,
 	},
 	StatePaused: {
+		StateQueued:     true,
 		StatePreparing:  true,
 		StateCancelling: true,
 	},
 	StateFailedRecoverable: {
+		StateQueued:     true,
 		StatePreparing:  true,
 		StateCancelling: true,
 	},
 	StateActionRequired: {
+		StateQueued:     true,
 		StatePreparing:  true,
 		StateCancelling: true,
 	},

@@ -405,7 +405,7 @@ func (a *App) ResumeJob(id string) error {
 		return err
 	}
 	if job.State != transfer.StatePaused && job.State != transfer.StateFailedRecoverable && job.State != transfer.StateActionRequired {
-		return transfer.ErrInvalidTransition
+		return fmt.Errorf("cannot resume job in state %s", job.State)
 	}
 	if err := a.store.UpdateJobState(context.Background(), jobID, transfer.StateQueued, "", ""); err != nil {
 		return err
