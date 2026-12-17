@@ -32,3 +32,12 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Wails / Build outputs
+build/bin/
+
+# Frontend dependencies and build artifacts
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/.gitkeep
+frontend/src/wailsjs/
