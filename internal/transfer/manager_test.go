@@ -60,31 +60,54 @@ func TestManagerExclusivityOrderAndThrottling(t *testing.T) {
 }
 
 func TestManagerPauseAndResume(t *testing.T) {
-	started := make(chan struct{})
-	mgr := NewManager(func(ctx context.Context, _ *Job, _ func(int64)) error {
-		select {
-		case <-started:
-		default:
-			close(started)
+	started := make(chan int, 3)
+	finished := make(chan State, 3)
+	calls := 0
+	mgr := NewManager(func(ctx context.Context, job *Job, _ func(int64)) error {
+		calls++
+		started <- calls
+		if calls == 1 {
+			<-ctx.Done()
+			return ctx.Err()
 		}
-		<-ctx.Done()
-		return ctx.Err()
-	}, nil)
+		return nil
+	}, func(s TelemetrySnapshot) {
+		if s.State == StatePaused || IsTerminal(s.State) || s.State == StateFailedRecoverable {
+			finished <- s.State
+		}
+	})
 	defer mgr.Shutdown()
-
-	_ = mgr.Enqueue(&Job{ID: "jp", TotalBytes: 100})
-	<-started
-
-	if err := mgr.Pause(context.Background(), "jp"); err != nil {
-		t.Fatalf("Pause() error = %v", err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		j, _ := mgr.GetJob("jp")
-		if j.State == StatePaused {
-			return
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wait := func(run int, want State) {
+		select {
+		case got := <-started:
+			if got != run {
+				t.Fatalf("run %d, want %d", got, run)
+			}
+		case <-ctx.Done():
+			t.Fatalf("run %d never started", run)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if run == 1 {
+			if err := mgr.Pause(ctx, "jp"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case got := <-finished:
+			if got != want {
+				t.Fatalf("run %d ended %s, want %s", run, got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("run %d never finished", run)
+		}
 	}
-	t.Fatal("job did not transition to Paused")
+	if err := mgr.Enqueue(&Job{ID: "jp", TotalBytes: 100}); err != nil {
+		t.Fatal(err)
+	}
+	wait(1, StatePaused)
+	if err := mgr.Resume(ctx, "jp"); err != nil {
+		t.Fatal(err)
+	}
+	wait(2, StateCompleted)
 }
