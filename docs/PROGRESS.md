@@ -14,8 +14,8 @@
 | T04 | Resumable upload engine | Done | `internal/drive/upload.go` (308/Range/probe), `internal/transfer/uploader.go` (bounded reads, reconciliation) |
 | T05 | Resumable download engine | Done | `internal/platform/safepath.go`, `internal/drive/download.go` (206/416), `internal/transfer/downloader.go` |
 | T06 | Retry, integrity and crash reconciliation | Done | `internal/integrity` (SHA-256/MD5/redact), `internal/transfer/retry.go`, checksum & rename reconciliation |
-| T07 | Transfer queue, control and metrics | Pending | Awaiting authorization |
-| T08 | Desktop UI and preferences | Pending | — |
+| T07 | Transfer queue, control and metrics | Done | `internal/metrics` (300 GiB fixture, estimator, preferences), `internal/transfer/manager.go` (FIFO, 4 Hz) |
+| T08 | Desktop UI and preferences | Pending | Awaiting authorization |
 | T09 | Failure injection and acceptance testing | Pending | — |
 | T10 | Windows packaging and documentation | Pending | — |
 
@@ -103,4 +103,16 @@
 - **Verification**:
   - `go vet ./...`: PASS
   - `go test ./...`: PASS (SHA-256/MD5/size-only/mismatch, secret redaction, injectable backoff, permanent/permission no-retry, backoff cancellation, checksum mismatch never Completed, idempotent rename reconciliation)
+  - `npm test` (`frontend/`): PASS (`1 passed`)
+
+---
+
+## T07 — Transfer queue, control and metrics (2026-12-17)
+
+### Summary & Decisions
+- **Metrics & Preferences (`internal/metrics`)**: Implemented `Preferences` (`Validate()`), `SpeedEstimator` (10s rolling window, injectable clock, regression reset, no `NaN`/`Inf`), and numeric formatting contract (`TotalChunks`, `CompletedChunks`, `CurrentChunk`, `FormatPercent` capped below 100% when incomplete, `FormatFraction`, `FormatSpeed`, `FormatETA`).
+- **Queue Manager (`internal/transfer/manager.go`)**: Implemented `Manager` with FIFO ordering, single active worker exclusivity, `Pause`/`Resume`/`Cancel`/`Shutdown`, and ~4 Hz (`250ms`) throttled `TelemetrySnapshot` publishing.
+- **Verification**:
+  - `go vet ./...`: PASS
+  - `go test ./...`: PASS (§3.3 300 GiB / 64 MiB / 68.4% / 28.4 MiB/s fixture, zero-byte, near-100% cap, 5 TiB overflow safety, estimator regression protection, queue exclusivity/FIFO order, pause/resume, snapshot throttling)
   - `npm test` (`frontend/`): PASS (`1 passed`)
