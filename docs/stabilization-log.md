@@ -26,3 +26,36 @@ HEAD daeb149b402aca1880c511a40438ad57a74a25a6 matches review. Existing go.mod an
 - NOT RUN live Drive, DPAPI, UI runtime, download integration or product checksum enforcement. Fixture digest checks only reconstructed content. No release conclusion.
 
 Changed files are the two tests above and docs/stabilization-log.md. Next eligible R02 requires separate authorization.
+
+## R02 lifecycle contract (before implementation)
+
+| Command | Prior state | Durable decision | Worker | Published result |
+|---|---|---|---|---|
+| Pause | Queued, active | Pausing then Paused | Drop queued entry or interrupt and join | Paused with committed offset |
+| Resume | Paused, FailedRecoverable, resolved account mismatch | Validate account, commit Queued once | Schedule once | Queued |
+| Cancel | Nonterminal | Cancelling then Cancelled | Interrupt and join before remote cleanup | Cancelled |
+| Cancel after commit | Completed | Preserve completion | No abort | Completed |
+| Shutdown | Active | Pause using independent cleanup deadline | Stop dispatch and join | Paused or recovery required |
+| Startup | Queued or interrupted | Paused, except Cancelling becomes Cancelled | No automatic dispatch | Durable list |
+| Runner exit | Active | Preserve committed outcomes or record recoverable failure | Reject stale callbacks | Read back durable state |
+
+The Manager owns lifecycle decisions. Engines retain protocol checkpoints. A failed transition must never acknowledge a state that did not commit. Duplicate pause and cancel are idempotent. Duplicate resume is rejected.
+
+### Reproduction and implementation
+
+Baseline 8b02f4d. Windows amd64 Go 1.26.0. All tests use temporary stores and loopback HTTP.
+
+- Before, go test -run "^TestR02" -count=1 -timeout=45s . exited 1. Startup left Queued, turned Cancelling into Paused and accepted a rejected recovery transaction. Wrong-account work became FailedRecoverable in memory and remained Queued on disk. Both wrong-account and expired-session resumes were accepted. Paused queue entries remained Queued on disk. Shutdown left a download Transferring.
+- Before, go test -run "^TestR02(CancelUpload|CommitWins|RejectedPause)$" -count=1 . exited 1. Cancellation reported 0 instead of 4194304. Cancellation after the final local commit published Cancelled. A rejected Paused write was acknowledged.
+- During implementation, go test -count=1 -run "^TestR02(CancelUpload|CancelBeforeCommit|CheckpointRefusal)$" . exited 1. Repeated cancellation issued two DELETEs. Rejected final offset yielded Completed/0. Cancellation during a held final PUT passed.
+- Manager now serializes lifecycle transitions and registration for the existing single worker. The workerStore adapter routes engine lifecycle writes through this owner while SQLite retains checkpoint operations. It prevents completion after a rejected checkpoint. The worker exits before the independent five-second finalization context is used. The command waits without holding the manager lock. Recovery uses the existing schema and one transaction. Remote cleanup clears the session only after successful abort.
+- app.go, internal/checkpoint/sqlite.go, internal/transfer/{manager,state,uploader,downloader}.go implement the change. Tests are in internal/transfer/manager_test.go, lifecycle_test.go, upload_integration_test.go and r01_test.go. The R01 pause matrix is now in the default suite.
+
+### R02 results at e599ccd
+
+- PASS go test -count=1 -timeout=90s ./... (exit 0, nine packages).
+- PASS go test -race -count=2 -run "^Test(R01Pause|R02|Manager)" . ./internal/transfer (exit 0).
+- PASS j1 run 1 after first PUT 308 and interruption of second PUT. Writer stopped. Manager, ListJobs and SQLite Paused/4194304. Run 2 in the same instance and after reopen sent one empty probe. Discarded case returned 308 at 4194304 and next PUT started at 4194304. Retained case returned 308 at 5242880 and next PUT started at 5242880. Final byte 10485776, one create, reconstructed bytes and SHA-256 matched, Completed/10485777.
+- PASS queued pause, duplicate commands, stale callback, account correction, expired session refusal, download pause/cancel/shutdown, recovery transaction rejection and restart reconciliation. Upload cancel at 4194304 issued one DELETE across two calls. Cancellation before final ACK yielded Cancelled. Cancellation after local completion preserved Completed. Rejected pause reported recovery required. Rejected final checkpoint yielded FailedRecoverable/0 with recovery_required.
+- FAIL (known, outside R02) go test -tags r01 -count=1 -run "^TestR01(ConfirmedProgress|SinglePUT)$" . (exit 1). Missing intermediate snapshot at 4194304 and missing pre-ACK activity. Next eligible R03 requires authorization.
+- NOT RUN live OAuth/Drive, Wails runtime, product digest verification, crash during remote cleanup or exhaustive concurrency stress. Startup resolves local Cancelling records without automatically contacting Drive. Restart tests reopen the app and store inside one test process.
