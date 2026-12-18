@@ -367,6 +367,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 </div>
               </div>
               {primaryJob.verificationResult && <p>Verification: {verificationText(primaryJob)}</p>}
+              {primaryJob.sessionWarning && <div className="banner warn" role="alert">{primaryJob.sessionWarning}</div>}
               {primaryJob.sanitizedError && <p role="alert">{primaryJob.sanitizedError}</p>}
               <div className="card-actions">
                 <div className="card-actions-group">{jobActions(primaryJob, "card")}</div>
@@ -586,6 +587,7 @@ export function App({ api = defaultBackend }: AppProps) {
               </div>
             </div>
             <div className="card-path" title={inspectedJob.localPath}>Path: {inspectedJob.localPath}</div>
+            {inspectedJob.sessionWarning && <div className="banner warn" role="alert" style={{ marginTop: 8 }}>{inspectedJob.sessionWarning}</div>}
             <div style={{ marginTop: 6 }}>Last error: {inspectedJob.sanitizedError || "None"}</div>
           </aside>
         </div>

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/KnightChaser/gdtm/internal/integrity"
 	"github.com/KnightChaser/gdtm/internal/metrics"
@@ -61,6 +62,7 @@ type JobView struct {
 	SanitizedError     string    `json:"sanitizedError,omitempty"`
 	VerificationLevel  string    `json:"verificationLevel,omitempty"`
 	VerificationResult string    `json:"verificationResult,omitempty"`
+	SessionWarning     string    `json:"sessionWarning,omitempty"`
 }
 
 func (a *App) toJobView(j *transfer.Job) JobView {
@@ -103,6 +105,16 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 	flags := transfer.AllowedActions(j, a.authSvc != nil)
 	chunkBytes := min(j.ChunkSize, max(0, j.TotalBytes-j.ConfirmedOffset))
 
+	var sessionWarning string
+	if j.Direction == transfer.DirectionUpload && !transfer.IsTerminal(j.State) && j.State != transfer.StateTransferring && j.SessionLastActiveAt != nil {
+		age := time.Since(*j.SessionLastActiveAt)
+		if age >= 7*24*time.Hour {
+			sessionWarning = "Upload session may have expired (~7-day Drive limit). Resume will verify and restart from 0 if needed."
+		} else if age >= 5*24*time.Hour {
+			sessionWarning = "Upload session nearing 7-day Drive inactivity limit. Resume soon to avoid restarting from 0."
+		}
+	}
+
 	return JobView{
 		ID:                  string(j.ID),
 		Direction:           string(j.Direction),
@@ -141,5 +153,6 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		SanitizedError:      integrity.Redact(j.SanitizedError),
 		VerificationLevel:   j.VerificationLevel,
 		VerificationResult:  j.VerificationResult,
+		SessionWarning:      sessionWarning,
 	}
 }

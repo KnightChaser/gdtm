@@ -27,6 +27,7 @@ export interface JobView {
   canRetry?: boolean;
   canRestart?: boolean;
   canAcceptUnverified?: boolean;
+  sessionWarning?: string;
   id: string;
   direction: "upload" | "download" | string;
   originalName: string;
