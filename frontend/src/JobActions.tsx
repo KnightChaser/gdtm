@@ -32,9 +32,12 @@ interface Props {
 export function JobActions({ job, pending, onCommand, location }: Props) {
   const busy = Boolean(pending) || transitionStates.has(job.state);
   const needsResume = resumeStates.has(job.state);
-  const needsRetry = job.state === "ActionRequired" && retryCategories.has(job.errorCategory ?? "");
-  const canResume = job.state !== "ActionRequired" || needsRetry
-    || (job.errorCategory === "account_mismatch" && Boolean(job.accountResolved));
+  const needsRetry = job.canRetry ?? (job.state === "ActionRequired" && retryCategories.has(job.errorCategory ?? ""));
+  const canResume = job.canResume ?? (job.state !== "ActionRequired" || needsRetry
+    || (job.errorCategory === "account_mismatch" && Boolean(job.accountResolved)));
+  const allowPause = job.canPause ?? canPause(job);
+  const allowRestart = job.canRestart ?? (job.direction === "upload" && job.state === "ActionRequired" && job.errorCategory === "session_expired");
+  const allowAccept = job.canAcceptUnverified ?? (job.state === "ActionRequired" && job.errorCategory === "checksum_missing" && job.verificationResult === "no_remote_checksum");
 
   function button(command: JobCommand, allowed = true, label: string = command) {
     return (
@@ -46,11 +49,9 @@ export function JobActions({ job, pending, onCommand, location }: Props) {
 
   return (
     <>
-      {location === "card" && (needsResume ? button("Resume", canResume, needsRetry ? "Retry" : "Resume") : button("Pause", canPause(job)))}
-      {job.direction === "upload" && job.state === "ActionRequired" &&
-        job.errorCategory === "session_expired" && button("Restart upload")}
-      {job.state === "ActionRequired" && job.errorCategory === "checksum_missing" &&
-        job.verificationResult === "no_remote_checksum" && button("Accept unverified")}
+      {location === "card" && (needsResume ? button("Resume", canResume, needsRetry ? "Retry" : "Resume") : button("Pause", allowPause))}
+      {allowRestart && button("Restart upload")}
+      {allowAccept && button("Accept unverified")}
       {location !== "history" && button("Cancel")}
       {button("Remove")}
     </>

@@ -22,6 +22,11 @@ export interface HashView {
 export interface JobView {
   revision: number;
   accountResolved?: boolean;
+  canPause?: boolean;
+  canResume?: boolean;
+  canRetry?: boolean;
+  canRestart?: boolean;
+  canAcceptUnverified?: boolean;
   id: string;
   direction: "upload" | "download" | string;
   originalName: string;

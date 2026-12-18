@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { DriveBrowser } from "./DriveBrowser";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
+import { SettingsPanel } from "./SettingsPanel";
 import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
 import { AuthStatus, JobView, Preferences, RemoteEntry } from "./types";
@@ -323,82 +325,17 @@ export function App({ api = defaultBackend }: AppProps) {
       )}
 
       {tab === "drive" && (
-        <section className="panel">
-          <div className="toolbar">
-            <div className="breadcrumbs">
-              {breadcrumbs.map((b, idx) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => {
-                    setBreadcrumbs(breadcrumbs.slice(0, idx + 1));
-                    void loadDrive(b.id);
-                  }}
-                >
-                  {b.name}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const cur = breadcrumbs[breadcrumbs.length - 1];
-                setDestFolder(cur);
-              }}
-            >
-              Set as Upload Destination
-            </button>
-            <button type="button" onClick={() => void loadDrive(breadcrumbs[breadcrumbs.length - 1].id)}>
-              Refresh
-            </button>
-          </div>
-          <table className="queue-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Type</th>
-                <th className="num">Size</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {driveEntries.map((e) => (
-                <tr key={e.id}>
-                  <td>
-                    {e.isFolder ? (
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => {
-                          setBreadcrumbs([...breadcrumbs, { id: e.id, name: e.name }]);
-                          void loadDrive(e.id);
-                        }}
-                      >
-                        📁 {e.name}
-                      </button>
-                    ) : (
-                      e.name
-                    )}
-                  </td>
-                  <td>{e.isFolder ? "Folder" : e.mimeType}</td>
-                  <td className="num">{e.isFolder ? "—" : e.size}</td>
-                  <td>
-                    {!e.isFolder && (
-                      <button
-                        type="button"
-                        disabled={Boolean(e.unsupportedReason) || !e.canDownload}
-                        title={e.unsupportedReason || ""}
-                        onClick={() => void handleDownloadEntry(e)}
-                      >
-                        {e.unsupportedReason ? "Unsupported" : "Download"}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
+        <DriveBrowser
+          breadcrumbs={breadcrumbs}
+          entries={driveEntries}
+          onNavigate={(next, id) => {
+            setBreadcrumbs(next);
+            void loadDrive(id);
+          }}
+          onSetDestination={setDestFolder}
+          onRefresh={(id) => void loadDrive(id)}
+          onDownload={(e) => void handleDownloadEntry(e)}
+        />
       )}
 
       {tab === "history" && (
@@ -433,82 +370,21 @@ export function App({ api = defaultBackend }: AppProps) {
       )}
 
       {tab === "settings" && (
-        <section className="panel settings-panel">
-          <h2>Account & OAuth</h2>
-          <textarea
-            rows={4}
-            placeholder="Paste Google Desktop OAuth client JSON..."
-            value={oauthJson}
-            onChange={(e) => setOauthJson(e.target.value)}
-          />
-          <div className="toolbar">
-            <button
-              type="button"
-              onClick={() =>
-                void api
-                  .importOAuthClientJSON(oauthJson)
-                  .then(() => setOauthJson(""))
-                  .catch(() => setActionError("Could not import OAuth settings."))
-              }
-            >
-              Import OAuth JSON
-            </button>
-            <button type="button" onClick={changeAccount}>
-              {auth.connected ? "Disconnect" : "Sign in with Google"}
-            </button>
-          </div>
-
-          <h2>Telemetry & Transfer Preferences</h2>
-          <div className="settings-grid">
-            <label>
-              Unit system
-              <select
-                value={prefs.unitSystem}
-                onChange={(e) => setDraft({ ...prefs, unitSystem: e.target.value as "iec" | "si" })}
-              >
-                <option value="iec">IEC (KiB, MiB, GiB)</option>
-                <option value="si">SI (kB, MB, GB)</option>
-              </select>
-            </label>
-            <label>
-              Speed unit
-              <select
-                value={prefs.speedUnit}
-                onChange={(e) => setDraft({ ...prefs, speedUnit: e.target.value as Preferences["speedUnit"] })}
-              >
-                <option value="mib_s">MiB/s</option>
-                <option value="mb_s">MB/s</option>
-                <option value="mbps">Mbps</option>
-              </select>
-            </label>
-            <label>
-              Percent precision (0–6)
-              <input
-                type="number"
-                min={0}
-                max={6}
-                value={prefs.percentPrecision}
-                onChange={(e) => setDraft({ ...prefs, percentPrecision: Number(e.target.value) })}
-              />
-            </label>
-            <label>
-              Chunk size
-              <select
-                value={prefs.chunkSizeBytes}
-                onChange={(e) => setDraft({ ...prefs, chunkSizeBytes: Number(e.target.value) })}
-              >
-                {[4, 8, 16, 32, 64, 128, 256].map((mib) => (
-                  <option key={mib} value={mib * 1024 * 1024}>
-                    {mib} MiB
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <button type="button" onClick={handleSavePrefs}>
-            Save Preferences
-          </button>
-        </section>
+        <SettingsPanel
+          auth={auth}
+          oauthJson={oauthJson}
+          prefs={prefs}
+          onOAuthJsonChange={setOauthJson}
+          onImportOAuth={() =>
+            void api
+              .importOAuthClientJSON(oauthJson)
+              .then(() => setOauthJson(""))
+              .catch(() => setActionError("Could not import OAuth settings."))
+          }
+          onChangeAccount={changeAccount}
+          onChangePrefs={setDraft}
+          onSavePrefs={handleSavePrefs}
+        />
       )}
 
       {inspectedJob && (
