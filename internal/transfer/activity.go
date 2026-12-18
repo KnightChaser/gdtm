@@ -32,6 +32,7 @@ type Activity struct {
 	InFlightBytes int64         `json:"inFlightBytes"`
 	LocalBPS      float64       `json:"localBps"`
 	UsefulBPS     float64       `json:"usefulBps"`
+	ElapsedSec    int64         `json:"elapsedSec,omitempty"`
 	Hash          *HashProgress `json:"hash,omitempty"`
 }
 
@@ -102,18 +103,23 @@ type activityWindow struct {
 	current       *attempt
 	local, useful *metrics.SpeedEstimator
 	confirmed     int64
+	lastUseful    int64
 	lastPosition  int64
 	lastChange    time.Time
+	startedAt     time.Time
 	latest        Activity
 }
 
 func (w *activityWindow) reset(now func() time.Time, offset int64) {
+	t := now()
 	*w = activityWindow{
 		local:        metrics.NewSpeedEstimator(10*time.Second, now),
-		useful:       metrics.NewSpeedEstimator(10*time.Second, now),
+		useful:       metrics.NewSpeedEstimator(120*time.Second, now),
 		confirmed:    offset,
+		lastUseful:   offset,
 		lastPosition: offset,
-		lastChange:   now(),
+		lastChange:   t,
+		startedAt:    t,
 	}
 	w.local.Record(offset)
 	w.useful.Record(offset)
@@ -128,6 +134,10 @@ func (w *activityWindow) commit(n int64) {
 	}
 	w.current = nil
 	w.confirmed = n
+	if w.useful != nil && n != w.lastUseful {
+		w.useful.Record(n)
+		w.lastUseful = n
+	}
 	w.latest.InFlightBytes = 0
 }
 
@@ -152,14 +162,19 @@ func (w *activityWindow) sample(now time.Time, confirmed int64) Activity {
 	} else if now.Sub(w.lastChange) >= stallInterval {
 		w.local.Reset()
 		w.useful.Reset()
+		w.lastUseful = -1
 	}
 	w.lastPosition = position
 	w.local.Record(position)
-	w.useful.Record(confirmed)
+	if confirmed != w.lastUseful {
+		w.useful.Record(confirmed)
+		w.lastUseful = confirmed
+	}
 	w.latest = Activity{
 		InFlightBytes: pending,
 		LocalBPS:      w.local.BytesPerSecond(),
 		UsefulBPS:     w.useful.StableRate(),
+		ElapsedSec:    max(0, int64(now.Sub(w.startedAt).Seconds())),
 	}
 	return w.latest
 }
