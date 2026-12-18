@@ -62,7 +62,7 @@ func verifyContent(ctx context.Context, store evidenceStore, j *Job, sha, md5 st
 
 // Read the same open handle as the PUTs. Check the path binding on both
 // sides of the scan to detect replacement, truncation and concurrent writes.
-func fingerprint(ctx context.Context, src UploadSource) (string, string, error) {
+func fingerprint(ctx context.Context, phase HashPhase, src UploadSource) (string, string, error) {
 	validate := func() error {
 		if file, ok := src.(interface{ Validate() error }); ok {
 			return file.Validate()
@@ -73,7 +73,9 @@ func fingerprint(ctx context.Context, src UploadSource) (string, string, error) 
 		return "", "", err
 	}
 	section := io.NewSectionReader(src, 0, src.Size())
-	sha, md5, err := integrity.NewStreamingVerifier().HashReader(ctx, section)
+	tracked, finish := trackHashReader(ctx, phase, src.Size(), section)
+	defer finish()
+	sha, md5, err := integrity.NewStreamingVerifier().HashReader(ctx, tracked)
 	if err != nil {
 		return "", "", err
 	}
@@ -94,7 +96,11 @@ func (u *Uploader) bindSource(ctx context.Context, j *Job, src UploadSource) err
 	if j.SourceChecksum == "" && (j.RemoteFileID != "" || len(j.EncryptedSessionURI) > 0 || j.ConfirmedOffset != 0) {
 		return mismatch(ctx, u.store, j, "source_unknown", "Original fingerprint unavailable. Start a new job.")
 	}
-	sha, _, err := fingerprint(ctx, src)
+	phase := PhaseFingerprint
+	if j.SourceChecksum != "" {
+		phase = PhaseRevalidate
+	}
+	sha, _, err := fingerprint(ctx, phase, src)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -189,7 +195,7 @@ func (r *uploadRun) complete(ctx context.Context, e *drive.RemoteEntry) (*drive.
 	if err := r.store.UpdateConfirmedOffset(ctx, j.ID, j.TotalBytes, r.now().UTC()); err != nil {
 		return nil, err
 	}
-	sha, md5, err := fingerprint(ctx, r.src)
+	sha, md5, err := fingerprint(ctx, PhaseVerifyUpload, r.src)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

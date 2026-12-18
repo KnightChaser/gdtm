@@ -14,12 +14,20 @@ func (m *Manager) snapshotLocked(j *Job) {
 		m.stopTimerLocked(r)
 		r.lastEmit = now
 		if j.State == StateTransferring {
+			r.hash = hashWindow{}
 			activity = r.live.sample(now, j.ConfirmedOffset)
 			if r.live.current != nil && !r.live.current.finished.Load() {
 				m.scheduleLocked(r)
 			}
+		} else if j.State == StatePreparing || j.State == StateVerifying {
+			r.live = activityWindow{}
+			activity.Hash = r.hash.sample(now)
+			if r.hash.current != nil && !r.hash.current.finished.Load() {
+				m.scheduleLocked(r)
+			}
 		} else {
 			r.live = activityWindow{}
+			r.hash = hashWindow{}
 		}
 	}
 	m.events = append(m.events, TelemetrySnapshot{

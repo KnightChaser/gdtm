@@ -31,6 +31,7 @@ var ErrRecoveryRequired = errors.New("transfer state unavailable; recovery requi
 
 type execution struct {
 	live     activityWindow
+	hash     hashWindow
 	ctx      context.Context
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -405,7 +406,10 @@ func (m *Manager) workerLoop() {
 				start := startAttempt(func(offset, length int64) *attempt {
 					return m.beginAttempt(r, offset, length)
 				})
-				r.ctx = context.WithValue(ctx, activityKey{}, start)
+				startHash := startHashFunc(func(phase HashPhase, total int64) (*hashAttempt, func()) {
+					return m.beginHash(r, phase, total)
+				})
+				r.ctx = context.WithValue(context.WithValue(ctx, activityKey{}, start), hashKey{}, startHash)
 				m.active = r
 				if m.store == nil {
 					j.State = StateTransferring

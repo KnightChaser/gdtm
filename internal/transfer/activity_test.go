@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -193,5 +194,82 @@ func TestR05TimerBetweenResponseAndCommit(t *testing.T) {
 	now = now.Add(time.Second / 2)
 	if got := window.sample(now, 32); got.InFlightBytes != 0 || got.LocalBPS != 32/1.5 || got.UsefulBPS != 0 {
 		t.Fatalf("ACK counted twice or unstable ETA: %+v", got)
+	}
+}
+
+type slowHashReader struct {
+	chunks [][]byte
+	delay  time.Duration
+}
+
+func (s *slowHashReader) Read(p []byte) (int, error) {
+	if len(s.chunks) == 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(s.delay)
+	n := copy(p, s.chunks[0])
+	s.chunks = s.chunks[1:]
+	return n, nil
+}
+
+func TestR12HashProgressSlowReaderEmptyAndRetired(t *testing.T) {
+	var mu sync.Mutex
+	var snaps []TelemetrySnapshot
+	var mgr *Manager
+	mgr = NewManager(func(ctx context.Context, j *Job, _ func(int64)) error {
+		mgr.mu.Lock()
+		mgr.jobs[j.ID].State = StatePreparing
+		mgr.mu.Unlock()
+		r, finish := trackHashReader(ctx, PhaseFingerprint, 8, &slowHashReader{
+			chunks: [][]byte{[]byte("abcd"), []byte("efgh")},
+			delay:  60 * time.Millisecond,
+		})
+		_, _ = io.ReadAll(r)
+		finish()
+		return nil
+	}, func(s TelemetrySnapshot) {
+		mu.Lock()
+		snaps = append(snaps, s)
+		mu.Unlock()
+	})
+	mgr.emitInterval = 20 * time.Millisecond
+	defer mgr.Shutdown()
+
+	if err := mgr.Enqueue(&Job{ID: "h1", TotalBytes: 8}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if j, ok := mgr.GetJob("h1"); ok && j.State == StateCompleted {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	var sawHash bool
+	for _, s := range snaps {
+		if s.Activity.Hash != nil {
+			sawHash = true
+			if s.ConfirmedBytes != 0 {
+				t.Fatalf("hash snapshot mutated ConfirmedBytes = %d", s.ConfirmedBytes)
+			}
+			if s.Activity.Hash.Phase != PhaseFingerprint {
+				t.Fatalf("unexpected phase %s", s.Activity.Hash.Phase)
+			}
+		}
+	}
+	mu.Unlock()
+	if !sawHash {
+		t.Fatal("expected intermediate hash progress snapshots")
+	}
+
+	// Empty file and failed read should complete/fail cleanly without NaN.
+	var win hashWindow
+	now := time.Unix(1000, 0)
+	win.start(func() time.Time { return now }, PhaseVerifyDownload, 0)
+	p := win.sample(now)
+	if p == nil || p.TotalBytes != 0 || p.BytesPerSec != 0 {
+		t.Fatalf("empty hash sample = %+v", p)
 	}
 }

@@ -99,9 +99,16 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if !info.Mode().IsRegular() || info.Size() != j.TotalBytes {
 		return mismatch(ctx, d.store, j, "local_corrupt", "Unexpected local file")
 	}
-	sha, md5, err := integrity.NewStreamingVerifier().HashFile(ctx, path)
+	f, err := os.Open(path)
 	if err != nil {
 		return err
+	}
+	tracked, finishHash := trackHashReader(ctx, PhaseVerifyDownload, j.TotalBytes, f)
+	sha, md5, hashErr := integrity.NewStreamingVerifier().HashReader(ctx, tracked)
+	finishHash()
+	_ = f.Close()
+	if hashErr != nil {
+		return hashErr
 	}
 	if j.SourceChecksum != "" && j.SourceChecksum != sha {
 		return mismatch(ctx, d.store, j, "local_corrupt", "Local content changed")

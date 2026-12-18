@@ -9,11 +9,30 @@ import (
 	"github.com/KnightChaser/gdtm/internal/metrics"
 )
 
+// HashPhase identifies which full-file read is currently running.
+type HashPhase string
+
+const (
+	PhaseFingerprint    HashPhase = "fingerprint"
+	PhaseRevalidate     HashPhase = "revalidate"
+	PhaseVerifyUpload   HashPhase = "verify_upload"
+	PhaseVerifyDownload HashPhase = "verify_download"
+)
+
+// HashProgress reports transient local file hashing progress separately from network transfers.
+type HashProgress struct {
+	Phase          HashPhase `json:"phase"`
+	ProcessedBytes int64     `json:"processedBytes"`
+	TotalBytes     int64     `json:"totalBytes"`
+	BytesPerSec    float64   `json:"bytesPerSec"`
+}
+
 // Activity is transient. Only a durable checkpoint may change a resume offset.
 type Activity struct {
-	InFlightBytes int64   `json:"inFlightBytes"`
-	LocalBPS      float64 `json:"localBps"`
-	UsefulBPS     float64 `json:"usefulBps"`
+	InFlightBytes int64         `json:"inFlightBytes"`
+	LocalBPS      float64       `json:"localBps"`
+	UsefulBPS     float64       `json:"usefulBps"`
+	Hash          *HashProgress `json:"hash,omitempty"`
 }
 
 // A fresh counter belongs to exactly one payload request. A late transport
@@ -151,7 +170,18 @@ func (m *Manager) ActivityFor(id JobID, confirmed int64) Activity {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.active
-	if r == nil || r.id != id || r.live.confirmed != confirmed || m.jobs[id].State != StateTransferring {
+	if r == nil || r.id != id || m.jobs[id] == nil {
+		return Activity{}
+	}
+	state := m.jobs[id].State
+	if state == StatePreparing || state == StateVerifying {
+		if h := r.hash.current; h != nil && !h.finished.Load() && r.hash.latest != nil {
+			cp := *r.hash.latest
+			return Activity{Hash: &cp}
+		}
+		return Activity{}
+	}
+	if r.live.confirmed != confirmed || state != StateTransferring {
 		return Activity{}
 	}
 	current := r.live.latest
@@ -159,4 +189,105 @@ func (m *Manager) ActivityFor(id JobID, confirmed int64) Activity {
 		return Activity{}
 	}
 	return current
+}
+
+type hashKey struct{}
+type startHashFunc func(phase HashPhase, total int64) (*hashAttempt, func())
+
+type hashAttempt struct {
+	phase    HashPhase
+	total    int64
+	bytes    atomic.Int64
+	finished atomic.Bool
+}
+
+type hashReader struct {
+	io.Reader
+	attempt *hashAttempt
+}
+
+func (r hashReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.attempt.bytes.Add(int64(n))
+	}
+	return n, err
+}
+
+func trackHashReader(ctx context.Context, phase HashPhase, total int64, r io.Reader) (io.Reader, func()) {
+	start, _ := ctx.Value(hashKey{}).(startHashFunc)
+	if start == nil {
+		return r, func() {}
+	}
+	att, finish := start(phase, total)
+	if att == nil {
+		return r, func() {}
+	}
+	return hashReader{Reader: r, attempt: att}, finish
+}
+
+type hashWindow struct {
+	current    *hashAttempt
+	estimator  *metrics.SpeedEstimator
+	lastBytes  int64
+	lastChange time.Time
+	latest     *HashProgress
+}
+
+func (w *hashWindow) start(now func() time.Time, phase HashPhase, total int64) *hashAttempt {
+	att := &hashAttempt{phase: phase, total: total}
+	*w = hashWindow{
+		current:    att,
+		estimator:  metrics.NewSpeedEstimator(10*time.Second, now),
+		lastChange: now(),
+		latest: &HashProgress{
+			Phase:      phase,
+			TotalBytes: total,
+		},
+	}
+	w.estimator.Record(0)
+	return att
+}
+
+func (w *hashWindow) sample(now time.Time) *HashProgress {
+	att := w.current
+	if att == nil || att.finished.Load() || w.estimator == nil {
+		w.latest = nil
+		return nil
+	}
+	processed := min(att.total, att.bytes.Load())
+	if processed > w.lastBytes {
+		w.lastChange = now
+	} else if now.Sub(w.lastChange) >= stallInterval {
+		w.estimator.Reset()
+	}
+	w.lastBytes = processed
+	w.estimator.Record(processed)
+	p := &HashProgress{
+		Phase:          att.phase,
+		ProcessedBytes: processed,
+		TotalBytes:     att.total,
+		BytesPerSec:    w.estimator.StableRate(),
+	}
+	w.latest = p
+	return p
+}
+
+func (m *Manager) beginHash(r *execution, phase HashPhase, total int64) (*hashAttempt, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[r.id]
+	if m.active != r || r.ctx.Err() != nil || j == nil || (j.State != StatePreparing && j.State != StateVerifying) {
+		return nil, func() {}
+	}
+	att := r.hash.start(m.now, phase, total)
+	m.scheduleLocked(r)
+	return att, func() {
+		att.finished.Store(true)
+		m.mu.Lock()
+		if m.active == r && r.hash.current == att {
+			r.hash = hashWindow{}
+		}
+		m.mu.Unlock()
+	}
 }
