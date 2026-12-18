@@ -239,3 +239,22 @@ it("keeps removed jobs out of subsequent stale refreshes", async () => {
   fireEvent.click(screen.getByText("History"));
   expect(screen.queryByText("data.bin")).toBeNull();
 });
+
+it.each(["auth_required", "permission", "quota"])("allows explicit retry for %s without claiming account recovery", async (errorCategory) => {
+  const { api } = bridge([job(1, { state: "ActionRequired", errorCategory, accountResolved: false })]);
+  api.resumeJob = vi.fn().mockResolvedValue(undefined);
+  render(<App api={api} />);
+  await screen.findByLabelText("Active transfer");
+  expect(api.resumeJob).not.toHaveBeenCalled();
+  fireEvent.click(card().getByText("Retry"));
+  expect(api.resumeJob).toHaveBeenCalledWith("a");
+});
+
+it.each(["source_changed", "checksum_mismatch", "session_expired"])("keeps unrelated %s resume blocked", async (errorCategory) => {
+  const { api } = bridge([job(1, { state: "ActionRequired", errorCategory, accountResolved: true })]);
+  api.resumeJob = vi.fn().mockResolvedValue(undefined);
+  render(<App api={api} />);
+  await screen.findByLabelText("Active transfer");
+  expect((card().getByText("Resume") as HTMLButtonElement).disabled).toBe(true);
+  expect(api.resumeJob).not.toHaveBeenCalled();
+});

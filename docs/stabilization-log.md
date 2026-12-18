@@ -313,3 +313,49 @@ PASS (0) wails build, with no time.Time warning.
 PASS (0) frontend/node_modules/.bin/tsc.cmd --noEmit --target ES2020 --module ESNext --moduleResolution Bundler --skipLibCheck false frontend/src/wailsjs/go/main/App.d.ts.
 PASS (0) npm.cmd --prefix frontend test, 13 tests.
 CI now reads go-version-file from go.mod instead of pinning 1.21. Remote GitHub Actions execution is NOT RUN. Generated bindings remain ignored build outputs and were regenerated locally. Live OAuth and Drive smoke remain NOT RUN. Release readiness still depends on that separately authorized validation.
+
+## R10 - Explicit recovery from external conditions
+
+Reviewed HEAD e9d6caf6a7435620c65e94faaf2878467a566ebb. Scope R10 only. Existing user authorization for semantic local commits remains applicable. R11 and R12 are not executed.
+
+Root cause verified in requestRetry.fail -> ActionRequired -> App.ResumeJob -> Manager.enqueueExisting. Admission permitted account_mismatch but rejected auth_required, permission and quota. JobActions also disabled resume for these categories. The repair allows only these external conditions with an account validator present. Existing account validation runs before enqueue and again in App.runJob. Upload preparation reloads the existing job, validates its source, decrypts its existing session and probes the server. No recovery flag, implicit restart or automatic sign-in resume was added.
+
+Changed files
+- internal/transfer/manager.go, limited admission policy.
+- frontend/src/JobActions.tsx, Retry label using the existing Resume command, with accountResolved restricted to account_mismatch.
+- internal/app/recovery_test.go, real app, manager and SQLite with HTTP fixtures and synthetic account/token storage.
+- frontend/src/transferEvents.test.tsx, six UI regressions.
+- docs/stabilization-log.md, evidence.
+
+Before repair
+- FAIL (1) go test ./internal/app -run TestR10 -count=1, all six cases rejected valid same-account explicit resume.
+- FAIL (1) npm.cmd --prefix frontend test -- --reporter=dot, six new cases failed on absent Retry or incorrectly enabled unrelated recovery. An earlier run failed on missing test spies, which were corrected before evaluating production behavior.
+
+After repair
+- PASS (0) go test ./internal/app -run TestR10 -count=1 -v, six HTTP recovery cases.
+- PASS (0) go test ./internal/app -run TestR10 -count=3, recovery and protected-category cases.
+- PASS (0) go test -race ./internal/app ./internal/transfer -count=1, including existing session, integrity and lifecycle tests.
+- PASS (0) npm.cmd --prefix frontend test -- --reporter=dot, 19 tests.
+- PASS (0) npm.cmd --prefix frontend run build, TypeScript and Vite.
+- An intermediate protected-category fixture attempted an illegal ActionRequired-to-ActionRequired transition. The store correctly rejected it. Each protected category now starts from a separate stored job. No state validation was weakened.
+
+Acceptance
+1. PASS explicit retry for all three categories.
+2. PASS wrong-account retry rejected, same account accepted.
+3. PASS existing job ID, remote ID, encrypted session and confirmed offset preserved while unresolved. Preparation and server probes exercised.
+4. PASS normal HTTP operations recheck the external condition.
+5. PASS unresolved conditions return ActionRequired with the original category, bounded requests and no automatic job recovery loop.
+6. PASS expiry after waiting blocks ordinary resume and requires RestartExpiredUpload.
+7. PASS source_changed, checksum_mismatch, checksum_missing, secret_error, remote_changed and session_expired remain protected from ordinary resume.
+8. PASS Retry dispatches Resume without reusing accountResolved.
+9. PASS synthetic reauthentication leaves the stored job blocked until explicit resume. UI rendering alone issues no resume request.
+
+Sanitized application trace for each category
+Initial run ActionRequired/4. Wrong-account resume rejected. Same-account credential replacement preserves ActionRequired/4. Explicit unresolved retry returns the same category and checkpoint. Resolved retry completes at 12 with the original remote ID. In expiry variants, ActionRequired/session_expired/4 intervenes and explicit restart approval precedes completion.
+
+Server observations
+Authentication scenario uses repeated 401 and one forced refresh per execution. Nonexpired recovery has one ID allocation, one creation, four probes and seven sends. Permission and quota variants have one ID, one creation, two probes and five sends. Expiry variants have two creations only after approval, with nine sends for authentication and seven for permission/quota. All final payloads equal the 12-byte source. Fixture Content-Range checks reject unexpected starts. No session URI or credentials appear in the evidence.
+
+NOT RUN real OAuth, live Drive recovery, desktop smoke, full Windows build or remote CI in R10. Account/token replacement is a mocked authentication boundary, not browser reauthentication. The user's earlier manual photo and approximately 300 MiB archive checks are useful baseline evidence but do not cover these recovery cases. No live credentials or Drive data used. Existing go.mod changes and untracked build directory are excluded from the commit.
+
+Next eligible task R11 requires explicit authorization. STOP.

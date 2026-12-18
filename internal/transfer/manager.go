@@ -198,8 +198,15 @@ func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string
 		m.mu.Unlock()
 		return err
 	}
-	accountAction := j.State == StateActionRequired && j.ErrorCategory == "account_mismatch" && m.validate != nil
-	allowed := j.State == StatePaused || j.State == StateFailedRecoverable || accountAction
+	// External conditions are rechecked by the normal runner after explicit resume.
+	recoverableAction := false
+	if j.State == StateActionRequired && m.validate != nil {
+		switch j.ErrorCategory {
+		case "account_mismatch", "auth_required", "permission", "quota":
+			recoverableAction = true
+		}
+	}
+	allowed := j.State == StatePaused || j.State == StateFailedRecoverable || recoverableAction
 	if category == restartApproved {
 		allowed = j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == "session_expired"
 	} else if category == acceptUnverified {

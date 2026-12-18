@@ -4,6 +4,7 @@ export type JobCommand = "Pause" | "Restart upload" | "Accept unverified" | "Res
 
 const runningStates = new Set(["Preparing", "Transferring", "RetryWaiting", "Verifying"]);
 const transitionStates = new Set(["Pausing", "Cancelling"]);
+const retryCategories = new Set(["auth_required", "permission", "quota"]);
 const resumeStates = new Set(["Paused", "FailedRecoverable", "ActionRequired"]);
 
 function canPause(job: JobView) {
@@ -31,19 +32,21 @@ interface Props {
 export function JobActions({ job, pending, onCommand, location }: Props) {
   const busy = Boolean(pending) || transitionStates.has(job.state);
   const needsResume = resumeStates.has(job.state);
-  const canResume = job.state !== "ActionRequired" || Boolean(job.accountResolved);
+  const needsRetry = job.state === "ActionRequired" && retryCategories.has(job.errorCategory ?? "");
+  const canResume = job.state !== "ActionRequired" || needsRetry
+    || (job.errorCategory === "account_mismatch" && Boolean(job.accountResolved));
 
-  function button(command: JobCommand, allowed = true) {
+  function button(command: JobCommand, allowed = true, label: string = command) {
     return (
       <button type="button" disabled={busy || !allowed} onClick={() => onCommand(job, command)}>
-        {command}
+        {label}
       </button>
     );
   }
 
   return (
     <>
-      {location === "card" && (needsResume ? button("Resume", canResume) : button("Pause", canPause(job)))}
+      {location === "card" && (needsResume ? button("Resume", canResume, needsRetry ? "Retry" : "Resume") : button("Pause", canPause(job)))}
       {job.direction === "upload" && job.state === "ActionRequired" &&
         job.errorCategory === "session_expired" && button("Restart upload")}
       {job.state === "ActionRequired" && job.errorCategory === "checksum_missing" &&
