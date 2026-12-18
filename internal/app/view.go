@@ -137,9 +137,6 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		elapsedText = fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 	}
 	etaText := metrics.FormatETA(rem, live.UsefulBPS, p.ETAFormat)
-	if live.UsefulBPS <= 0 && j.State == transfer.StateTransferring && live.LocalBPS > 0 {
-		etaText = "~" + metrics.FormatETA(rem, live.LocalBPS, p.ETAFormat)
-	}
 	var finishAtText string
 	if j.State == transfer.StateTransferring && rem > 0 {
 		rate := live.UsefulBPS
