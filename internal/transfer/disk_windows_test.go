@@ -18,8 +18,8 @@ func TestR09WindowsDiskFull(t *testing.T) {
 			t.Fatal("write failure not returned")
 		}
 		j, e := store.GetJob(ctx, "d")
-		if e != nil || j.State != StateFailedRecoverable || j.ErrorCategory != "disk_full" || ClassifyError(err) != ClassDiskOrPermission {
-			t.Errorf("code=%v state=%s category=%s class=%d", code, j.State, j.ErrorCategory, ClassifyError(err))
+		if e != nil || j.State != StateFailedRecoverable || j.ErrorCategory != CategoryDiskFull {
+			t.Errorf("code=%v state=%s category=%s", code, j.State, j.ErrorCategory)
 		}
 	}
 }

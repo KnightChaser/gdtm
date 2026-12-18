@@ -3,56 +3,57 @@ package transfer
 import (
 	"context"
 	"errors"
-	"net/http"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/KnightChaser/gdtm/internal/drive"
 )
 
-func TestRetryPolicyInjectableBackoffAndPermanentStop(t *testing.T) {
+func TestRequestRetryInjectableBackoffAndPermanentStop(t *testing.T) {
 	var sleeps []time.Duration
-	policy := &RetryPolicy{
-		BaseDelay:   time.Second,
-		MaxDelay:    10 * time.Second,
-		MaxAttempts: 4,
-		RandFloat64: func() float64 { return 0.5 },
-		Sleep: func(_ context.Context, d time.Duration) error {
+	store := newMemUploadStore(&Job{ID: "r1", State: StateTransferring})
+	r := &requestRetry{
+		store:     store,
+		id:        "r1",
+		randFloat: func() float64 { return 0.5 },
+		sleep: func(_ context.Context, d time.Duration) error {
 			sleeps = append(sleeps, d)
 			return nil
 		},
 	}
 
 	attempts := 0
-	err := policy.Do(context.Background(), func(int) error {
+	_, err := retryRead(context.Background(), r, StateTransferring, func() (int, error) {
 		attempts++
 		if attempts < 3 {
-			return &RetryableError{Err: errors.New("503"), StatusCode: http.StatusServiceUnavailable}
+			return 0, drive.ErrTransient
 		}
-		return nil
+		return 42, nil
 	})
 	if err != nil || attempts != 3 || len(sleeps) != 2 {
 		t.Fatalf("transient retry = (err=%v, attempts=%d, sleeps=%v)", err, attempts, sleeps)
 	}
 
-	// Permanent / disk errors must not retry.
+	// Permanent / permission errors must not retry.
 	permAttempts := 0
-	err = policy.Do(context.Background(), func(int) error {
+	_, err = retryRead(context.Background(), r, StateTransferring, func() (int, error) {
 		permAttempts++
-		return os.ErrPermission
+		return 0, os.ErrPermission
 	})
 	if !errors.Is(err, os.ErrPermission) || permAttempts != 1 {
 		t.Fatalf("expected 1 attempt on permission error, got %d, %v", permAttempts, err)
 	}
 }
 
-func TestRetryPolicyCancellationInterruptsBackoff(t *testing.T) {
+func TestRequestRetryCancellationInterruptsBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	policy := &RetryPolicy{
-		BaseDelay:   5 * time.Second,
-		MaxDelay:    10 * time.Second,
-		MaxAttempts: 3,
-		RandFloat64: func() float64 { return 1.0 },
-		Sleep:       contextSleep,
+	store := newMemUploadStore(&Job{ID: "r2", State: StateTransferring})
+	r := &requestRetry{
+		store:     store,
+		id:        "r2",
+		randFloat: func() float64 { return 1.0 },
+		sleep:     contextSleep,
 	}
 
 	go func() {
@@ -61,8 +62,8 @@ func TestRetryPolicyCancellationInterruptsBackoff(t *testing.T) {
 	}()
 
 	start := time.Now()
-	err := policy.Do(ctx, func(int) error {
-		return &RetryableError{Err: errors.New("429"), StatusCode: http.StatusTooManyRequests}
+	_, err := retryRead(ctx, r, StateTransferring, func() (int, error) {
+		return 0, drive.ErrRateLimit
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)

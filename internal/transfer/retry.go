@@ -3,128 +3,126 @@ package transfer
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"math/rand"
-	"net/http"
-	"os"
 	"syscall"
 	"time"
-)
 
-// ErrorClass categorizes failures for retry and state-machine routing (§5.4).
-type ErrorClass int
+	"github.com/KnightChaser/gdtm/internal/drive"
+)
 
 const (
-	ClassTransient ErrorClass = iota
-	ClassAuthReconnect
-	ClassPermanent
-	ClassDiskOrPermission
+	baseRetryDelay    = time.Second
+	maxRetryDelay     = 60 * time.Second
+	maxRequestRetries = 3
 )
 
-// RetryableError attaches an HTTP status code or Retry-After hint to an error.
-type RetryableError struct {
-	Err        error
-	StatusCode int
-	RetryAfter time.Duration
+type stateWriter interface {
+	UpdateJobState(context.Context, JobID, State, string, string) error
 }
-
-func (e *RetryableError) Error() string { return e.Err.Error() }
-func (e *RetryableError) Unwrap() error { return e.Err }
 
 func isDiskFull(err error) bool {
 	return errors.Is(err, syscall.ENOSPC) || nativeDiskFull(err)
 }
 
-// ClassifyError maps an error/status code to its retry classification.
-func ClassifyError(err error) ErrorClass {
-	if err == nil {
-		return ClassTransient
+// One refresh budget per worker run, shared by data, probes and metadata.
+type requestRetry struct {
+	store     stateWriter
+	id        JobID
+	client    any
+	refreshed bool
+	sleep     func(context.Context, time.Duration) error
+	randFloat func() float64
+}
+
+func (r *requestRetry) wait(ctx context.Context, phase State, attempt int, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if errors.Is(err, os.ErrPermission) || isDiskFull(err) {
-		return ClassDiskOrPermission
-	}
-	var re *RetryableError
-	if errors.As(err, &re) {
-		switch {
-		case re.StatusCode == http.StatusUnauthorized:
-			return ClassAuthReconnect
-		case re.StatusCode == http.StatusTooManyRequests || re.StatusCode >= 500:
-			return ClassTransient
-		case re.StatusCode == http.StatusBadRequest || re.StatusCode == http.StatusNotFound || re.StatusCode == http.StatusForbidden:
-			return ClassPermanent
+	if errors.Is(err, drive.ErrUnauthorized) {
+		source, ok := r.client.(interface{ RefreshAccessToken(context.Context) error })
+		if r.refreshed || !ok {
+			return err
 		}
+		r.refreshed = true
+		return source.RefreshAccessToken(ctx)
 	}
-	return ClassTransient
-}
-
-// RetryPolicy executes operations with exponential backoff, full jitter, and context cancellation.
-type RetryPolicy struct {
-	BaseDelay   time.Duration
-	MaxDelay    time.Duration
-	MaxAttempts int
-	RandFloat64 func() float64
-	Sleep       func(ctx context.Context, d time.Duration) error
-}
-
-// DefaultRetryPolicy returns the §5.4 default retry policy (1s..60s, max 8 attempts).
-func DefaultRetryPolicy() *RetryPolicy {
-	return &RetryPolicy{
-		BaseDelay:   time.Second,
-		MaxDelay:    60 * time.Second,
-		MaxAttempts: 8,
-		RandFloat64: rand.Float64,
-		Sleep:       contextSleep,
+	if !errors.Is(err, drive.ErrTransient) && !errors.Is(err, drive.ErrRateLimit) && !errors.Is(err, drive.ErrShortRead) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
 	}
-}
-
-// Do runs op until it succeeds, hits a non-retryable error, exhausts MaxAttempts, or ctx is cancelled.
-func (p *RetryPolicy) Do(ctx context.Context, op func(attempt int) error) error {
-	maxAttempts := p.MaxAttempts
-	if maxAttempts <= 0 {
-		maxAttempts = 1
+	// Three retries per request. A longer server delay requires manual resume.
+	if attempt >= maxRequestRetries {
+		return err
 	}
-	sleepFn := p.Sleep
-	if sleepFn == nil {
-		sleepFn = contextSleep
-	}
-	randFn := p.RandFloat64
+	randFn := r.randFloat
 	if randFn == nil {
 		randFn = rand.Float64
 	}
-
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := op(attempt)
-		if err == nil {
-			return nil
-		}
-		class := ClassifyError(err)
-		if class == ClassPermanent || class == ClassDiskOrPermission || class == ClassAuthReconnect {
-			return err
-		}
-		if attempt == maxAttempts-1 {
-			return err
-		}
-
-		delay := p.backoffDelay(attempt, err, randFn)
-		if sleepErr := sleepFn(ctx, delay); sleepErr != nil {
-			return sleepErr
-		}
+	sleepFn := r.sleep
+	if sleepFn == nil {
+		sleepFn = contextSleep
 	}
-	return nil
+
+	delay := backoffDelay(attempt, randFn)
+	var status *drive.RequestError
+	if errors.As(err, &status) {
+		if status.RetryAfter > maxRetryDelay {
+			return err
+		}
+		delay = max(delay, status.RetryAfter)
+	}
+	if e := r.store.UpdateJobState(ctx, r.id, StateRetryWaiting, "", ""); e != nil {
+		return e
+	}
+	if e := sleepFn(ctx, delay); e != nil {
+		return e
+	}
+	return r.store.UpdateJobState(ctx, r.id, phase, "", "")
 }
 
-func (p *RetryPolicy) backoffDelay(attempt int, err error, randFn func() float64) time.Duration {
-	var re *RetryableError
-	if errors.As(err, &re) && re.RetryAfter > 0 {
-		return re.RetryAfter
+// Only reads and session probes can be replayed directly.
+func retryRead[T any](ctx context.Context, r *requestRetry, phase State, read func() (T, error)) (T, error) {
+	for attempt := 0; ; attempt++ {
+		value, err := read()
+		if err == nil {
+			return value, nil
+		}
+		if err = r.wait(ctx, phase, attempt, err); err != nil {
+			return value, err
+		}
 	}
+}
+
+func (r *requestRetry) fail(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	state, category, message := StateActionRequired, "", ""
+	switch {
+	case isDiskFull(err):
+		state, category, message = StateFailedRecoverable, CategoryDiskFull, "Free disk space before resuming."
+	case errors.Is(err, drive.ErrPermission):
+		category, message = CategoryPermission, "Drive permission denied"
+	case errors.Is(err, drive.ErrQuota):
+		category, message = CategoryQuota, "Drive quota exhausted"
+	case errors.Is(err, drive.ErrUnauthorized):
+		category, message = CategoryAuthRequired, "Drive authentication required"
+	case errors.Is(err, drive.ErrSessionExpired):
+		category, message = CategorySessionExpired, "Upload session expired. Approval required to restart."
+	case errors.Is(err, drive.ErrRateLimit):
+		state, category, message = StateFailedRecoverable, CategoryRateLimit, "Drive rate limit exceeded"
+	default:
+		state, category, message = StateFailedRecoverable, CategoryDriveError, "Drive transfer failed"
+	}
+	return errors.Join(err, r.store.UpdateJobState(ctx, r.id, state, category, message))
+}
+
+func backoffDelay(attempt int, randFn func() float64) time.Duration {
 	exp := math.Pow(2, float64(attempt))
-	ceiling := time.Duration(float64(p.BaseDelay) * exp)
-	if ceiling > p.MaxDelay || ceiling <= 0 {
-		ceiling = p.MaxDelay
+	ceiling := time.Duration(float64(baseRetryDelay) * exp)
+	if ceiling > maxRetryDelay || ceiling <= 0 {
+		ceiling = maxRetryDelay
 	}
 	jitter := randFn()
 	if jitter < 0 {

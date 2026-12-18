@@ -6,12 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -242,46 +240,6 @@ func TestE2ENetworkCutAndRestartRecovery(t *testing.T) {
 	}
 	if zeroCount != 1 {
 		t.Fatalf("confirmed prefix (offset 0) was sent %d times, want 1 (offsets=%v)", zeroCount, sess.SentOffsets)
-	}
-}
-
-func TestE2ETransientHTTP429And503AndNonRetryableErrors(t *testing.T) {
-	policy := &transfer.RetryPolicy{
-		BaseDelay:   time.Millisecond,
-		MaxDelay:    5 * time.Millisecond,
-		MaxAttempts: 4,
-		RandFloat64: func() float64 { return 0.5 },
-		Sleep:       func(context.Context, time.Duration) error { return nil },
-	}
-
-	attempts := 0
-	err := policy.Do(context.Background(), func(int) error {
-		attempts++
-		if attempts == 1 {
-			return &transfer.RetryableError{Err: errors.New("429"), StatusCode: http.StatusTooManyRequests, RetryAfter: time.Millisecond}
-		}
-		if attempts == 2 {
-			return &transfer.RetryableError{Err: errors.New("503"), StatusCode: http.StatusServiceUnavailable}
-		}
-		return nil
-	})
-	if err != nil || attempts != 3 {
-		t.Fatalf("429/503 retry = (err=%v, attempts=%d), want (nil, 3)", err, attempts)
-	}
-
-	for _, nonRetryable := range []error{
-		&transfer.RetryableError{Err: errors.New("revoked"), StatusCode: http.StatusUnauthorized},
-		os.ErrPermission,
-		syscall.ENOSPC,
-	} {
-		n := 0
-		_ = policy.Do(context.Background(), func(int) error {
-			n++
-			return nonRetryable
-		})
-		if n != 1 {
-			t.Fatalf("expected 1 attempt for %v, got %d", nonRetryable, n)
-		}
 	}
 }
 
