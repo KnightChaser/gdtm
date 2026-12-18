@@ -147,3 +147,12 @@
 ### Summary & Decisions
 - **Packaging (`wails.json`, `scripts/package.ps1`)**: Added Windows product metadata (`0.1.0`, no assumed open-source license) and reproducible `scripts/package.ps1` (`wails build -clean -platform windows/amd64 -ldflags "-s -w"` + `SHA256SUMS.txt`, optional `-Installer` for NSIS).
 - **Documentation (`docs/`, `README.md`)**: Added `OAUTH_SETUP.md`, `USER_GUIDE.md`, `SECURITY.md`, `THIRD_PARTY_LICENSES.md`, and `RELEASE_NOTES.md`.
+
+---
+
+## Post-T10 Stabilization (R01–R12)
+
+After T10, twelve stabilization rounds (`R01`–`R12`) hardened lifecycle durability, 4 Hz confirmed progress, Wails/React revisioned event delivery, per-attempt local activity, idle-I/O timeouts & retry classification, streaming SHA-256/MD5 verification, concurrent shutdown, disk-full handling, explicit external-error recovery, contradictory checksum detection, and file-hashing phase progress.
+
+- Detailed evidence: [docs/stabilization-log.md](stabilization-log.md)
+- System architecture & invariants: [docs/ARCHITECTURE.md](ARCHITECTURE.md)

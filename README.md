@@ -63,6 +63,8 @@ This runs `npm ci && npm run build`, builds `build/bin/gdtm.exe` via `wails buil
 
 ## Documentation
 
+- [Architecture](docs/ARCHITECTURE.md)
+- [Stabilization Log (R01–R12)](docs/stabilization-log.md)
 - [OAuth Setup Guide](docs/OAUTH_SETUP.md)
 - [User Guide](docs/USER_GUIDE.md)
 - [Security Model](docs/SECURITY.md)

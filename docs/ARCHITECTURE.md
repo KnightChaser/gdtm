@@ -1,0 +1,59 @@
+# Architecture (`gdtm`)
+
+`gdtm` is a Windows desktop application (Go + Wails v2 + React/TypeScript) for resumable large-file transfers between a local Windows filesystem and Google Drive.
+
+## Package Structure
+
+- `main.go`: Thin Wails v2 entrypoint embedding `frontend/dist` and exposing `App`.
+- `internal/app`: Wails-bound application facade (`App`), `workerStore` adapter, `JobView`/`HashView` formatting, and monotonic `revision` assignment.
+- `internal/transfer`: Single-worker FIFO `Manager`, state machine (`state.go`), `Uploader` (`uploader.go`, `upload_session.go`), `Downloader` (`downloader.go`), `verification.go`, `retry.go`, and transient `activity.go` / `snapshot.go`.
+- `internal/drive`: Google Drive REST API v3 client (metadata, resumable upload, byte-range download, idle-I/O timeouts, cross-host redirect refusal).
+- `internal/checkpoint`: Pure-Go SQLite (`modernc.org/sqlite`) persistence with WAL, `synchronous=FULL`, migrations, and crash recovery.
+- `internal/auth`: Desktop OAuth 2.0 PKCE S256 (`127.0.0.1` loopback), coordinated token refresh, and account binding (`permissionId`).
+- `internal/integrity`: Single-pass streaming SHA-256/MD5 hashing, verification, and secret redaction.
+- `internal/metrics`: Rolling-window `SpeedEstimator`, `Preferences`, and numeric formatting.
+- `internal/platform`: Windows DPAPI (`CryptProtectData`), single-instance mutex, safe filenames, and non-replacing `MoveFile`.
+- `frontend/src`: React UI (`App.tsx`, `useTransferJobs.ts`, `JobActions.tsx`, `api.ts`).
+
+## 7-Stage Event & Telemetry Path
+
+Progress and state updates flow through seven stages so that UI state never outpaces durable SQLite checkpoints and slow UI callbacks cannot deadlock the worker:
+
+```mermaid
+sequenceDiagram
+    participant Engine as Uploader / Downloader
+    participant WS as workerStore
+    participant DB as SQLite (WAL)
+    participant Mgr as transfer.Manager
+    participant Drain as drainEvents FIFO
+    participant App as App.readTransferEvent
+    participant UI as React useTransferJobs
+
+    Engine->>WS: UpdateConfirmedOffset / UpdateJobState
+    WS->>DB: Commit transaction (synchronous=FULL)
+    DB-->>WS: Commit OK
+    WS->>Mgr: onProgress / Transition
+    Mgr->>Mgr: Coalesce (250ms timer) & append to events FIFO
+    Mgr->>Drain: Unlock mu, drainEvents()
+    Drain->>App: publishTransfer(snap)
+    App->>DB: GetJob under viewMu (discard if snap.State != j.State)
+    App->>UI: EventsEmit("transfer:snapshot", JobView + revision)
+    UI->>UI: mergeJob (drop stale revision / forgotten IDs)
+```
+
+## Lock Ordering & Key Invariants
+
+1. **Never wait for a worker while holding `Manager.mu`:** `Manager.interrupt` and `Shutdown` signal cancellation, release `Manager.mu`, and then wait on `r.done`.
+2. **Independent snapshot delivery:** `drainEvents` runs on a dedicated goroutine outside `Manager.mu`, so a UI/bridge callback can safely call `Pause`, `Cancel`, or `Remove` without deadlocking.
+3. **Commit before publish:** `workerStore.UpdateConfirmedOffset` and `Manager.Transition` persist to SQLite first; if persistence fails, `checkpointErr` blocks subsequent `Completed` transitions (`ErrRecoveryRequired`).
+4. **Serialized view reads (`App.viewMu`):** `ListJobs` and `readTransferEvent` share `App.viewMu` and a monotonically increasing `revision`, preventing stale `ListJobs` responses or delayed snapshots from overwriting newer probe/cancel states.
+5. **Cancel serialization (`App.cancelMu`):** `CancelJob` and `RemoveJob` serialize remote session `DELETE` cleanup under `cancelMu` so a slow abort cannot race with checkpoint deletion.
+
+## Durable State vs. Transient Telemetry
+
+| Kind | Storage | Examples |
+|---|---|---|
+| **Durable** | SQLite (`gdtm.db`) | `State`, `ConfirmedOffset`, `RemoteFileID`, DPAPI-encrypted `EncryptedSessionURI`, `SourceChecksum`, `VerificationLevel`/`Result`, `ErrorCategory` |
+| **Transient** | In-memory only | `Activity.InFlightBytes`, `LocalBPS`, `UsefulBPS`, `HashProgress` (`fingerprint`, `revalidate`, `verify_upload`, `verify_download`) |
+
+Transient local I/O and hashing progress never mutate `ConfirmedOffset` and are never presented as resumable checkpoints.
