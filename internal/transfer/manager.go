@@ -188,6 +188,41 @@ func (m *Manager) AcknowledgeUnverified(ctx context.Context, id JobID) error {
 	return m.enqueueExisting(ctx, id, acceptUnverified)
 }
 
+// ActionFlags describes which lifecycle commands are valid for a job's current state.
+type ActionFlags struct {
+	Pause            bool
+	Resume           bool
+	Retry            bool
+	Restart          bool
+	AcceptUnverified bool
+}
+
+// AllowedActions computes valid lifecycle commands for j as the single source of truth.
+func AllowedActions(j *Job, hasValidator bool) ActionFlags {
+	if j == nil {
+		return ActionFlags{}
+	}
+	pause := j.State == StateQueued || j.State == StatePreparing || j.State == StateTransferring || j.State == StateRetryWaiting || j.State == StateVerifying
+	retry := false
+	if j.State == StateActionRequired && hasValidator {
+		switch j.ErrorCategory {
+		case CategoryAccountMismatch, CategoryAuthRequired, CategoryPermission, CategoryQuota:
+			retry = true
+		}
+	}
+	resume := j.State == StatePaused || j.State == StateFailedRecoverable || retry
+	restart := j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == CategorySessionExpired
+	accept := j.State == StateActionRequired && j.ErrorCategory == CategoryChecksumMissing &&
+		j.VerificationResult == "no_remote_checksum" && j.SourceChecksum != "" && j.ConfirmedOffset == j.TotalBytes
+	return ActionFlags{
+		Pause:            pause,
+		Resume:           resume,
+		Retry:            retry,
+		Restart:          restart,
+		AcceptUnverified: accept,
+	}
+}
+
 func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string) error {
 	m.mu.Lock()
 	if m.stopped || m.active != nil && m.active.id == id {
@@ -199,19 +234,12 @@ func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string
 		m.mu.Unlock()
 		return err
 	}
-	// External conditions are rechecked by the normal runner after explicit resume.
-	recoverableAction := false
-	if j.State == StateActionRequired && m.validate != nil {
-		switch j.ErrorCategory {
-		case CategoryAccountMismatch, CategoryAuthRequired, CategoryPermission, CategoryQuota:
-			recoverableAction = true
-		}
-	}
-	allowed := j.State == StatePaused || j.State == StateFailedRecoverable || recoverableAction
+	flags := AllowedActions(j, m.validate != nil)
+	allowed := flags.Resume
 	if category == restartApproved {
-		allowed = j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == CategorySessionExpired
+		allowed = flags.Restart
 	} else if category == acceptUnverified {
-		allowed = j.State == StateActionRequired && j.ErrorCategory == CategoryChecksumMissing && j.VerificationResult == "no_remote_checksum" && j.SourceChecksum != "" && j.ConfirmedOffset == j.TotalBytes
+		allowed = flags.AcceptUnverified
 	}
 	if !allowed {
 		m.mu.Unlock()
