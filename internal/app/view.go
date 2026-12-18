@@ -1,0 +1,132 @@
+package app
+
+import (
+	"fmt"
+
+	"github.com/KnightChaser/gdtm/internal/integrity"
+	"github.com/KnightChaser/gdtm/internal/metrics"
+	"github.com/KnightChaser/gdtm/internal/transfer"
+)
+
+// HashView formats transient local file hashing progress for the UI.
+type HashView struct {
+	Phase          string  `json:"phase"`
+	ProcessedBytes string  `json:"processedBytes"`
+	TotalBytes     string  `json:"totalBytes"`
+	PercentText    string  `json:"percentText"`
+	PercentValue   float64 `json:"percentValue"`
+	FractionText   string  `json:"fractionText"`
+	SpeedText      string  `json:"speedText"`
+	ETAText        string  `json:"etaText"`
+}
+
+// JobView is the UI-safe representation of a transfer job with formatted metrics.
+type JobView struct {
+	InFlightBytes      int64     `json:"inFlightBytes"`
+	ActivityText       string    `json:"activityText"`
+	Hash               *HashView `json:"hash,omitempty"`
+	Revision           uint64    `json:"revision"`
+	AccountResolved    bool      `json:"accountResolved,omitempty"`
+	CanPause           bool      `json:"canPause,omitempty"`
+	CanResume          bool      `json:"canResume,omitempty"`
+	CanRetry           bool      `json:"canRetry,omitempty"`
+	CanRestart         bool      `json:"canRestart,omitempty"`
+	CanAcceptUnverified bool     `json:"canAcceptUnverified,omitempty"`
+	ID                 string    `json:"id"`
+	Direction          string    `json:"direction"`
+	OriginalName       string    `json:"originalName"`
+	LocalPath          string    `json:"localPath"`
+	RemoteParentID     string    `json:"remoteParentId,omitempty"`
+	RemoteFileID       string    `json:"remoteFileId,omitempty"`
+	State              string    `json:"state"`
+	TotalBytes         string    `json:"totalBytes"`
+	ConfirmedBytes     string    `json:"confirmedBytes"`
+	PercentText        string    `json:"percentText"`
+	PercentValue       float64   `json:"percentValue"`
+	FractionText       string    `json:"fractionText"`
+	SpeedText          string    `json:"speedText"`
+	ETAText            string    `json:"etaText"`
+	ChunkSizeText      string    `json:"chunkSizeText"`
+	ChunksText         string    `json:"chunksText"`
+	CurrentChunkText   string    `json:"currentChunkText"`
+	CheckpointText     string    `json:"checkpointText"`
+	RetryCount         int       `json:"retryCount"`
+	ErrorCategory      string    `json:"errorCategory,omitempty"`
+	SanitizedError     string    `json:"sanitizedError,omitempty"`
+	VerificationLevel  string    `json:"verificationLevel,omitempty"`
+	VerificationResult string    `json:"verificationResult,omitempty"`
+}
+
+func (a *App) toJobView(j *transfer.Job) JobView {
+	return a.formatJob(j, a.activityFor(j))
+}
+
+func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
+	a.mu.Lock()
+	p := a.prefs
+	a.mu.Unlock()
+
+	completed := j.State == transfer.StateCompleted
+	cpText := "—"
+	if j.CheckpointAt != nil {
+		cpText = j.CheckpointAt.Local().Format("15:04:05")
+	}
+
+	var hashView *HashView
+	if live.Hash != nil {
+		h := live.Hash
+		speedText := "—"
+		etaText := "—"
+		if h.BytesPerSec > 0 {
+			speedText = metrics.FormatSpeed(h.BytesPerSec, p.SpeedUnit, p.SpeedPrecision)
+			etaText = metrics.FormatETA(h.TotalBytes-h.ProcessedBytes, h.BytesPerSec, p.ETAFormat)
+		}
+		doneHash := h.TotalBytes > 0 && h.ProcessedBytes >= h.TotalBytes
+		hashView = &HashView{
+			Phase:          string(h.Phase),
+			ProcessedBytes: fmt.Sprintf("%d", h.ProcessedBytes),
+			TotalBytes:     fmt.Sprintf("%d", h.TotalBytes),
+			PercentText:    metrics.FormatPercent(h.ProcessedBytes, h.TotalBytes, doneHash, p.PercentPrecision),
+			PercentValue:   metrics.PercentValue(h.ProcessedBytes, h.TotalBytes, doneHash, p.PercentPrecision),
+			FractionText:   metrics.FormatFraction(h.ProcessedBytes, h.TotalBytes, p.UnitSystem, p.BytePrecision),
+			SpeedText:      speedText,
+			ETAText:        etaText,
+		}
+	}
+
+	flags := transfer.AllowedActions(j, a.authSvc != nil)
+
+	return JobView{
+		ID:                  string(j.ID),
+		Direction:           string(j.Direction),
+		OriginalName:        j.OriginalName,
+		LocalPath:           j.LocalPath,
+		RemoteParentID:      j.RemoteParentID,
+		RemoteFileID:        j.RemoteFileID,
+		State:               string(j.State),
+		TotalBytes:          fmt.Sprintf("%d", j.TotalBytes),
+		ConfirmedBytes:      fmt.Sprintf("%d", j.ConfirmedOffset),
+		PercentText:         metrics.FormatPercent(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
+		PercentValue:        metrics.PercentValue(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
+		InFlightBytes:       live.InFlightBytes,
+		ActivityText:        metrics.FormatSize(live.InFlightBytes, p.UnitSystem, p.BytePrecision),
+		Hash:                hashView,
+		CanPause:            flags.Pause,
+		CanResume:           flags.Resume,
+		CanRetry:            flags.Retry,
+		CanRestart:          flags.Restart,
+		CanAcceptUnverified: flags.AcceptUnverified,
+		FractionText:        metrics.FormatFraction(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.BytePrecision),
+		SpeedText:           metrics.FormatSpeed(live.LocalBPS, p.SpeedUnit, p.SpeedPrecision),
+		ETAText:             metrics.FormatETA(j.TotalBytes-j.ConfirmedOffset, live.UsefulBPS, p.ETAFormat),
+		ChunkSizeText:       metrics.FormatSize(j.ChunkSize, p.UnitSystem, 0),
+		ChunksText:          fmt.Sprintf("%d / %d", metrics.CompletedChunks(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize), metrics.TotalChunks(j.TotalBytes, j.ChunkSize)),
+		CurrentChunkText:    metrics.CurrentChunk(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, completed),
+		CheckpointText:      cpText,
+		RetryCount:          j.RetryCount,
+		ErrorCategory:       j.ErrorCategory,
+		SanitizedError:      integrity.Redact(j.SanitizedError),
+		VerificationLevel:   j.VerificationLevel,
+		VerificationResult:  j.VerificationResult,
+	}
+}
