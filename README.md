@@ -61,6 +61,10 @@ wails dev
 ```
 This runs `npm ci && npm run build`, builds `build/bin/gdtm.exe` via `wails build -clean -platform windows/amd64 -ldflags "-s -w"`, and writes `build/bin/SHA256SUMS.txt`. Pass `-Installer` if NSIS (`makensis`) is installed.
 
+## Local Data & Uninstalling
+
+`gdtm` runs as a standalone executable and stores all local state (SQLite checkpoint database `gdtm.db` / WAL files and DPAPI-encrypted OAuth tokens) strictly under `%LOCALAPPDATA%\gdtm\`, plus temporary `.part` files in your chosen download directory for in-progress downloads. Deleting `gdtm.exe` and `%LOCALAPPDATA%\gdtm\` cleanly removes the application and its local data.
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
@@ -69,6 +73,6 @@ This runs `npm ci && npm run build`, builds `build/bin/gdtm.exe` via `wails buil
 - [User Guide](docs/USER_GUIDE.md)
 - [Security Model](docs/SECURITY.md)
 - [Third-Party Licenses](docs/THIRD_PARTY_LICENSES.md)
-- [Release Notes (v0.1.0)](docs/RELEASE_NOTES.md)
+- [Release Notes](docs/RELEASE_NOTES.md)
 - [T09 Test Report](docs/T09_TEST_REPORT.md)
 - [Project Progress](docs/PROGRESS.md)
