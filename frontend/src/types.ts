@@ -8,6 +8,17 @@ export interface TransferSnapshot {
   readonly job?: Readonly<JobView>;
 }
 
+export interface HashView {
+  phase: string;
+  processedBytes: string;
+  totalBytes: string;
+  percentText: string;
+  percentValue: number;
+  fractionText: string;
+  speedText: string;
+  etaText: string;
+}
+
 export interface JobView {
   revision: number;
   accountResolved?: boolean;
@@ -22,6 +33,7 @@ export interface JobView {
   confirmedBytes: string;
   inFlightBytes: number;
   activityText: string;
+  hash?: HashView;
   percentText: string;
   percentValue: number;
   fractionText: string;

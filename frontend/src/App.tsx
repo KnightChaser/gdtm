@@ -249,6 +249,9 @@ export function App({ api = defaultBackend }: AppProps) {
                 </span>
               </div>
               {primaryJob.state === "Transferring" && <LocalActivity job={primaryJob} />}
+              {(primaryJob.state === "Preparing" || primaryJob.state === "Verifying") && primaryJob.hash && (
+                <HashProgressPanel hash={primaryJob.hash} />
+              )}
               <div className="metrics-grid">
                 <div>
                   <label>Local I/O speed</label>
@@ -545,6 +548,31 @@ function LocalActivity({ job }: { job: JobView }) {
           ? "Reads may be buffered before upload. Progress changes only after confirmation."
           : "Writes are confirmed after the file is synced and the checkpoint is saved."}
       </small>
+    </div>
+  );
+}
+
+const HASH_PHASE_LABELS: Record<string, string> = {
+  fingerprint: "Fingerprinting source file",
+  revalidate: "Revalidating source file",
+  verify_upload: "Verifying uploaded source",
+  verify_download: "Verifying downloaded file"
+};
+
+function HashProgressPanel({ hash }: { hash: NonNullable<JobView["hash"]> }) {
+  const label = HASH_PHASE_LABELS[hash.phase] ?? "Hashing file";
+  return (
+    <div className="local-activity hash-progress">
+      <span>{label}</span>
+      <progress aria-label={label} value={hash.percentValue} max={100} />
+      <div className="card-metrics-row">
+        <span className="num">{hash.percentText}</span>
+        <span className="num" title={`${hash.processedBytes} / ${hash.totalBytes} B`}>
+          {hash.fractionText}
+        </span>
+        <span className="num">{hash.speedText} · ETA {hash.etaText}</span>
+      </div>
+      <small>Local scan only — not a resumable transfer checkpoint.</small>
     </div>
   );
 }

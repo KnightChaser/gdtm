@@ -258,3 +258,42 @@ it.each(["source_changed", "checksum_mismatch", "session_expired"])("keeps unrel
   expect((card().getByText("Resume") as HTMLButtonElement).disabled).toBe(true);
   expect(api.resumeJob).not.toHaveBeenCalled();
 });
+
+  it("displays hashing phase progress without user interaction", async () => {
+    let emit: ((event: { job?: JobView }) => void) | undefined;
+    const api = {
+      ...defaultBackend,
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "u@example.com" }),
+      subscribeTransfers: vi.fn((fn) => {
+        emit = fn;
+        return () => {};
+      }),
+      listJobs: vi.fn().mockResolvedValue([])
+    };
+
+    render(<App api={api} />);
+    await waitFor(() => expect(emit).toBeDefined());
+
+    emit?.({
+      job: job(2, {
+        id: "h1",
+        state: "Preparing",
+        confirmedBytes: "0",
+        fractionText: "0 / 100 B",
+        hash: {
+          phase: "fingerprint",
+          processedBytes: "50",
+          totalBytes: "100",
+          percentText: "50.00%",
+          percentValue: 50,
+          fractionText: "50 / 100 B",
+          speedText: "10.00 MiB/s",
+          etaText: "00:00:05"
+        }
+      })
+    });
+
+    await waitFor(() => expect(screen.getByText("Fingerprinting source file")).toBeTruthy());
+    expect(screen.getByText("50 / 100 B")).toBeTruthy();
+    expect(screen.getByText("10.00 MiB/s · ETA 00:00:05")).toBeTruthy();
+  });
