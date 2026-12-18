@@ -3,6 +3,7 @@ module github.com/KnightChaser/gdtm
 go 1.26.0
 
 require (
+	fyne.io/systray v1.12.2
 	github.com/google/uuid v1.6.0
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/wailsapp/wails/v2 v2.17.1
