@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"testing"
 
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
 	"github.com/KnightChaser/gdtm/internal/platform"
@@ -40,11 +41,13 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 		if event.Job.State == string(transfer.StateFailedRecoverable) {
 			if !a.notifiedFailed[snap.JobID] {
 				a.notifiedFailed[snap.JobID] = true
-				name := event.Job.OriginalName
-				go platform.ShowToastNotification(
-					"gdtm — Transfer Interrupted",
-					fmt.Sprintf("%s paused due to a connection error. Reconnect and click Resume.", name),
-				)
+				if !testing.Testing() {
+					name := event.Job.OriginalName
+					go platform.ShowToastNotification(
+						"gdtm — Transfer Interrupted",
+						fmt.Sprintf("%s paused due to a connection error. Reconnect and click Resume.", name),
+					)
+				}
 			}
 		} else {
 			delete(a.notifiedFailed, snap.JobID)

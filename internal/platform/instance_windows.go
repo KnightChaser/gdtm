@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
@@ -65,13 +66,41 @@ func OpenFolder(dir string) error {
 	return exec.Command("explorer.exe", dir).Start()
 }
 
-// ShowToastNotification displays a non-blocking Windows system tray balloon notification.
+// ShowToastNotification displays a Windows desktop notification without flashing a console window.
 func ShowToastNotification(title, message string) {
-	esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
-	ps := fmt.Sprintf(
-		"Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true; $n.ShowBalloonTip(5000, '%s', '%s', [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Seconds 5; $n.Dispose()",
-		esc(title), esc(message),
+	xmlEsc := strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
+		"\"", "&quot;",
+		"'", "&apos;",
 	)
+	psEsc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	tXML, mXML := xmlEsc.Replace(title), xmlEsc.Replace(message)
+	ps := fmt.Sprintf(`
+try {
+  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+  $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">%s</text><text id="2">%s</text></binding></visual></toast>')
+  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+  $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+} catch {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $n = New-Object System.Windows.Forms.NotifyIcon
+  $n.Icon = [System.Drawing.SystemIcons]::Warning
+  $n.Visible = $true
+  $n.ShowBalloonTip(5000, '%s', '%s', [System.Windows.Forms.ToolTipIcon]::Warning)
+  [System.Windows.Forms.Application]::DoEvents()
+  Start-Sleep -Seconds 5
+  $n.Dispose()
+}
+`, psEsc(tXML), psEsc(mXML), psEsc(title), psEsc(message))
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps)
-	_ = cmd.Start()
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	_ = cmd.Run()
 }
