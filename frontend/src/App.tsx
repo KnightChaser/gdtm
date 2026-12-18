@@ -666,22 +666,48 @@ export function App({ api = defaultBackend }: AppProps) {
               </div>
             </div>
             <div className="details-grid">
+              <div className="detail-row">
+                <span className="detail-value">File: {inspectedJob.originalName}</span>
+                <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.originalName); showToast("Copied to clipboard"); }}>Copy</button>
+              </div>
               <div>Status: {inspectedJob.direction} · {inspectedJob.state} ({inspectedJob.percentText})</div>
               <div>Size: {inspectedJob.fractionText} ({inspectedJob.totalBytes} B)</div>
-              <div>Exact bytes: {inspectedJob.confirmedBytes} / {inspectedJob.totalBytes}</div>
+              <div className="detail-row">
+                <span className="detail-value">Exact bytes: {inspectedJob.confirmedBytes} / {inspectedJob.totalBytes}</span>
+                <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(`${inspectedJob.confirmedBytes} / ${inspectedJob.totalBytes}`); showToast("Copied to clipboard"); }}>Copy</button>
+              </div>
               <div>Retries: {inspectedJob.retryCount}</div>
-              <div>Created: {inspectedJob.createdAtText || "—"}</div>
-              <div>Updated: {inspectedJob.updatedAtText || "—"}</div>
+              <div className="detail-row">
+                <span className="detail-value">Created: {inspectedJob.createdAtText || "—"}</span>
+                {inspectedJob.createdAtText && (
+                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.createdAtText); showToast("Copied to clipboard"); }}>Copy</button>
+                )}
+              </div>
+              <div className="detail-row">
+                <span className="detail-value">Updated: {inspectedJob.updatedAtText || "—"}</span>
+                {inspectedJob.updatedAtText && (
+                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.updatedAtText); showToast("Copied to clipboard"); }}>Copy</button>
+                )}
+              </div>
               <div>Checkpoint: {inspectedJob.checkpointText}</div>
               <div>Verification: {verificationText(inspectedJob)}</div>
-              <div className="cell-truncate" title={inspectedJob.sourceChecksum || "—"}>
-                Source SHA-256: {inspectedJob.sourceChecksum || "—"}
+              <div className="detail-row">
+                <span className="detail-value">Source SHA-256: {inspectedJob.sourceChecksum || "—"}</span>
+                {inspectedJob.sourceChecksum && (
+                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.sourceChecksum!); showToast("Copied to clipboard"); }}>Copy</button>
+                )}
               </div>
-              <div className="cell-truncate" title={inspectedJob.remoteChecksum || "—"}>
-                Remote checksum: {inspectedJob.remoteChecksum || "—"}
+              <div className="detail-row">
+                <span className="detail-value">Remote checksum: {inspectedJob.remoteChecksum || "—"}</span>
+                {inspectedJob.remoteChecksum && (
+                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.remoteChecksum!); showToast("Copied to clipboard"); }}>Copy</button>
+                )}
+              </div>
+              <div className="detail-row">
+                <span className="detail-value card-path" style={{ margin: 0 }}>Path: {inspectedJob.localPath}</span>
+                <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.localPath); showToast("Copied to clipboard"); }}>Copy</button>
               </div>
             </div>
-            <div className="card-path" title={inspectedJob.localPath}>Path: {inspectedJob.localPath}</div>
             {inspectedJob.sessionWarning && <div className="banner warn" role="alert" style={{ marginTop: 8 }}>{inspectedJob.sessionWarning}</div>}
             <div style={{ marginTop: 6 }}>Last error: {inspectedJob.sanitizedError || "None"}</div>
           </aside>
