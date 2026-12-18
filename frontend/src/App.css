@@ -658,6 +658,29 @@ textarea {
   flex-shrink: 0;
 }
 
+.progress-stack {
+  position: relative;
+  width: 100%;
+  height: 10px;
+}
+
+.progress-stack progress {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transition: value 0.18s ease-out;
+}
+
+.progress-live::-webkit-progress-value {
+  opacity: 0.42;
+}
+
+.progress-confirmed,
+.progress-confirmed::-webkit-progress-bar {
+  background: transparent;
+}
+
 .toast {
   position: fixed;
   right: 20px;

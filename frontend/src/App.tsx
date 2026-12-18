@@ -350,13 +350,30 @@ export function App({ api = defaultBackend }: AppProps) {
                 </span>
               </div>
               <div className="card-path" title={primaryJob.localPath}>{primaryJob.localPath}</div>
-              <progress aria-label="Confirmed progress" value={primaryJob.percentValue} max={100} />
-              <div className="card-metrics-row">
-                <span className="num">{primaryJob.percentText}</span>
-                <span className="num" title={`${primaryJob.confirmedBytes} / ${primaryJob.totalBytes} B`}>
-                  {primaryJob.fractionText}
-                </span>
-              </div>
+              {(() => {
+                const totalNum = Number(primaryJob.totalBytes);
+                const livePct =
+                  primaryJob.state === "Transferring" && primaryJob.inFlightBytes > 0 && totalNum > 0
+                    ? Math.min(100, ((Number(primaryJob.confirmedBytes) + primaryJob.inFlightBytes) / totalNum) * 100)
+                    : primaryJob.percentValue;
+                const hasLiveLead = livePct > primaryJob.percentValue;
+                return (
+                  <>
+                    <div className="progress-stack">
+                      <progress className="progress-live" aria-label="Live buffered progress" value={livePct} max={100} />
+                      <progress className="progress-confirmed" aria-label="Confirmed progress" value={primaryJob.percentValue} max={100} />
+                    </div>
+                    <div className="card-metrics-row">
+                      <span className="num" title={hasLiveLead ? `Confirmed: ${primaryJob.percentText}` : undefined}>
+                        {hasLiveLead ? `~${livePct.toFixed(4)}%` : primaryJob.percentText}
+                      </span>
+                      <span className="num" title={`${primaryJob.confirmedBytes} / ${primaryJob.totalBytes} B`}>
+                        {primaryJob.fractionText}
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
               {primaryJob.state === "Transferring" && <LocalActivity job={primaryJob} />}
               {(primaryJob.state === "Preparing" || primaryJob.state === "Verifying") && primaryJob.hash && (
                 <HashProgressPanel hash={primaryJob.hash} />
