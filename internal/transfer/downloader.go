@@ -174,7 +174,7 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 		if err := f.Truncate(0); err != nil {
 			return err
 		}
-		if err := d.store.UpdateJobCheckpoint(ctx, id, 0, nil); err != nil {
+		if err := d.store.UpdateConfirmedOffset(ctx, id, 0, time.Now().UTC()); err != nil {
 			return err
 		}
 	}
