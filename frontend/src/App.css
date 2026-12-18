@@ -640,3 +640,31 @@ textarea {
   margin-top: 8px;
   font-size: 12px;
 }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 1000;
+}
+
+.modal-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: 85vh;
+  overflow-y: auto;
+  margin: 0;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
