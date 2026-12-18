@@ -1,9 +1,5 @@
 // Package transfer implements the job state machine, queue, and upload/download orchestration.
-//
-// Stub for T01; implementation deferred to T02, T04-T07.
 package transfer
-
-import "context"
 
 // JobID uniquely identifies a transfer job.
 type JobID string
@@ -33,10 +29,3 @@ const (
 	StateCancelling        State = "Cancelling"
 	StateCancelled         State = "Cancelled"
 )
-
-// Engine controls queued and active transfer jobs.
-type Engine interface {
-	Pause(ctx context.Context, id JobID) error
-	Resume(ctx context.Context, id JobID) error
-	Cancel(ctx context.Context, id JobID) error
-}
