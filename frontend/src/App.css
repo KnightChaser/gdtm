@@ -681,6 +681,11 @@ textarea {
   background: transparent;
 }
 
+.drop-zone {
+  --wails-drop-target: drop;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
 .toast {
   position: fixed;
   right: 20px;

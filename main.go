@@ -43,6 +43,12 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop:     true,
+			DisableWebViewDrop: false,
+			CSSDropProperty:    "--wails-drop-target",
+			CSSDropValue:       "drop",
+		},
 		OnStartup:  func(ctx context.Context) { app.Startup(backend.App, ctx) },
 		OnShutdown: func(ctx context.Context) { app.Shutdown(backend.App, ctx) },
 		Bind: []interface{}{

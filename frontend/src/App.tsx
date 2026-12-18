@@ -75,6 +75,27 @@ export function App({ api = defaultBackend }: AppProps) {
     return () => { active = false; };
   }, [api]);
 
+  useEffect(() => {
+    return api.subscribeFileDrop((paths) => {
+      if (tab !== "transfers" || paths.length === 0) return;
+      if (!auth.connected) {
+        showToast("Sign in to Google Drive before dropping files.", "warn");
+        return;
+      }
+      void (async () => {
+        try {
+          for (const p of paths) {
+            await api.enqueueUpload(p, destFolder.id);
+          }
+          await refresh();
+          showToast(`Added ${paths.length} file(s) to upload queue`);
+        } catch (err) {
+          setActionError(err instanceof Error ? err.message : "Could not enqueue dropped files.");
+        }
+      })();
+    });
+  }, [api, auth.connected, destFolder.id, refresh, showToast, tab]);
+
   const changeAccount = async () => {
     setActionError(null);
     try {
@@ -321,7 +342,7 @@ export function App({ api = defaultBackend }: AppProps) {
       )}
 
       {tab === "transfers" && (
-        <section className="panel">
+        <section className="panel drop-zone">
           <div className="toolbar">
             <button type="button" className="btn-primary" onClick={handleUploadFiles} disabled={!auth.connected}>
               ↑ Upload files

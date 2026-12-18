@@ -2,6 +2,7 @@ import { AuthStatus, JobView, Preferences, RemoteEntry, TransferSnapshot } from 
 
 export interface BackendAPI {
   subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
+  subscribeFileDrop(listener: (paths: string[]) => void): () => void;
   getAuthStatus(): Promise<AuthStatus>;
   importOAuthClientJSON(rawJSON: string): Promise<void>;
   signIn(): Promise<AuthStatus>;
@@ -34,6 +35,8 @@ declare global {
         listener: (event: TransferSnapshot) => void,
         limit: number
       ): () => void;
+      OnFileDrop?: (callback: (x: number, y: number, paths: string[]) => void, useDropTarget: boolean) => void;
+      OnFileDropOff?: () => void;
     };
     go?: {
       main?: {
@@ -51,6 +54,14 @@ export const defaultBackend: BackendAPI = {
   subscribeTransfers(listener) {
     // The returned function removes just this listener, including on StrictMode remount.
     return window.runtime?.EventsOnMultiple("transfer:snapshot", listener, -1) ?? (() => {});
+  },
+  subscribeFileDrop(listener) {
+    window.runtime?.OnFileDrop?.((_x, _y, paths) => {
+      if (paths && paths.length > 0) listener(paths);
+    }, true);
+    return () => {
+      window.runtime?.OnFileDropOff?.();
+    };
   },
   async getAuthStatus() {
     const app = wailsApp();

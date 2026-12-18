@@ -10,6 +10,7 @@ afterEach(() => {
 function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
   return {
     subscribeTransfers: vi.fn(() => () => {}),
+    subscribeFileDrop: vi.fn(() => () => {}),
     getAuthStatus: vi.fn().mockResolvedValue({ connected: false }),
     importOAuthClientJSON: vi.fn().mockResolvedValue(undefined),
     signIn: vi.fn().mockResolvedValue({ connected: true, displayEmail: "u@example.com" }),
