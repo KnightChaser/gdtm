@@ -39,9 +39,9 @@ export function JobActions({ job, pending, onCommand, location }: Props) {
   const allowRestart = job.canRestart ?? (job.direction === "upload" && job.state === "ActionRequired" && job.errorCategory === "session_expired");
   const allowAccept = job.canAcceptUnverified ?? (job.state === "ActionRequired" && job.errorCategory === "checksum_missing" && job.verificationResult === "no_remote_checksum");
 
-  function button(command: JobCommand, allowed = true, label: string = command) {
+  function button(command: JobCommand, allowed = true, label: string = command, variant = "") {
     return (
-      <button type="button" disabled={busy || !allowed} onClick={() => onCommand(job, command)}>
+      <button type="button" className={variant || undefined} disabled={busy || !allowed} onClick={() => onCommand(job, command)}>
         {label}
       </button>
     );
@@ -49,11 +49,11 @@ export function JobActions({ job, pending, onCommand, location }: Props) {
 
   return (
     <>
-      {location === "card" && (needsResume ? button("Resume", canResume, needsRetry ? "Retry" : "Resume") : button("Pause", allowPause))}
-      {allowRestart && button("Restart upload")}
-      {allowAccept && button("Accept unverified")}
+      {location === "card" && (needsResume ? button("Resume", canResume, needsRetry ? "Retry" : "Resume", "btn-primary") : button("Pause", allowPause))}
+      {allowRestart && button("Restart upload", true, "Restart upload", "btn-primary")}
+      {allowAccept && button("Accept unverified", true, "Accept unverified", "btn-primary")}
       {location !== "history" && button("Cancel")}
-      {button("Remove")}
+      {button("Remove", true, "Remove", "btn-danger")}
     </>
   );
 }

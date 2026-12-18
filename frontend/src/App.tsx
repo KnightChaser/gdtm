@@ -32,7 +32,11 @@ export function App({ api = defaultBackend }: AppProps) {
   const [savedPrefs, setSavedPrefs] = useState(DEFAULT_PREFS);
   const [draft, setDraft] = useState<Preferences | null>(null);
   const prefs = draft ?? savedPrefs;
-  const [destFolder, setDestFolder] = useState<{ id: string; name: string }>({ id: "root", name: "My Drive" });
+  const [destFolder, setDestFolder] = useState<{ id: string; name: string; fullPath: string }>({
+    id: "root",
+    name: "My Drive",
+    fullPath: "My Drive"
+  });
   const [breadcrumbs, setBreadcrumbs] = useState<Array<{ id: string; name: string }>>([{ id: "root", name: "My Drive" }]);
   const [driveEntries, setDriveEntries] = useState<RemoteEntry[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
@@ -183,10 +187,10 @@ export function App({ api = defaultBackend }: AppProps) {
       <header className="top-bar">
         <div className="brand">gdtm — Google Drive Transfer Manager</div>
         <div className="top-actions">
-          <span className="auth-pill" aria-label="Connection status">
+          <span className={`auth-pill ${auth.connected ? "connected" : ""}`} aria-label="Connection status">
             {auth.connected ? `Connected • ${auth.displayEmail || auth.accountId}` : "Not connected"}
           </span>
-          <button type="button" onClick={() => setTab("settings")}>
+          <button type="button" className={tab === "settings" ? "btn-primary" : ""} onClick={() => setTab("settings")}>
             Settings
           </button>
         </div>
@@ -194,7 +198,7 @@ export function App({ api = defaultBackend }: AppProps) {
 
       <nav className="tab-bar" aria-label="Primary navigation">
         <button type="button" className={tab === "transfers" ? "active" : ""} onClick={() => setTab("transfers")}>
-          Transfers
+          Transfers {activeJobs.length > 0 && <span className="tab-count">{activeJobs.length}</span>}
         </button>
         <button
           type="button"
@@ -207,7 +211,7 @@ export function App({ api = defaultBackend }: AppProps) {
           Google Drive
         </button>
         <button type="button" className={tab === "history" ? "active" : ""} onClick={() => setTab("history")}>
-          History
+          History {historyJobs.length > 0 && <span className="tab-count">{historyJobs.length}</span>}
         </button>
       </nav>
 
@@ -228,21 +232,33 @@ export function App({ api = defaultBackend }: AppProps) {
       {tab === "transfers" && (
         <section className="panel">
           <div className="toolbar">
-            <button type="button" onClick={handleUploadFiles} disabled={!auth.connected}>
+            <button type="button" className="btn-primary" onClick={handleUploadFiles} disabled={!auth.connected}>
               ↑ Upload files
             </button>
-            <span className="dest-label">Destination: {destFolder.name}</span>
+            <button
+              type="button"
+              className="link-btn dest-btn"
+              title={`Destination: ${destFolder.fullPath}`}
+              onClick={() => {
+                setTab("drive");
+                if (auth.connected) void loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
+              }}
+            >
+              Destination: {destFolder.fullPath}
+            </button>
           </div>
 
           {primaryJob ? (
             <article className="transfer-card" aria-label="Active transfer">
               <div className="card-head">
-                <strong>
+                <strong className="card-title" title={primaryJob.originalName}>
                   {primaryJob.direction === "upload" ? "↑" : "↓"} {primaryJob.originalName}
                 </strong>
-                <span>{displayState(primaryJob, pending[primaryJob.id])}</span>
+                <span className="status-badge" data-state={primaryJob.state}>
+                  {displayState(primaryJob, pending[primaryJob.id])}
+                </span>
               </div>
-              <div className="card-path">{primaryJob.localPath}</div>
+              <div className="card-path" title={primaryJob.localPath}>{primaryJob.localPath}</div>
               <progress aria-label="Confirmed progress" value={primaryJob.percentValue} max={100} />
               <div className="card-metrics-row">
                 <span className="num">{primaryJob.percentText}</span>
@@ -283,7 +299,7 @@ export function App({ api = defaultBackend }: AppProps) {
               {primaryJob.verificationResult && <p>Verification: {verificationText(primaryJob)}</p>}
               {primaryJob.sanitizedError && <p role="alert">{primaryJob.sanitizedError}</p>}
               <div className="card-actions">
-                {jobActions(primaryJob, "card")}
+                <div className="card-actions-group">{jobActions(primaryJob, "card")}</div>
                 <button type="button" onClick={() => setSelectedJobId(primaryJob.id)}>
                   Details
                 </button>
@@ -293,34 +309,38 @@ export function App({ api = defaultBackend }: AppProps) {
             <p className="empty-state">No active transfers queued.</p>
           )}
 
-          <table className="queue-table">
-            <thead>
-              <tr>
-                <th>File</th>
-                <th>Direction</th>
-                <th>Status</th>
-                <th className="num">Progress</th>
-                <th className="num">Local speed</th>
-                <th className="num">ETA</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {activeJobs.map((j) => (
-                <tr key={j.id} onClick={() => setSelectedJobId(j.id)}>
-                  <td>{j.originalName}</td>
-                  <td>{j.direction}</td>
-                  <td>{displayState(j, pending[j.id])}</td>
-                  <td className="num">{j.percentText}</td>
-                  <td className="num">{j.speedText}</td>
-                  <td className="num">{j.etaText}</td>
-                  <td onClick={(e) => e.stopPropagation()}>
-                    {jobActions(j, "queue")}
-                  </td>
+          {activeJobs.length > 0 && (
+            <table className="queue-table">
+              <thead>
+                <tr>
+                  <th>File</th>
+                  <th className="col-dir">Direction</th>
+                  <th className="col-status">Status</th>
+                  <th className="num col-progress">Progress</th>
+                  <th className="num col-speed">Local speed</th>
+                  <th className="num col-eta">ETA</th>
+                  <th className="col-actions">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {activeJobs.map((j) => (
+                  <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
+                    <td className="cell-truncate" title={j.originalName}>{j.originalName}</td>
+                    <td>{j.direction}</td>
+                    <td>
+                      <span className="status-badge" data-state={j.state}>{displayState(j, pending[j.id])}</span>
+                    </td>
+                    <td className="num">{j.percentText}</td>
+                    <td className="num">{j.speedText}</td>
+                    <td className="num">{j.etaText}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {jobActions(j, "queue")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </section>
       )}
 
@@ -332,7 +352,13 @@ export function App({ api = defaultBackend }: AppProps) {
             setBreadcrumbs(next);
             void loadDrive(id);
           }}
-          onSetDestination={setDestFolder}
+          onSetDestination={(cur) =>
+            setDestFolder({
+              id: cur.id,
+              name: cur.name,
+              fullPath: breadcrumbs.map((b) => b.name).join(" / ")
+            })
+          }
           onRefresh={(id) => void loadDrive(id)}
           onDownload={(e) => void handleDownloadEntry(e)}
         />
@@ -340,32 +366,38 @@ export function App({ api = defaultBackend }: AppProps) {
 
       {tab === "history" && (
         <section className="panel">
-          <table className="queue-table">
-            <thead>
-              <tr>
-                <th>File</th>
-                <th>Direction</th>
-                <th>Status</th>
-                <th className="num">Size</th>
-                <th>Verification</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {historyJobs.map((j) => (
-                <tr key={j.id} onClick={() => setSelectedJobId(j.id)}>
-                  <td>{j.originalName}</td>
-                  <td>{j.direction}</td>
-                  <td>{displayState(j, pending[j.id])}</td>
-                  <td className="num">{j.fractionText}</td>
-                  <td>{verificationText(j)}</td>
-                  <td onClick={(e) => e.stopPropagation()}>
-                    {jobActions(j, "history")}
-                  </td>
+          {historyJobs.length > 0 ? (
+            <table className="queue-table">
+              <thead>
+                <tr>
+                  <th>File</th>
+                  <th className="col-dir">Direction</th>
+                  <th className="col-status">Status</th>
+                  <th className="num col-size">Size</th>
+                  <th className="col-verif">Verification</th>
+                  <th className="col-actions">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {historyJobs.map((j) => (
+                  <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
+                    <td className="cell-truncate" title={j.originalName}>{j.originalName}</td>
+                    <td>{j.direction}</td>
+                    <td>
+                      <span className="status-badge" data-state={j.state}>{displayState(j, pending[j.id])}</span>
+                    </td>
+                    <td className="num" title={`${j.confirmedBytes} / ${j.totalBytes} B`}>{j.fractionText}</td>
+                    <td className="cell-truncate" title={verificationText(j)}>{verificationText(j)}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {jobActions(j, "history")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="empty-state">No completed or cancelled transfers yet.</p>
+          )}
         </section>
       )}
 
