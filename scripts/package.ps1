@@ -13,6 +13,11 @@ try {
     Pop-Location
 }
 
+$appIcon = Join-Path $PSScriptRoot "..\build\appicon.png"
+if (-not (Test-Path $appIcon)) {
+    throw "Missing $appIcon. Add a 1024x1024 PNG icon before packaging."
+}
+
 $wailsArgs = @("build", "-clean", "-platform", "windows/amd64", "-ldflags", "-s -w")
 if ($Installer) {
     if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
