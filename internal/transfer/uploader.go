@@ -114,7 +114,7 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 	if len(job.EncryptedSessionURI) > 0 && !approved {
 		uri, err := u.protector.Unprotect(job.EncryptedSessionURI)
 		if err != nil {
-			return nil, errors.Join(err, u.store.UpdateJobState(ctx, id, StateActionRequired, "secret_error", "Failed to decrypt upload session"))
+			return nil, errors.Join(err, u.store.UpdateJobState(ctx, id, StateActionRequired, CategorySecretError, "Failed to decrypt upload session"))
 		}
 		run.uri = string(uri)
 		result, err := run.probe(ctx, StatePreparing)
@@ -135,7 +135,7 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 		}
 		ct, err := u.protector.Protect([]byte(run.uri))
 		if err != nil {
-			return nil, errors.Join(err, u.store.UpdateJobState(ctx, id, StateActionRequired, "secret_error", "Failed to encrypt upload session"))
+			return nil, errors.Join(err, u.store.UpdateJobState(ctx, id, StateActionRequired, CategorySecretError, "Failed to encrypt upload session"))
 		}
 		if err = u.store.SaveEncryptedSessionURI(ctx, id, ct, u.now().UTC()); err != nil {
 			return nil, err

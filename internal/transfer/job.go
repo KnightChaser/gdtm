@@ -45,3 +45,31 @@ func (j Job) String() string {
 		j.ID, j.Direction, j.State, j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, len(j.EncryptedSessionURI) > 0,
 	)
 }
+
+// Job error categories and explicit user-approval markers persisted in ErrorCategory.
+const (
+	CategoryAccountMismatch   = "account_mismatch"
+	CategoryAuthRequired      = "auth_required"
+	CategoryPermission        = "permission"
+	CategoryQuota             = "quota"
+	CategorySessionExpired    = "session_expired"
+	CategoryChecksumMissing   = "checksum_missing"
+	CategoryChecksumMismatch  = "checksum_mismatch"
+	CategorySourceChanged     = "source_changed"
+	CategorySourceUnknown     = "source_unknown"
+	CategoryRemoteChanged     = "remote_changed"
+	CategoryVerificationFail  = "verification_failed"
+	CategoryTargetExists      = "target_exists"
+	CategoryLocalCorrupt      = "local_corrupt"
+	CategoryLocalIO           = "local_io"
+	CategoryDiskFull          = "disk_full"
+	CategoryRateLimit         = "rate_limit"
+	CategoryNoProgress        = "no_progress"
+	CategorySecretError       = "secret_error"
+	CategoryDriveError        = "drive_error"
+	CategoryTransferError     = "transfer_error"
+	CategoryRecoveryRequired  = "recovery_required"
+
+	restartApproved  = "restart_approved"
+	acceptUnverified = "accept_unverified"
+)

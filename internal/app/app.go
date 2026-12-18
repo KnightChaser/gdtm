@@ -488,7 +488,7 @@ func (a *App) CancelJob(id string) error {
 // Both callers hold cancelMu until all checkpoint writes have finished.
 // Cancelled can be visible to the UI while the remote DELETE is in flight.
 func (a *App) cancelAndClean(ctx context.Context, id transfer.JobID) (*transfer.Job, error) {
-	if err := a.manager.CancelAndWait(ctx, id); err != nil {
+	if err := a.manager.Cancel(ctx, id); err != nil {
 		return nil, err
 	}
 	job, err := a.store.GetJob(ctx, id)
@@ -598,7 +598,7 @@ func (s *workerStore) UpdateJobState(ctx context.Context, id transfer.JobID, to 
 func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int64)) error {
 	store := &workerStore{SQLiteStore: a.store, manager: a.manager, onProgress: onProgress}
 	if err := a.authSvc.ValidateAccount(ctx, job.AccountID); err != nil {
-		if writeErr := store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, "account_mismatch", "sign in to the original account"); writeErr != nil {
+		if writeErr := store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, transfer.CategoryAccountMismatch, "sign in to the original account"); writeErr != nil {
 			return writeErr
 		}
 		return err

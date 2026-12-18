@@ -9,8 +9,6 @@ import (
 )
 
 // Consumed when the queued job enters Preparing.
-const restartApproved = "restart_approved"
-
 type uploadRun struct {
 	job *Job
 	src UploadSource
@@ -138,7 +136,7 @@ func (r *uploadRun) send(ctx context.Context, job *Job, src UploadSource) (*driv
 			offset = next
 		}
 		if stalled >= r.maxNoProgress {
-			return nil, errors.Join(errors.New("upload stalled"), r.store.UpdateJobState(ctx, job.ID, StateFailedRecoverable, "no_progress", "Server acknowledged no forward progress"))
+			return nil, errors.Join(errors.New("upload stalled"), r.store.UpdateJobState(ctx, job.ID, StateFailedRecoverable, CategoryNoProgress, "Server acknowledged no forward progress"))
 		}
 	}
 	return nil, r.retry.fail(ctx, drive.ErrInvalidRange)

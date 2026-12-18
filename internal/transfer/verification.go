@@ -11,8 +11,6 @@ import (
 	"github.com/KnightChaser/gdtm/internal/integrity"
 )
 
-const acceptUnverified = "accept_unverified"
-
 type evidenceStore interface {
 	stateWriter
 	SaveEvidence(context.Context, *Job) error
@@ -43,14 +41,14 @@ func verifyContent(ctx context.Context, store evidenceStore, j *Job, sha, md5 st
 	j.VerificationLevel = outcome.Level
 	j.VerificationResult = outcome.Result
 	if err != nil {
-		return false, errors.Join(err, mismatch(ctx, store, j, "checksum_mismatch", "Content checksum mismatch"))
+		return false, errors.Join(err, mismatch(ctx, store, j, CategoryChecksumMismatch, "Content checksum mismatch"))
 	}
 	if outcome.Level == "size_only" {
 		if j.ErrorCategory != acceptUnverified {
 			if err := store.SaveEvidence(ctx, j); err != nil {
 				return false, err
 			}
-			return false, store.UpdateJobState(ctx, j.ID, StateActionRequired, "checksum_missing", "Drive did not supply a checksum. Content is unverified.")
+			return false, store.UpdateJobState(ctx, j.ID, StateActionRequired, CategoryChecksumMissing, "Drive did not supply a checksum. Content is unverified.")
 		}
 		j.VerificationResult = "acknowledged_unverified"
 	}

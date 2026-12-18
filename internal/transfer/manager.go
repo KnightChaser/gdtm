@@ -203,15 +203,15 @@ func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string
 	recoverableAction := false
 	if j.State == StateActionRequired && m.validate != nil {
 		switch j.ErrorCategory {
-		case "account_mismatch", "auth_required", "permission", "quota":
+		case CategoryAccountMismatch, CategoryAuthRequired, CategoryPermission, CategoryQuota:
 			recoverableAction = true
 		}
 	}
 	allowed := j.State == StatePaused || j.State == StateFailedRecoverable || recoverableAction
 	if category == restartApproved {
-		allowed = j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == "session_expired"
+		allowed = j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == CategorySessionExpired
 	} else if category == acceptUnverified {
-		allowed = j.State == StateActionRequired && j.ErrorCategory == "checksum_missing" && j.VerificationResult == "no_remote_checksum" && j.SourceChecksum != "" && j.ConfirmedOffset == j.TotalBytes
+		allowed = j.State == StateActionRequired && j.ErrorCategory == CategoryChecksumMissing && j.VerificationResult == "no_remote_checksum" && j.SourceChecksum != "" && j.ConfirmedOffset == j.TotalBytes
 	}
 	if !allowed {
 		m.mu.Unlock()
@@ -241,8 +241,6 @@ func (m *Manager) Pause(ctx context.Context, id JobID) error {
 func (m *Manager) Cancel(ctx context.Context, id JobID) error {
 	return m.interrupt(ctx, id, StateCancelling)
 }
-
-func (m *Manager) CancelAndWait(ctx context.Context, id JobID) error { return m.Cancel(ctx, id) }
 
 func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 	m.mu.Lock()
@@ -305,7 +303,7 @@ func (m *Manager) Remove(ctx context.Context, id JobID) error {
 // A completed checkpoint can precede the runner's return. Join that run
 // before deleting its state, without waiting for the notification sink.
 func (m *Manager) RemoveWithCommit(ctx context.Context, id JobID, commit func() error) error {
-	if err := m.CancelAndWait(ctx, id); err != nil {
+	if err := m.Cancel(ctx, id); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -449,9 +447,9 @@ func (m *Manager) runOne(r *execution, job Job) {
 				j.State = StateCompleted
 				j.ConfirmedOffset = j.TotalBytes
 			} else {
-				category, message := "transfer_error", "transfer failed"
+				category, message := CategoryTransferError, "transfer failed"
 				if r.err != nil || err == nil || errors.Is(err, ErrRecoveryRequired) {
-					category, message = "recovery_required", ErrRecoveryRequired.Error()
+					category, message = CategoryRecoveryRequired, ErrRecoveryRequired.Error()
 				}
 				if failure := m.setLocked(ctx, j, StateFailedRecoverable, category, message); failure != nil {
 					r.err = failure

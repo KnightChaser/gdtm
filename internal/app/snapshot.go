@@ -56,7 +56,7 @@ func (a *App) versionedView(j *transfer.Job, live transfer.Activity) JobView {
 	a.revision++
 	view := a.formatJob(j, live)
 	view.Revision = a.revision
-	if j.State == transfer.StateActionRequired && j.ErrorCategory == "account_mismatch" {
+	if j.State == transfer.StateActionRequired && j.ErrorCategory == transfer.CategoryAccountMismatch {
 		view.AccountResolved = a.authSvc.ValidateAccount(context.Background(), j.AccountID) == nil
 	}
 	return view
