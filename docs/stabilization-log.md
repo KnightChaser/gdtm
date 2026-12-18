@@ -262,3 +262,44 @@ PASS for 50 race-instrumented repetitions of the targeted tests, all nine Go tes
 - 3e29dbe - internal/app transfer commands, snapshot filtering and SQLite/HTTP integration tests.
 
 NOT RUN live Drive, desktop WebView or forced process termination. Orderly shutdown assumes the event sink eventually returns. The tests establish behavior for the exercised schedules. Next eligible R09 requires separate authorization.
+
+## R09 - Integrated release checks
+
+**HOLD** pending Windows desktop smoke and resolution of the generated declaration error. No publishing. Windows amd64, Go 1.26.0, Node 22.16.0, Wails 2.17.1. Ordinary regressions run by default. Only platform build constraints remain. Both real Drive flags stayed off. The live opt-in placeholders do not establish real Drive behavior.
+
+### Reproduction and recovery
+
+- FAIL (1) before repair, `go test -count=1 -run TestR09DownloadMatrix ./internal/app`. Signed and duplicate Content-Range headers and both declared and chunked five-byte bodies for four requested bytes reached Completed/8. Injected ENOSPC returned drive_error.
+- FAIL (1) before repair, `go test -v -run TestR09 ./internal/transfer ./internal/drive`. Excess 200 data was accepted and Windows disk errors were treated as transient. Large offsets already passed.
+- PASS (0) after repair, `go test -count=1 -v -run "^TestR09" ./internal/app ./internal/transfer ./internal/drive`. Excess 200 data rejected. Wrapped Windows errors 39 and 112 classified as disk errors. Eleven app cases use SQLite, HTTP and a real partial file.
+- Server d1 received GET bytes=4-7. For ignored Range, wrong start, signed or duplicate range, excess declared/chunked bodies and 416, one request only. App d1 retained abcd, FailedRecoverable/4, no final file. Short body triggered one retry at 4. ENOSPC after two real bytes written left disk_full/4 until explicit resume, then verified completion at 8. Crash tail removed before GET. Changed version left ActionRequired remote_changed/8 without publication.
+- Virtual HTTP offsets with 17-byte bodies in each direction, total 322122547200. PUT 4294967313-4294967329 returned 308 with next offset 4294967330. PUT 322122547183-322122547199 returned 200 at total. Corresponding ranged GETs passed. No full 300 GiB transfer.
+
+### Integrated upload evidence
+
+PASS (0) for both commands below.
+
+```
+go test -count=1 -v -run "^Test(R01|R02|R03|R06Sessions/lost|R07|R09)" ./internal/app
+go test -v -count=1 -run "^TestR06Sessions$/^lost$|^TestR07Integrity$/^commit$" ./internal/app
+```
+
+- App j1/run1 paused with no active writer. List and independent DB read agreed on Paused/4194304. Same-process and reopened cases reached run2 Completed/10485777 with one byte-identical object and matching digest. Separate single-request case showed positive activity at Transferring/0 before Completed/4194304.
+- Server j1/run1 PUT 0-4194303 returned 308. PUT 4194304-8388607 interrupted without reply. Run2 empty PUT bytes */10485777 returned 308. Probe 4194304 led to PUT starts 4194304 and 8388608. Probe 5242880 led to 5242880 and 9437184. Rollback probe 3145728 led to 3145728 and 7340032. Final response 200.
+- SQLite trigger rejected 4194304 after HTTP 200. App remained FailedRecoverable/0. Transaction rollback left no sentinel row. Denied completion commit did not replay data on reopen. Lost final ACK at 12/12 recovered to Completed/12 with one ID, one creation, three sends and one probe.
+- PASS (0) `go test -count=1 -v -run "^TestE2ELargeVirtualInputMemoryAndThroughput$" ./internal/e2e`. Eight 64 MiB chunks to a 32 KiB streaming sink in 7.053 s (72.60 MiB/s). HeapAlloc sampled every 10 ms grew at most 0.97 MiB observed against a 64 MiB bound. Post-GC growth 0.21 MiB. Sampling can miss spikes and excludes native RSS.
+
+### Toolchain and remaining risks
+
+- PASS (0 each) `go test -count=1 ./...` and `go test -race -count=1 ./...` across nine packages.
+- PASS (0 each) in isolated archive of c98d754, `npm.cmd --prefix frontend ci --offline --no-audit --no-fund`, `npm.cmd --prefix frontend test` (13 tests), `.\frontend\node_modules\.bin\tsc.cmd -p frontend --noEmit`, `go vet ./...`, `go build ./...`, `.\scripts\build.ps1`. All 19 distinct app calls in api.ts have generated JS targets. Candidate SHA-256 96AFAF22B2BE4436E9A7EB7AE7775A27F5C1DD06FE289075C4001AAA0C176560.
+- FAIL (1) supplemental `.\frontend\node_modules\.bin\tsc.cmd --noEmit --target ES2020 --module ESNext --moduleResolution Bundler --skipLibCheck false frontend/src/wailsjs/go/main/App.d.ts`. TS2305 on context imported for InitWithDBPath via embedded App. Project settings skip declaration checks. Wails also warned about time.Time. Runtime impact unverified.
+- NOT RUN desktop OAuth, protected credential reuse after process restart, live Drive checksums, physical disk exhaustion, full-size transfer or remote CI (workflow specifies Go 1.21 vs module 1.26). See [separately authorized smoke procedure](R09-WINDOWS-SMOKE.md). Fixture success alone cannot establish backup reliability.
+
+Changes under internal/ by commit
+
+- a491459 drive/{download.go,offset_test.go}
+- b3931f0 app/{app.go,release_test.go}, transfer/{disk_other.go,disk_windows.go,disk_windows_test.go,retry.go,request_retry.go}
+- c98d754 e2e/chaos_test.go
+
+Documentation in docs/stabilization-log.md and docs/R09-WINDOWS-SMOKE.md.
