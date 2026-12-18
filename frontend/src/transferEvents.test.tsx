@@ -185,7 +185,7 @@ it("separates local activity from saved bytes and clears it while verifying", as
   expect(card().getByText(/Local activity/i)).toBeTruthy();
   expect(card().getByText("80 B")).toBeTruthy();
   expect(card().getByText("0 / 100 B")).toBeTruthy();
-  expect((card().getByRole("progressbar") as HTMLProgressElement).value).toBe(0);
+  expect((card().getByRole("progressbar", { name: "Confirmed progress" }) as HTMLProgressElement).value).toBe(0);
   expect(card().getByText(/buffered/i)).toBeTruthy();
   send(job(3, { state: "Verifying", confirmedBytes: "100", percentText: "99.99%", percentValue: 99.99 }));
   expect(card().queryByText("80 B")).toBeNull();
