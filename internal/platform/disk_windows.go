@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -52,6 +51,5 @@ func CheckDestinationSpace(dir string, requiredBytes int64) error {
 	if uint64(requiredBytes) > freeBytesAvailable {
 		return fmt.Errorf("%w: need %d bytes, available %d bytes", ErrInsufficientDiskSpace, requiredBytes, freeBytesAvailable)
 	}
-	_ = unsafe.Sizeof(0)
 	return nil
 }
