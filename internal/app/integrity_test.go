@@ -310,3 +310,137 @@ func TestR07DownloadPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestR11ChecksumConflicts(t *testing.T) {
+	data := []byte("abcdefgh")
+	goodSHA := fmt.Sprintf("%x", sha256.Sum256(data))
+	goodMD5 := fmt.Sprintf("%x", md5.Sum(data))
+	upperMD5 := fmt.Sprintf("%X", md5.Sum(data))
+	badSHA := fmt.Sprintf("%x", sha256.Sum256([]byte("conflict")))
+	badMD5 := fmt.Sprintf("%x", md5.Sum([]byte("conflict")))
+
+	cases := []struct {
+		name           string
+		receiptJSON    string
+		fetchedJSON    string
+		wantState      string
+		wantCategory   string
+		wantVerifRes   string
+		wantVerifLevel string
+	}{
+		{
+			name:         "md5_conflict_with_matching_sha256",
+			receiptJSON:  fmt.Sprintf(`{"id":"f","size":"8","md5Checksum":"%s"}`, badMD5),
+			fetchedJSON:  fmt.Sprintf(`{"id":"f","parents":["folder"],"size":"8","sha256Checksum":"%s","md5Checksum":"%s"}`, goodSHA, goodMD5),
+			wantState:    "ActionRequired",
+			wantCategory: "remote_changed",
+			wantVerifRes: "mismatch",
+		},
+		{
+			name:           "md5_match_with_sha256",
+			receiptJSON:    fmt.Sprintf(`{"id":"f","size":"8","md5Checksum":"%s"}`, upperMD5),
+			fetchedJSON:    fmt.Sprintf(`{"id":"f","parents":["folder"],"size":"8","sha256Checksum":"%s","md5Checksum":"%s"}`, goodSHA, goodMD5),
+			wantState:      "Completed",
+			wantVerifRes:   "matched",
+			wantVerifLevel: "sha256",
+		},
+		{
+			name:         "sha256_conflict",
+			receiptJSON:  fmt.Sprintf(`{"id":"f","size":"8","sha256Checksum":"%s"}`, badSHA),
+			fetchedJSON:  fmt.Sprintf(`{"id":"f","parents":["folder"],"size":"8","sha256Checksum":"%s","md5Checksum":"%s"}`, goodSHA, goodMD5),
+			wantState:    "ActionRequired",
+			wantCategory: "remote_changed",
+			wantVerifRes: "mismatch",
+		},
+		{
+			name:           "receipt_md5_fetched_sha256_only",
+			receiptJSON:    fmt.Sprintf(`{"id":"f","size":"8","md5Checksum":"%s"}`, goodMD5),
+			fetchedJSON:    fmt.Sprintf(`{"id":"f","parents":["folder"],"size":"8","sha256Checksum":"%s"}`, goodSHA),
+			wantState:      "Completed",
+			wantVerifRes:   "matched",
+			wantVerifLevel: "sha256",
+		},
+		{
+			name:           "receipt_sha256_fetched_md5_only",
+			receiptJSON:    fmt.Sprintf(`{"id":"f","size":"8","sha256Checksum":"%s"}`, goodSHA),
+			fetchedJSON:    fmt.Sprintf(`{"id":"f","parents":["folder"],"size":"8","md5Checksum":"%s"}`, goodMD5),
+			wantState:      "Completed",
+			wantVerifRes:   "matched",
+			wantVerifLevel: "sha256",
+		},
+		{
+			name:           "fetched_checksums_only",
+			receiptJSON:    `{"id":"f","size":"8"}`,
+			fetchedJSON:    fmt.Sprintf(`{"id":"f","parents":["folder"],"size":"8","sha256Checksum":"%s","md5Checksum":"%s"}`, goodSHA, goodMD5),
+			wantState:      "Completed",
+			wantVerifRes:   "matched",
+			wantVerifLevel: "sha256",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := appR02(t)
+			ctx := context.Background()
+			src := filepath.Join(t.TempDir(), "payload")
+			mustR02(t, os.WriteFile(src, data, 0600))
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/files/generateIds":
+					fmt.Fprint(w, `{"ids":["f"]}`)
+				case "/files":
+					w.Header().Set("Location", "http://"+r.Host+"/session")
+				case "/session":
+					_, _ = io.Copy(io.Discard, r.Body)
+					fmt.Fprint(w, tc.receiptJSON)
+				case "/files/f":
+					fmt.Fprint(w, tc.fetchedJSON)
+				default:
+					w.WriteHeader(400)
+				}
+			}))
+			defer srv.Close()
+
+			a.driveCli.BaseURL = srv.URL
+			a.driveCli.UploadBaseURL = srv.URL
+			a.ctx = ctx
+			events := make(chan JobView, 16)
+			a.emit = func(_ context.Context, _ string, args ...any) {
+				if e := args[0].(transferEvent); e.Job != nil {
+					events <- *e.Job
+				}
+			}
+
+			_, err := a.EnqueueUpload(src, "folder")
+			mustR02(t, err)
+
+			var outcome JobView
+			deadline := time.After(6 * time.Second)
+		waitLoop:
+			for {
+				select {
+				case v := <-events:
+					switch transfer.State(v.State) {
+					case transfer.StateCompleted, transfer.StateActionRequired, transfer.StateFailedRecoverable:
+						outcome = v
+						break waitLoop
+					}
+				case <-deadline:
+					t.Fatal("timed out waiting for outcome")
+				}
+			}
+
+			if outcome.State != tc.wantState || outcome.VerificationResult != tc.wantVerifRes {
+				t.Fatalf("got (state=%s, verif=%s, errCat=%s), want (state=%s, verif=%s)",
+					outcome.State, outcome.VerificationResult, outcome.ErrorCategory, tc.wantState, tc.wantVerifRes)
+			}
+			if tc.wantCategory != "" && outcome.ErrorCategory != tc.wantCategory {
+				t.Fatalf("ErrorCategory = %q, want %q", outcome.ErrorCategory, tc.wantCategory)
+			}
+			if tc.wantVerifLevel != "" && outcome.VerificationLevel != tc.wantVerifLevel {
+				t.Fatalf("VerificationLevel = %q, want %q", outcome.VerificationLevel, tc.wantVerifLevel)
+			}
+		})
+	}
+}

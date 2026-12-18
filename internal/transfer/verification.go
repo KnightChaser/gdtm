@@ -123,6 +123,10 @@ func (r *uploadRun) checkParent(ctx context.Context, e *drive.RemoteEntry) error
 	return mismatch(ctx, r.store, r.job, "verification_failed", "Unexpected Drive parent")
 }
 
+func checksumConflicts(a, b string) bool {
+	return a != "" && b != "" && !strings.EqualFold(a, b)
+}
+
 // Fill omissions without discarding contradictory evidence from a PUT.
 func (r *uploadRun) metadata(ctx context.Context, e *drive.RemoteEntry) (*drive.RemoteEntry, error) {
 	j := r.job
@@ -150,15 +154,22 @@ func (r *uploadRun) metadata(ctx context.Context, e *drive.RemoteEntry) (*drive.
 	if full == nil {
 		return nil, mismatch(ctx, r.store, j, "verification_failed", "Missing Drive metadata")
 	}
-	if e.SHA256Checksum != "" && !strings.EqualFold(e.SHA256Checksum, full.SHA256Checksum) ||
-		e.MD5Checksum != "" && full.SHA256Checksum == "" && !strings.EqualFold(e.MD5Checksum, full.MD5Checksum) ||
+	if checksumConflicts(e.SHA256Checksum, full.SHA256Checksum) ||
+		checksumConflicts(e.MD5Checksum, full.MD5Checksum) ||
 		e.Version != "" && full.Version != e.Version {
 		return nil, mismatch(ctx, r.store, j, "remote_changed", "Drive metadata conflicts with upload receipt")
 	}
 	if err := r.checkParent(ctx, full); err != nil {
 		return nil, err
 	}
-	return full, nil
+	merged := *full
+	if merged.SHA256Checksum == "" {
+		merged.SHA256Checksum = e.SHA256Checksum
+	}
+	if merged.MD5Checksum == "" {
+		merged.MD5Checksum = e.MD5Checksum
+	}
+	return &merged, nil
 }
 
 // Every upload completion path, including recovery, enters this gate.
