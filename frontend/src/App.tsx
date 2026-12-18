@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DriveBrowser } from "./DriveBrowser";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
 import { SettingsPanel } from "./SettingsPanel";
@@ -47,6 +47,19 @@ export function App({ api = defaultBackend }: AppProps) {
   const [clearingData, setClearingData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; kind: "info" | "warn" } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string, kind: "info" | "warn" = "info") => {
+    setToast({ message, kind });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3500);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -68,10 +81,13 @@ export function App({ api = defaultBackend }: AppProps) {
       if (auth.connected) {
         await api.disconnect();
         setAuth({ connected: false });
+        showToast("Disconnected from Google Drive.");
       } else {
         setAuth(await api.signIn());
+        showToast("Connected to Google Drive.");
       }
       await refresh();
+      showToast("Preferences saved.");
     } catch {
       setActionError(auth.connected ? "Could not disconnect." : "Could not sign in.");
     }
@@ -98,6 +114,7 @@ export function App({ api = defaultBackend }: AppProps) {
         await api.enqueueUpload(f, destFolder.id);
       }
       await refresh();
+      showToast("Preferences saved.");
     } catch {
       setActionError("Could not enqueue the upload.");
     }
@@ -111,6 +128,7 @@ export function App({ api = defaultBackend }: AppProps) {
       await api.enqueueDownload(entry.id, dir);
       setTab("transfers");
       await refresh();
+      showToast("Preferences saved.");
     } catch {
       setActionError("Could not enqueue the download.");
     }
@@ -123,6 +141,7 @@ export function App({ api = defaultBackend }: AppProps) {
       setSavedPrefs(prefs);
       setDraft(current => current === prefs ? null : current);
       await refresh();
+      showToast("Preferences saved.");
     } catch {
       setActionError("Could not save preferences.");
     }
@@ -425,13 +444,15 @@ export function App({ api = defaultBackend }: AppProps) {
             setBreadcrumbs(next);
             void loadDrive(id);
           }}
-          onSetDestination={(cur) =>
+          onSetDestination={(cur) => {
+            const fullPath = breadcrumbs.map((b) => b.name).join(" / ");
             setDestFolder({
               id: cur.id,
               name: cur.name,
-              fullPath: breadcrumbs.map((b) => b.name).join(" / ")
-            })
-          }
+              fullPath
+            });
+            showToast(`Upload destination set to ${fullPath}`);
+          }}
           onRefresh={(id) => void loadDrive(id)}
           onDownload={(e) => void handleDownloadEntry(e)}
           onOpenInDrive={(e) => void api.openDriveFile(e.id, e.isFolder).catch((err) => setActionError(String(err)))}
@@ -538,7 +559,10 @@ export function App({ api = defaultBackend }: AppProps) {
           onImportOAuth={() =>
             void api
               .importOAuthClientJSON(oauthJson)
-              .then(() => setOauthJson(""))
+              .then(() => {
+                setOauthJson("");
+                showToast("OAuth client settings imported.");
+              })
               .catch(() => setActionError("Could not import OAuth settings."))
           }
           onChangeAccount={changeAccount}
@@ -601,6 +625,7 @@ export function App({ api = defaultBackend }: AppProps) {
                     setSavedPrefs(await api.getPreferences());
                     setDraft(null);
                     await refresh();
+                    showToast("Local data cleared.");
                   } catch (err) {
                     setActionError(err instanceof Error ? err.message : "Could not clear local data.");
                   } finally {
@@ -660,6 +685,11 @@ export function App({ api = defaultBackend }: AppProps) {
             {inspectedJob.sessionWarning && <div className="banner warn" role="alert" style={{ marginTop: 8 }}>{inspectedJob.sessionWarning}</div>}
             <div style={{ marginTop: 6 }}>Last error: {inspectedJob.sanitizedError || "None"}</div>
           </aside>
+        </div>
+      )}
+      {toast && (
+        <div className={`toast${toast.kind === "warn" ? " toast-warn" : ""}`} role="status" aria-live="polite">
+          {toast.message}
         </div>
       )}
     </main>
