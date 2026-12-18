@@ -388,3 +388,24 @@ After repair:
 - PASS (0) `git diff --check`
 
 NOT RUN live Drive, desktop WebView, or frontend tests (no frontend changes in R11). Next eligible task R12 requires explicit authorization. STOP.
+
+## R12 - File hashing and verification progress
+
+Reviewed HEAD 6d25360a33b9b53d1bfaf5fc74f35020e61c0091. Scope R12 only.
+
+Root cause:
+- `fingerprint` (`internal/transfer/verification.go`) and `Downloader.RunDownload` (`internal/transfer/downloader.go`) read the full file synchronously without reporting transient scan progress, leaving `Preparing` and `Verifying` apparently idle.
+
+Repair:
+- `internal/transfer/activity.go`, `manager.go`, `snapshot.go`, `verification.go`, `downloader.go`: Added `HashPhase` (`fingerprint`, `revalidate`, `verify_upload`, `verify_download`), `HashProgress`, `hashWindow` (reset per scan, 1s stall reset, `StableRate()`), and `trackHashReader` reusing the existing 250ms coalesced `Manager` snapshot timer without extra file scans or DB persistence.
+- `internal/app/snapshot.go`, `app.go`: Extended `activityFor` to `Preparing`/`Verifying` and formatted `HashView` using `Preferences`.
+- `frontend/src/types.ts`, `App.tsx`, `App.css`: Added `HashProgressPanel` displaying phase label, progress bar, fraction, speed, and ETA separately from confirmed transfer progress.
+
+Final commands (all exit 0):
+- `go test -count=1 -v -run "^TestR12" ./internal/transfer ./internal/app`
+- `go test -race -count=1 ./internal/transfer ./internal/app ./internal/integrity`
+- `go vet ./...`
+- `cd frontend && npm test && npm run build` (20 tests)
+- `wails build -platform windows/amd64`
+
+NOT RUN live Drive, desktop WebView runtime, or physical 300 GiB transfer.
