@@ -359,3 +359,32 @@ Authentication scenario uses repeated 401 and one forced refresh per execution. 
 NOT RUN real OAuth, live Drive recovery, desktop smoke, full Windows build or remote CI in R10. Account/token replacement is a mocked authentication boundary, not browser reauthentication. The user's earlier manual photo and approximately 300 MiB archive checks are useful baseline evidence but do not cover these recovery cases. No live credentials or Drive data used. Existing go.mod changes and untracked build directory are excluded from the commit.
 
 Next eligible task R11 requires explicit authorization. STOP.
+
+## R11 - Contradictory checksum evidence
+
+Reviewed HEAD a9fee251bc35d318f5135cf311ab2a744d1a67c8. Scope R11 only. No commit or push performed.
+
+Root cause verified in `internal/transfer/verification.go` (`uploadRun.metadata`):
+- `e.MD5Checksum != "" && full.SHA256Checksum == "" && !strings.EqualFold(e.MD5Checksum, full.MD5Checksum)` skipped MD5 comparison whenever `full` included `SHA256Checksum`.
+- `e.SHA256Checksum != "" && !strings.EqualFold(...)` (and the MD5 branch) treated a checksum omitted from `full` as a conflict, and returning `full` alone dropped receipt-only checksums.
+
+Repair:
+- Added `checksumConflicts(a, b string) bool` (`a != "" && b != "" && !strings.EqualFold(a, b)`) and applied it independently to both `SHA256Checksum` and `MD5Checksum`.
+- Merged non-empty receipt checksums omitted from `full` onto a shallow copy before returning.
+
+Changed files:
+- `internal/transfer/verification.go`
+- `internal/app/integrity_test.go` (`TestR11ChecksumConflicts`)
+- `docs/stabilization-log.md`
+
+Before repair:
+- FAIL (1) `go test -count=1 -v -run "^TestR11" ./internal/app` (`md5_conflict_with_matching_sha256` and `receipt_sha256_fetched_md5_only` failed).
+
+After repair:
+- PASS (0) `go test -count=1 -v -run "^TestR11" ./internal/app` (6/6 subtests)
+- PASS (0) `go test -count=1 ./...`
+- PASS (0) `go test -race -count=1 ./internal/app ./internal/transfer ./internal/integrity`
+- PASS (0) `go vet ./...`
+- PASS (0) `git diff --check`
+
+NOT RUN live Drive, desktop WebView, or frontend tests (no frontend changes in R11). Next eligible task R12 requires explicit authorization. STOP.
