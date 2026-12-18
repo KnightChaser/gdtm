@@ -5,6 +5,7 @@ package platform
 import (
 	_ "embed"
 	"sync"
+	"sync/atomic"
 
 	"fyne.io/systray"
 )
@@ -15,6 +16,7 @@ var trayIconICO []byte
 var (
 	trayStartOnce sync.Once
 	trayStopOnce  sync.Once
+	trayReady     atomic.Bool
 )
 
 // StartTray initializes the Windows system tray icon and menu in a background goroutine.
@@ -24,6 +26,7 @@ func StartTray(onShow, onQuit func()) {
 			systray.SetIcon(trayIconICO)
 			systray.SetTitle("gdtm")
 			systray.SetTooltip("gdtm — Google Drive Transfer Manager")
+			trayReady.Store(true)
 			systray.SetOnTapped(func() {
 				if onShow != nil {
 					onShow()
@@ -56,6 +59,14 @@ func StartTray(onShow, onQuit func()) {
 // StopTray tears down the system tray icon cleanly.
 func StopTray() {
 	trayStopOnce.Do(func() {
+		trayReady.Store(false)
 		systray.Quit()
 	})
+}
+
+// SetTrayTooltip updates the system tray tooltip when the tray is active.
+func SetTrayTooltip(tooltip string) {
+	if trayReady.Load() {
+		systray.SetTooltip(tooltip)
+	}
 }

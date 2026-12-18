@@ -62,6 +62,7 @@ type App struct {
 	prefs          metrics.Preferences
 	dataDir        string
 	notifiedFailed map[transfer.JobID]bool
+	windowTitle    string
 	initErr        string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
@@ -71,9 +72,10 @@ type App struct {
 // NewApp creates a new App instance.
 func NewApp() *App {
 	return &App{
-		emit:      wailsRuntime.EventsEmit,
-		protector: platform.NewDPAPIProtector(),
-		prefs:     metrics.DefaultPreferences(),
+		emit:        wailsRuntime.EventsEmit,
+		protector:   platform.NewDPAPIProtector(),
+		prefs:       metrics.DefaultPreferences(),
+		windowTitle: "gdtm — Google Drive Transfer Manager",
 	}
 }
 

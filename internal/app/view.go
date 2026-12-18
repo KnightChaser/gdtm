@@ -47,8 +47,13 @@ type JobView struct {
 	PercentText        string    `json:"percentText"`
 	PercentValue       float64   `json:"percentValue"`
 	FractionText       string    `json:"fractionText"`
+	RemainingText      string    `json:"remainingText,omitempty"`
 	SpeedText          string    `json:"speedText"`
+	AvgSpeedText       string    `json:"avgSpeedText,omitempty"`
+	SpeedBPS           float64   `json:"speedBps,omitempty"`
 	ETAText            string    `json:"etaText"`
+	ElapsedText        string    `json:"elapsedText,omitempty"`
+	FinishAtText       string    `json:"finishAtText,omitempty"`
 	ChunkSizeText      string    `json:"chunkSizeText"`
 	ChunksText         string    `json:"chunksText"`
 	CurrentChunkText   string    `json:"currentChunkText"`
@@ -115,6 +120,37 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		}
 	}
 
+	rem := max(int64(0), j.TotalBytes-j.ConfirmedOffset)
+	var remainingText string
+	if !completed && j.TotalBytes > 0 {
+		remainingText = metrics.FormatSize(rem, p.UnitSystem, p.BytePrecision)
+	}
+	avgSpeedText := "—"
+	if live.UsefulBPS > 0 {
+		avgSpeedText = metrics.FormatSpeed(live.UsefulBPS, p.SpeedUnit, p.SpeedPrecision)
+	}
+	var elapsedText string
+	if live.ElapsedSec > 0 {
+		h := live.ElapsedSec / 3600
+		m := (live.ElapsedSec % 3600) / 60
+		s := live.ElapsedSec % 60
+		elapsedText = fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+	}
+	etaText := metrics.FormatETA(rem, live.UsefulBPS, p.ETAFormat)
+	if live.UsefulBPS <= 0 && j.State == transfer.StateTransferring && live.LocalBPS > 0 {
+		etaText = "~" + metrics.FormatETA(rem, live.LocalBPS, p.ETAFormat)
+	}
+	var finishAtText string
+	if j.State == transfer.StateTransferring && rem > 0 {
+		rate := live.UsefulBPS
+		if rate <= 0 {
+			rate = live.LocalBPS
+		}
+		if rate > 0 {
+			finishAtText = time.Now().Add(time.Duration(float64(rem) / rate * float64(time.Second))).Local().Format("15:04")
+		}
+	}
+
 	return JobView{
 		ID:                  string(j.ID),
 		Direction:           string(j.Direction),
@@ -138,8 +174,13 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		CanRestart:          flags.Restart,
 		CanAcceptUnverified: flags.AcceptUnverified,
 		FractionText:        metrics.FormatFraction(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.BytePrecision),
+		RemainingText:       remainingText,
 		SpeedText:           metrics.FormatSpeed(live.LocalBPS, p.SpeedUnit, p.SpeedPrecision),
-		ETAText:             metrics.FormatETA(j.TotalBytes-j.ConfirmedOffset, live.UsefulBPS, p.ETAFormat),
+		AvgSpeedText:        avgSpeedText,
+		SpeedBPS:            live.LocalBPS,
+		ETAText:             etaText,
+		ElapsedText:         elapsedText,
+		FinishAtText:        finishAtText,
 		ChunkSizeText:       metrics.FormatSize(j.ChunkSize, p.UnitSystem, 0),
 		ChunksText:          fmt.Sprintf("%d / %d", metrics.CompletedChunks(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize), metrics.TotalChunks(j.TotalBytes, j.ChunkSize)),
 		CurrentChunkText:    metrics.CurrentChunk(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, completed),

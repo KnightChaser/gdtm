@@ -3,11 +3,14 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
 	"github.com/KnightChaser/gdtm/internal/platform"
 	"github.com/KnightChaser/gdtm/internal/transfer"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Keep the original telemetry fields for existing event consumers.
@@ -33,6 +36,9 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 	}
 	a.emit(a.ctx, "transfer:snapshot", event)
 	if event.Job != nil {
+		if !testing.Testing() {
+			a.updateWindowChrome(event.Job)
+		}
 		a.mu.Lock()
 		if a.notifiedFailed == nil {
 			a.notifiedFailed = make(map[transfer.JobID]bool)
@@ -40,15 +46,53 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 		if event.Job.State == string(transfer.StateFailedRecoverable) {
 			if !a.notifiedFailed[snap.JobID] {
 				a.notifiedFailed[snap.JobID] = true
+				title := a.windowTitle
+				a.mu.Unlock()
 				if !testing.Testing() {
-					go platform.FlashWindowByTitle("gdtm — Google Drive Transfer Manager")
+					go platform.FlashWindowByTitle(title)
 				}
+				return
 			}
 		} else {
 			delete(a.notifiedFailed, snap.JobID)
 		}
 		a.mu.Unlock()
 	}
+}
+
+func (a *App) updateWindowChrome(j *JobView) {
+	if a.ctx == nil || j == nil {
+		return
+	}
+	const baseTitle = "gdtm — Google Drive Transfer Manager"
+	title := baseTitle
+	tooltip := baseTitle
+
+	switch j.State {
+	case string(transfer.StateTransferring), string(transfer.StatePreparing), string(transfer.StateVerifying):
+		pct := j.PercentValue
+		if (j.State == string(transfer.StatePreparing) || j.State == string(transfer.StateVerifying)) && j.Hash != nil {
+			pct = j.Hash.PercentValue
+		} else if j.State == string(transfer.StateTransferring) && j.InFlightBytes > 0 {
+			total, _ := strconv.ParseInt(j.TotalBytes, 10, 64)
+			confirmed, _ := strconv.ParseInt(j.ConfirmedBytes, 10, 64)
+			if total > 0 {
+				pct = min(100.0, float64(confirmed+j.InFlightBytes)/float64(total)*100.0)
+			}
+		}
+		title = fmt.Sprintf("[%.2f%%] %s", pct, baseTitle)
+		tooltip = fmt.Sprintf("gdtm — %.2f%% · %s · ETA %s", pct, j.SpeedText, j.ETAText)
+	}
+
+	a.mu.Lock()
+	changed := a.windowTitle != title
+	a.windowTitle = title
+	a.mu.Unlock()
+
+	if changed {
+		wailsRuntime.WindowSetTitle(a.ctx, title)
+	}
+	platform.SetTrayTooltip(tooltip)
 }
 
 // Serialize reads with ListJobs so a delayed response can be compared to
