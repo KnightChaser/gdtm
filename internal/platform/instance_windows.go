@@ -5,8 +5,7 @@ package platform
 import (
 	"fmt"
 	"os/exec"
-	"strings"
-	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -66,41 +65,33 @@ func OpenFolder(dir string) error {
 	return exec.Command("explorer.exe", dir).Start()
 }
 
-// ShowToastNotification displays a Windows desktop notification without flashing a console window.
-func ShowToastNotification(title, message string) {
-	xmlEsc := strings.NewReplacer(
-		"&", "&amp;",
-		"<", "&lt;",
-		">", "&gt;",
-		"\"", "&quot;",
-		"'", "&apos;",
-	)
-	psEsc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
-	tXML, mXML := xmlEsc.Replace(title), xmlEsc.Replace(message)
-	ps := fmt.Sprintf(`
-try {
-  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-  $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">%s</text><text id="2">%s</text></binding></visual></toast>')
-  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-  $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
-  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
-} catch {
-  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-  $n = New-Object System.Windows.Forms.NotifyIcon
-  $n.Icon = [System.Drawing.SystemIcons]::Warning
-  $n.Visible = $true
-  $n.ShowBalloonTip(5000, '%s', '%s', [System.Windows.Forms.ToolTipIcon]::Warning)
-  [System.Windows.Forms.Application]::DoEvents()
-  Start-Sleep -Seconds 5
-  $n.Dispose()
+type flashWInfo struct {
+	cbSize    uint32
+	hwnd      uintptr
+	dwFlags   uint32
+	uCount    uint32
+	dwTimeout uint32
 }
-`, psEsc(tXML), psEsc(mXML), psEsc(title), psEsc(message))
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: windows.CREATE_NO_WINDOW,
+
+// FlashWindowByTitle flashes the taskbar button for the window matching title until focused.
+func FlashWindowByTitle(title string) {
+	titlePtr, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return
 	}
-	_ = cmd.Run()
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	findWindow := user32.NewProc("FindWindowW")
+	flashWindowEx := user32.NewProc("FlashWindowEx")
+
+	hwnd, _, _ := findWindow.Call(0, uintptr(unsafe.Pointer(titlePtr)))
+	if hwnd == 0 {
+		return
+	}
+	info := flashWInfo{
+		cbSize:  uint32(unsafe.Sizeof(flashWInfo{})),
+		hwnd:    hwnd,
+		dwFlags: 0x00000003 | 0x0000000C, // FLASHW_ALL | FLASHW_TIMERNOFG
+		uCount:  5,
+	}
+	_, _, _ = flashWindowEx.Call(uintptr(unsafe.Pointer(&info)))
 }

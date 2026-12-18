@@ -49,6 +49,7 @@ export function App({ api = defaultBackend }: AppProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; kind: "info" | "warn" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const prevJobStatesRef = useRef<Record<string, string>>({});
 
   const showToast = useCallback((message: string, kind: "info" | "warn" = "info") => {
     setToast({ message, kind });
@@ -95,6 +96,18 @@ export function App({ api = defaultBackend }: AppProps) {
       })();
     });
   }, [api, auth.connected, destFolder.id, refresh, showToast, tab]);
+
+  useEffect(() => {
+    const prev = prevJobStatesRef.current;
+    const next: Record<string, string> = {};
+    for (const j of jobs) {
+      next[j.id] = j.state;
+      if (j.state === "FailedRecoverable" && prev[j.id] !== "FailedRecoverable") {
+        showToast(`${j.originalName} paused due to a connection issue. Reconnect and click Resume.`, "warn");
+      }
+    }
+    prevJobStatesRef.current = next;
+  }, [jobs, showToast]);
 
   const changeAccount = async () => {
     setActionError(null);

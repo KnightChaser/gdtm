@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
@@ -42,11 +41,7 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 			if !a.notifiedFailed[snap.JobID] {
 				a.notifiedFailed[snap.JobID] = true
 				if !testing.Testing() {
-					name := event.Job.OriginalName
-					go platform.ShowToastNotification(
-						"gdtm — Transfer Interrupted",
-						fmt.Sprintf("%s paused due to a connection error. Reconnect and click Resume.", name),
-					)
+					go platform.FlashWindowByTitle("gdtm — Google Drive Transfer Manager")
 				}
 			}
 		} else {
