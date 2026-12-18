@@ -17,6 +17,8 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     listDriveFolder: vi.fn().mockResolvedValue({ entries: [], nextPageToken: "" }),
     createDriveFolder: vi.fn(),
     openDriveFile: vi.fn().mockResolvedValue(undefined),
+    openDataFolder: vi.fn().mockResolvedValue(undefined),
+    clearLocalData: vi.fn().mockResolvedValue(undefined),
     pickLocalFiles: vi.fn().mockResolvedValue([]),
     pickLocalDirectory: vi.fn().mockResolvedValue(""),
     enqueueUpload: vi.fn(),

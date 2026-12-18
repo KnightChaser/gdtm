@@ -22,6 +22,8 @@ export interface BackendAPI {
   removeJob(id: string): Promise<void>;
   getPreferences(): Promise<Preferences>;
   savePreferences(p: Preferences): Promise<void>;
+  openDataFolder(): Promise<void>;
+  clearLocalData(): Promise<void>;
 }
 
 declare global {
@@ -85,6 +87,16 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) return;
     return app.OpenDriveFile(fileID, isFolder);
+  },
+  async openDataFolder() {
+    const app = wailsApp();
+    if (!app) throw new Error("Wails backend unavailable");
+    return app.OpenDataFolder();
+  },
+  async clearLocalData() {
+    const app = wailsApp();
+    if (!app) throw new Error("Wails backend unavailable");
+    return app.ClearLocalData();
   },
   async pickLocalFiles() {
     const app = wailsApp();

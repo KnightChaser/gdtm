@@ -9,6 +9,10 @@ interface Props {
   onChangeAccount: () => void;
   onChangePrefs: (next: Preferences) => void;
   onSavePrefs: () => void;
+  hasActiveTransfer: boolean;
+  clearingData: boolean;
+  onOpenDataFolder: () => void;
+  onRequestClearData: () => void;
 }
 
 export function SettingsPanel({
@@ -19,7 +23,11 @@ export function SettingsPanel({
   onImportOAuth,
   onChangeAccount,
   onChangePrefs,
-  onSavePrefs
+  onSavePrefs,
+  hasActiveTransfer,
+  clearingData,
+  onOpenDataFolder,
+  onRequestClearData
 }: Props) {
   return (
     <section className="panel settings-panel">
@@ -27,6 +35,7 @@ export function SettingsPanel({
         <h2>Account & OAuth</h2>
         <p className="settings-note">
           Credentials and refresh tokens are encrypted locally with Windows DPAPI (current-user scope).
+          Disconnect clears OAuth tokens only and preserves transfer checkpoints and your OAuth client JSON.
         </p>
         <textarea
           rows={4}
@@ -157,6 +166,29 @@ export function SettingsPanel({
         <button type="button" className="btn-primary" onClick={onSavePrefs}>
           Save Preferences
         </button>
+      </div>
+
+      <div className="settings-card">
+        <h2>Local Data</h2>
+        <p className="settings-note">
+          Local state (SQLite database, checkpoints, preferences, and encrypted OAuth credentials) is stored in{" "}
+          <code>%LOCALAPPDATA%\gdtm\</code>. Clearing local data resets everything and signs you out, without deleting
+          Google Drive files or completed downloads.
+        </p>
+        <div className="toolbar" style={{ marginTop: 10, marginBottom: 0 }}>
+          <button type="button" onClick={onOpenDataFolder}>
+            Open data folder
+          </button>
+          <button
+            type="button"
+            className="btn-danger"
+            disabled={clearingData || hasActiveTransfer}
+            title={hasActiveTransfer ? "Pause or cancel active transfers before clearing local data" : undefined}
+            onClick={onRequestClearData}
+          >
+            {clearingData ? "Clearing..." : "Clear local data"}
+          </button>
+        </div>
       </div>
     </section>
   );

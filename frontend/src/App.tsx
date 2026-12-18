@@ -43,6 +43,8 @@ export function App({ api = defaultBackend }: AppProps) {
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
   const [historyPage, setHistoryPage] = useState(1);
   const [oauthJson, setOauthJson] = useState("");
+  const [confirmClearData, setConfirmClearData] = useState(false);
+  const [clearingData, setClearingData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -542,7 +544,75 @@ export function App({ api = defaultBackend }: AppProps) {
           onChangeAccount={changeAccount}
           onChangePrefs={setDraft}
           onSavePrefs={handleSavePrefs}
+          hasActiveTransfer={activeJobs.some((j) =>
+            ["Queued", "Preparing", "Transferring", "RetryWaiting", "Verifying", "Pausing", "Cancelling"].includes(j.state)
+          )}
+          clearingData={clearingData}
+          onOpenDataFolder={() =>
+            void api.openDataFolder().catch(() => setActionError("Could not open local data folder."))
+          }
+          onRequestClearData={() => setConfirmClearData(true)}
         />
+      )}
+
+      {confirmClearData && (
+        <div className="modal-backdrop" onClick={() => !clearingData && setConfirmClearData(false)}>
+          <aside
+            className="details-drawer modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm clear local data"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="details-header">
+              <strong>Clear local data?</strong>
+              <button type="button" disabled={clearingData} onClick={() => setConfirmClearData(false)}>
+                Cancel
+              </button>
+            </div>
+            <p className="settings-note" style={{ marginTop: 10 }}>
+              This will permanently delete your local SQLite database, transfer checkpoints, history, preferences, and
+              saved OAuth credentials/tokens.
+              {auth.connected ? " You will be signed out and must re-import your OAuth JSON to sign in again." : ""}{" "}
+              Files in Google Drive and completed downloads will not be affected.
+            </p>
+            <div className="toolbar" style={{ marginTop: 14, marginBottom: 0, justifyContent: "flex-end" }}>
+              <button type="button" disabled={clearingData} onClick={() => setConfirmClearData(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={clearingData}
+                onClick={async () => {
+                  setClearingData(true);
+                  setActionError(null);
+                  try {
+                    await api.clearLocalData();
+                    setConfirmClearData(false);
+                    setAuth({ connected: false });
+                    setOauthJson("");
+                    setSelectedJobId(null);
+                    setSelectedHistoryIds(new Set());
+                    setHistoryPage(1);
+                    setDriveEntries([]);
+                    setBreadcrumbs([{ id: "root", name: "My Drive" }]);
+                    setDestFolder({ id: "root", name: "My Drive", fullPath: "My Drive" });
+                    setSavedPrefs(await api.getPreferences());
+                    setDraft(null);
+                    await refresh();
+                  } catch (err) {
+                    setActionError(err instanceof Error ? err.message : "Could not clear local data.");
+                  } finally {
+                    setClearingData(false);
+                  }
+                }}
+              >
+                {clearingData ? "Clearing..." : "Confirm Clear"}
+              </button>
+            </div>
+          </aside>
+        </div>
       )}
 
       {inspectedJob && (
