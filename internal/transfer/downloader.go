@@ -168,8 +168,18 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 		return mismatch(ctx, d.store, job, "target_exists", "Partial file aliases the destination")
 	}
 	offset := job.ConfirmedOffset
+	if job.ErrorCategory == restartApproved {
+		offset = 0
+		job.ConfirmedOffset = 0
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if err := d.store.UpdateJobCheckpoint(ctx, id, 0, nil); err != nil {
+			return err
+		}
+	}
 	if stat.Size() < offset {
-		return mismatch(ctx, d.store, job, "local_corrupt", "Partial file shorter than checkpoint")
+		return mismatch(ctx, d.store, job, "local_corrupt", "Some downloaded chunks are missing (Partial file shorter than checkpoint). Restart the download from the beginning.")
 	}
 	if stat.Size() > offset {
 		if err := f.Truncate(offset); err != nil {

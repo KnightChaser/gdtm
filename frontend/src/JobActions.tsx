@@ -36,7 +36,9 @@ export function JobActions({ job, pending, onCommand, location }: Props) {
   const canResume = job.canResume ?? (job.state !== "ActionRequired" || needsRetry
     || (job.errorCategory === "account_mismatch" && Boolean(job.accountResolved)));
   const allowPause = job.canPause ?? canPause(job);
-  const allowRestart = job.canRestart ?? (job.direction === "upload" && job.state === "ActionRequired" && job.errorCategory === "session_expired");
+  const allowRestart = job.canRestart ?? (job.state === "ActionRequired" &&
+    ((job.direction === "upload" && job.errorCategory === "session_expired") ||
+      (job.direction === "download" && job.errorCategory === "local_corrupt")));
   const allowAccept = job.canAcceptUnverified ?? (job.state === "ActionRequired" && job.errorCategory === "checksum_missing" && job.verificationResult === "no_remote_checksum");
 
   function button(command: JobCommand, allowed = true, label: string = command, variant = "") {
@@ -50,7 +52,7 @@ export function JobActions({ job, pending, onCommand, location }: Props) {
   return (
     <>
       {location === "card" && (needsResume ? button("Resume", canResume, needsRetry ? "Retry" : "Resume", "btn-primary") : button("Pause", allowPause))}
-      {allowRestart && button("Restart upload", true, "Restart upload", "btn-primary")}
+      {allowRestart && button("Restart upload", true, job.direction === "download" ? "Restart download" : "Restart upload", "btn-primary")}
       {allowAccept && button("Accept unverified", true, "Accept unverified", "btn-primary")}
       {location !== "history" && button("Cancel")}
       {button("Remove", true, "Remove", "btn-danger")}

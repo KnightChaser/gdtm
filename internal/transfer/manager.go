@@ -211,7 +211,8 @@ func AllowedActions(j *Job, hasValidator bool) ActionFlags {
 		}
 	}
 	resume := j.State == StatePaused || j.State == StateFailedRecoverable || retry
-	restart := j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == CategorySessionExpired
+	restart := (j.Direction == DirectionUpload && j.State == StateActionRequired && j.ErrorCategory == CategorySessionExpired) ||
+		(j.Direction == DirectionDownload && j.State == StateActionRequired && j.ErrorCategory == "local_corrupt")
 	accept := j.State == StateActionRequired && j.ErrorCategory == CategoryChecksumMissing &&
 		j.VerificationResult == "no_remote_checksum" && j.SourceChecksum != "" && j.ConfirmedOffset == j.TotalBytes
 	return ActionFlags{
