@@ -41,6 +41,7 @@ export function App({ api = defaultBackend }: AppProps) {
   const [driveEntries, setDriveEntries] = useState<RemoteEntry[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
+  const [historyPage, setHistoryPage] = useState(1);
   const [oauthJson, setOauthJson] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -179,11 +180,28 @@ export function App({ api = defaultBackend }: AppProps) {
   }
 
   const activeJobs = jobs.filter((j) => j.state !== "Completed" && j.state !== "Cancelled");
-  const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled");
+  const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled").slice().reverse();
+  const HISTORY_PAGE_SIZE = 20;
+  const totalHistoryPages = Math.max(1, Math.ceil(historyJobs.length / HISTORY_PAGE_SIZE));
+  const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+  const pagedHistoryJobs = historyJobs.slice(
+    (safeHistoryPage - 1) * HISTORY_PAGE_SIZE,
+    safeHistoryPage * HISTORY_PAGE_SIZE
+  );
   const primaryJob = primaryTransfer(activeJobs);
   const inspectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
 
-  const allHistorySelected = historyJobs.length > 0 && historyJobs.every((j) => selectedHistoryIds.has(j.id));
+  useEffect(() => {
+    if (!inspectedJob) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedJobId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectedJob]);
+
+  const allPageHistorySelected =
+    pagedHistoryJobs.length > 0 && pagedHistoryJobs.every((j) => selectedHistoryIds.has(j.id));
 
   const toggleHistorySelection = (id: string) => {
     setSelectedHistoryIds((prev) => {
@@ -194,8 +212,20 @@ export function App({ api = defaultBackend }: AppProps) {
     });
   };
 
+  const togglePageHistory = () => {
+    setSelectedHistoryIds((prev) => {
+      const next = new Set(prev);
+      if (allPageHistorySelected) {
+        for (const j of pagedHistoryJobs) next.delete(j.id);
+      } else {
+        for (const j of pagedHistoryJobs) next.add(j.id);
+      }
+      return next;
+    });
+  };
+
   const toggleAllHistory = () => {
-    if (allHistorySelected) {
+    if (historyJobs.length > 0 && historyJobs.every((j) => selectedHistoryIds.has(j.id))) {
       setSelectedHistoryIds(new Set());
       return;
     }
@@ -410,14 +440,19 @@ export function App({ api = defaultBackend }: AppProps) {
           {historyJobs.length > 0 ? (
             <>
               <div className="toolbar">
-                <button type="button" onClick={toggleAllHistory}>
-                  {allHistorySelected ? "Deselect all" : "Select all"}
-                </button>
-                {selectedHistoryIds.size > 0 && (
-                  <button type="button" className="btn-danger" onClick={() => void handleBulkRemoveHistory()}>
-                    Remove selected ({selectedHistoryIds.size})
+                <div className="card-actions-group">
+                  <button type="button" onClick={toggleAllHistory}>
+                    {selectedHistoryIds.size === historyJobs.length ? "Clear selection" : `Select all (${historyJobs.length})`}
                   </button>
-                )}
+                  {selectedHistoryIds.size > 0 && (
+                    <button type="button" className="btn-danger" onClick={() => void handleBulkRemoveHistory()}>
+                      Remove selected ({selectedHistoryIds.size})
+                    </button>
+                  )}
+                </div>
+                <span className="settings-note" style={{ margin: 0 }}>
+                  Click any row to view full details
+                </span>
               </div>
               <table className="queue-table">
                 <thead>
@@ -425,9 +460,9 @@ export function App({ api = defaultBackend }: AppProps) {
                     <th className="col-check">
                       <input
                         type="checkbox"
-                        aria-label="Select all history"
-                        checked={allHistorySelected}
-                        onChange={toggleAllHistory}
+                        aria-label="Select all on page"
+                        checked={allPageHistorySelected}
+                        onChange={togglePageHistory}
                       />
                     </th>
                     <th>File</th>
@@ -439,7 +474,7 @@ export function App({ api = defaultBackend }: AppProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {historyJobs.map((j) => (
+                  {pagedHistoryJobs.map((j) => (
                     <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
                       <td onClick={(e) => e.stopPropagation()}>
                         <input
@@ -463,6 +498,27 @@ export function App({ api = defaultBackend }: AppProps) {
                   ))}
                 </tbody>
               </table>
+              {totalHistoryPages > 1 && (
+                <div className="pagination-bar">
+                  <button
+                    type="button"
+                    disabled={safeHistoryPage <= 1}
+                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </button>
+                  <span className="settings-note" style={{ margin: 0 }}>
+                    Page {safeHistoryPage} / {totalHistoryPages} · {historyJobs.length} items
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeHistoryPage >= totalHistoryPages}
+                    onClick={() => setHistoryPage((p) => Math.min(totalHistoryPages, p + 1))}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <p className="empty-state">No completed or cancelled transfers yet.</p>
@@ -489,42 +545,50 @@ export function App({ api = defaultBackend }: AppProps) {
       )}
 
       {inspectedJob && (
-        <aside className="details-drawer" aria-label="Job details">
-          <div className="card-head">
-            <strong className="card-title" title={inspectedJob.originalName}>Details: {inspectedJob.originalName}</strong>
-            <div className="card-actions-group">
-              {inspectedJob.remoteFileId && (
-                <button
-                  type="button"
-                  onClick={() => void api.openDriveFile(inspectedJob.remoteFileId!, false).catch((err) => setActionError(String(err)))}
-                >
-                  Open in Google Drive
+        <div className="modal-backdrop" onClick={() => setSelectedJobId(null)}>
+          <aside
+            className="details-drawer modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Job details"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-head">
+              <strong className="card-title" title={inspectedJob.originalName}>Details: {inspectedJob.originalName}</strong>
+              <div className="card-actions-group">
+                {inspectedJob.remoteFileId && inspectedJob.state === "Completed" && (
+                  <button
+                    type="button"
+                    onClick={() => void api.openDriveFile(inspectedJob.remoteFileId!, false).catch((err) => setActionError(String(err)))}
+                  >
+                    Open in Google Drive
+                  </button>
+                )}
+                <button type="button" className="btn-primary" onClick={() => setSelectedJobId(null)}>
+                  Close
                 </button>
-              )}
-              <button type="button" onClick={() => setSelectedJobId(null)}>
-                Close
-              </button>
+              </div>
             </div>
-          </div>
-          <div className="details-grid">
-            <div>Status: {inspectedJob.direction} · {inspectedJob.state} ({inspectedJob.percentText})</div>
-            <div>Size: {inspectedJob.fractionText} ({inspectedJob.totalBytes} B)</div>
-            <div>Exact bytes: {inspectedJob.confirmedBytes} / {inspectedJob.totalBytes}</div>
-            <div>Retries: {inspectedJob.retryCount}</div>
-            <div>Created: {inspectedJob.createdAtText || "—"}</div>
-            <div>Updated: {inspectedJob.updatedAtText || "—"}</div>
-            <div>Checkpoint: {inspectedJob.checkpointText}</div>
-            <div>Verification: {verificationText(inspectedJob)}</div>
-            <div className="cell-truncate" title={inspectedJob.sourceChecksum || "—"}>
-              Source SHA-256: {inspectedJob.sourceChecksum || "—"}
+            <div className="details-grid">
+              <div>Status: {inspectedJob.direction} · {inspectedJob.state} ({inspectedJob.percentText})</div>
+              <div>Size: {inspectedJob.fractionText} ({inspectedJob.totalBytes} B)</div>
+              <div>Exact bytes: {inspectedJob.confirmedBytes} / {inspectedJob.totalBytes}</div>
+              <div>Retries: {inspectedJob.retryCount}</div>
+              <div>Created: {inspectedJob.createdAtText || "—"}</div>
+              <div>Updated: {inspectedJob.updatedAtText || "—"}</div>
+              <div>Checkpoint: {inspectedJob.checkpointText}</div>
+              <div>Verification: {verificationText(inspectedJob)}</div>
+              <div className="cell-truncate" title={inspectedJob.sourceChecksum || "—"}>
+                Source SHA-256: {inspectedJob.sourceChecksum || "—"}
+              </div>
+              <div className="cell-truncate" title={inspectedJob.remoteChecksum || "—"}>
+                Remote checksum: {inspectedJob.remoteChecksum || "—"}
+              </div>
             </div>
-            <div className="cell-truncate" title={inspectedJob.remoteChecksum || "—"}>
-              Remote checksum: {inspectedJob.remoteChecksum || "—"}
-            </div>
-          </div>
-          <div className="card-path" title={inspectedJob.localPath}>Path: {inspectedJob.localPath}</div>
-          <div style={{ marginTop: 4 }}>Last error: {inspectedJob.sanitizedError || "None"}</div>
-        </aside>
+            <div className="card-path" title={inspectedJob.localPath}>Path: {inspectedJob.localPath}</div>
+            <div style={{ marginTop: 6 }}>Last error: {inspectedJob.sanitizedError || "None"}</div>
+          </aside>
+        </div>
       )}
     </main>
   );
