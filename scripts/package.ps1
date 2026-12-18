@@ -8,7 +8,9 @@ Write-Host "Running frontend clean build..."
 Push-Location frontend
 try {
     npm ci
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
     npm run build
+    if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
 }
@@ -28,6 +30,7 @@ if ($Installer) {
 
 Write-Host "Running: wails $($wailsArgs -join ' ')"
 & wails @wailsArgs
+if ($LASTEXITCODE -ne 0) { throw "wails build failed with exit code $LASTEXITCODE" }
 
 $binDir = Join-Path $PSScriptRoot "..\build\bin"
 $artifacts = Get-ChildItem -Path $binDir -Filter "*.exe" | Sort-Object Name
