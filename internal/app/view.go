@@ -22,9 +22,11 @@ type HashView struct {
 
 // JobView is the UI-safe representation of a transfer job with formatted metrics.
 type JobView struct {
-	InFlightBytes      int64     `json:"inFlightBytes"`
-	ActivityText       string    `json:"activityText"`
-	Hash               *HashView `json:"hash,omitempty"`
+	InFlightBytes       int64     `json:"inFlightBytes"`
+	ActivityText        string    `json:"activityText"`
+	ChunkBytes          int64     `json:"chunkBytes"`
+	ChunkTotalText      string    `json:"chunkTotalText"`
+	Hash                *HashView `json:"hash,omitempty"`
 	Revision           uint64    `json:"revision"`
 	AccountResolved    bool      `json:"accountResolved,omitempty"`
 	CanPause           bool      `json:"canPause,omitempty"`
@@ -50,6 +52,10 @@ type JobView struct {
 	ChunksText         string    `json:"chunksText"`
 	CurrentChunkText   string    `json:"currentChunkText"`
 	CheckpointText     string    `json:"checkpointText"`
+	CreatedAtText      string    `json:"createdAtText"`
+	UpdatedAtText      string    `json:"updatedAtText"`
+	SourceChecksum     string    `json:"sourceChecksum,omitempty"`
+	RemoteChecksum     string    `json:"remoteChecksum,omitempty"`
 	RetryCount         int       `json:"retryCount"`
 	ErrorCategory      string    `json:"errorCategory,omitempty"`
 	SanitizedError     string    `json:"sanitizedError,omitempty"`
@@ -95,6 +101,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 	}
 
 	flags := transfer.AllowedActions(j, a.authSvc != nil)
+	chunkBytes := min(j.ChunkSize, max(0, j.TotalBytes-j.ConfirmedOffset))
 
 	return JobView{
 		ID:                  string(j.ID),
@@ -110,6 +117,8 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		PercentValue:        metrics.PercentValue(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
 		InFlightBytes:       live.InFlightBytes,
 		ActivityText:        metrics.FormatSize(live.InFlightBytes, p.UnitSystem, p.BytePrecision),
+		ChunkBytes:          chunkBytes,
+		ChunkTotalText:      metrics.FormatSize(chunkBytes, p.UnitSystem, p.BytePrecision),
 		Hash:                hashView,
 		CanPause:            flags.Pause,
 		CanResume:           flags.Resume,
@@ -123,6 +132,10 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		ChunksText:          fmt.Sprintf("%d / %d", metrics.CompletedChunks(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize), metrics.TotalChunks(j.TotalBytes, j.ChunkSize)),
 		CurrentChunkText:    metrics.CurrentChunk(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, completed),
 		CheckpointText:      cpText,
+		CreatedAtText:       j.CreatedAt.Local().Format("2006-01-02 15:04:05"),
+		UpdatedAtText:       j.UpdatedAt.Local().Format("2006-01-02 15:04:05"),
+		SourceChecksum:      j.SourceChecksum,
+		RemoteChecksum:      j.RemoteChecksum,
 		RetryCount:          j.RetryCount,
 		ErrorCategory:       j.ErrorCategory,
 		SanitizedError:      integrity.Redact(j.SanitizedError),
