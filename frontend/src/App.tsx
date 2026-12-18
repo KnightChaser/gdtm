@@ -730,13 +730,13 @@ export function App({ api = defaultBackend }: AppProps) {
               <div className="detail-row">
                 <span className="detail-value">Created: {inspectedJob.createdAtText || "—"}</span>
                 {inspectedJob.createdAtText && (
-                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.createdAtText); showToast("Copied to clipboard"); }}>Copy</button>
+                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.createdAtText!); showToast("Copied to clipboard"); }}>Copy</button>
                 )}
               </div>
               <div className="detail-row">
                 <span className="detail-value">Updated: {inspectedJob.updatedAtText || "—"}</span>
                 {inspectedJob.updatedAtText && (
-                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.updatedAtText); showToast("Copied to clipboard"); }}>Copy</button>
+                  <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard?.writeText(inspectedJob.updatedAtText!); showToast("Copied to clipboard"); }}>Copy</button>
                 )}
               </div>
               <div>Checkpoint: {inspectedJob.checkpointText}</div>
