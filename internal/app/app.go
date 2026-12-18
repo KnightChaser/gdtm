@@ -45,10 +45,23 @@ type DriveListResult struct {
 	NextPageToken string       `json:"nextPageToken"`
 }
 
+// HashView formats transient local file hashing progress for the UI.
+type HashView struct {
+	Phase          string  `json:"phase"`
+	ProcessedBytes string  `json:"processedBytes"`
+	TotalBytes     string  `json:"totalBytes"`
+	PercentText    string  `json:"percentText"`
+	PercentValue   float64 `json:"percentValue"`
+	FractionText   string  `json:"fractionText"`
+	SpeedText      string  `json:"speedText"`
+	ETAText        string  `json:"etaText"`
+}
+
 // JobView is the UI-safe representation of a transfer job with formatted metrics.
 type JobView struct {
-	InFlightBytes      int64   `json:"inFlightBytes"`
-	ActivityText       string  `json:"activityText"`
+	InFlightBytes      int64     `json:"inFlightBytes"`
+	ActivityText       string    `json:"activityText"`
+	Hash               *HashView `json:"hash,omitempty"`
 	Revision           uint64  `json:"revision"`
 	AccountResolved    bool    `json:"accountResolved,omitempty"`
 	ID                 string  `json:"id"`
@@ -645,6 +658,28 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		cpText = j.CheckpointAt.Local().Format("15:04:05")
 	}
 
+	var hashView *HashView
+	if live.Hash != nil {
+		h := live.Hash
+		speedText := "—"
+		etaText := "—"
+		if h.BytesPerSec > 0 {
+			speedText = metrics.FormatSpeed(h.BytesPerSec, p.SpeedUnit, p.SpeedPrecision)
+			etaText = metrics.FormatETA(h.TotalBytes-h.ProcessedBytes, h.BytesPerSec, p.ETAFormat)
+		}
+		doneHash := h.TotalBytes > 0 && h.ProcessedBytes >= h.TotalBytes
+		hashView = &HashView{
+			Phase:          string(h.Phase),
+			ProcessedBytes: fmt.Sprintf("%d", h.ProcessedBytes),
+			TotalBytes:     fmt.Sprintf("%d", h.TotalBytes),
+			PercentText:    metrics.FormatPercent(h.ProcessedBytes, h.TotalBytes, doneHash, p.PercentPrecision),
+			PercentValue:   metrics.PercentValue(h.ProcessedBytes, h.TotalBytes, doneHash, p.PercentPrecision),
+			FractionText:   metrics.FormatFraction(h.ProcessedBytes, h.TotalBytes, p.UnitSystem, p.BytePrecision),
+			SpeedText:      speedText,
+			ETAText:        etaText,
+		}
+	}
+
 	return JobView{
 		ID:                 string(j.ID),
 		Direction:          string(j.Direction),
@@ -659,6 +694,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		PercentValue:       metrics.PercentValue(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
 		InFlightBytes:      live.InFlightBytes,
 		ActivityText:       metrics.FormatSize(live.InFlightBytes, p.UnitSystem, p.BytePrecision),
+		Hash:               hashView,
 		FractionText:       metrics.FormatFraction(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.BytePrecision),
 		SpeedText:          metrics.FormatSpeed(live.LocalBPS, p.SpeedUnit, p.SpeedPrecision),
 		ETAText:            metrics.FormatETA(j.TotalBytes-j.ConfirmedOffset, live.UsefulBPS, p.ETAFormat),

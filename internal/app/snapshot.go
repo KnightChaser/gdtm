@@ -63,7 +63,7 @@ func (a *App) versionedView(j *transfer.Job, live transfer.Activity) JobView {
 }
 
 func (a *App) activityFor(j *transfer.Job) transfer.Activity {
-	if a.manager == nil || j.State != transfer.StateTransferring {
+	if a.manager == nil || (j.State != transfer.StateTransferring && j.State != transfer.StatePreparing && j.State != transfer.StateVerifying) {
 		return transfer.Activity{}
 	}
 	return a.manager.ActivityFor(j.ID, j.ConfirmedOffset)

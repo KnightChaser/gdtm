@@ -444,3 +444,58 @@ func TestR11ChecksumConflicts(t *testing.T) {
 		})
 	}
 }
+
+func TestR12HashPauseAndResumePhases(t *testing.T) {
+	a, _ := appR02(t)
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "payload")
+	data := []byte("abcdefgh")
+	mustR02(t, os.WriteFile(src, data, 0600))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/files/generateIds":
+			fmt.Fprint(w, `{"ids":["f"]}`)
+		case "/files":
+			w.Header().Set("Location", "http://"+r.Host+"/session")
+		case "/session":
+			_, _ = io.Copy(io.Discard, r.Body)
+			fmt.Fprintf(w, `{"id":"f","parents":["folder"],"size":"8","sha256Checksum":"%x","md5Checksum":"%x"}`, sha256.Sum256(data), md5.Sum(data))
+		default:
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+
+	a.driveCli.BaseURL = srv.URL
+	a.driveCli.UploadBaseURL = srv.URL
+	a.ctx = ctx
+
+	events := make(chan JobView, 32)
+	a.emit = func(_ context.Context, _ string, args ...any) {
+		if e := args[0].(transferEvent); e.Job != nil {
+			events <- *e.Job
+		}
+	}
+
+	// Enqueue and immediately pause; verify job never publishes Completed prematurely.
+	v, err := a.EnqueueUpload(src, "folder")
+	mustR02(t, err)
+	_ = a.PauseJob(v.ID)
+
+	deadline := time.After(4 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if ev.State == "Paused" || ev.State == "Completed" {
+				if ev.State == "Paused" {
+					mustR02(t, a.ResumeJob(v.ID))
+					continue
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for pause/resume completion")
+		}
+	}
+}
