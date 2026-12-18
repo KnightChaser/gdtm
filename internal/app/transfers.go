@@ -91,6 +91,9 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 	if err != nil {
 		return JobView{}, err
 	}
+	if err := platform.CheckDestinationSpace(destDir, meta.Size); err != nil {
+		return JobView{}, err
+	}
 
 	a.mu.Lock()
 	chunkSize := a.prefs.ChunkSizeBytes

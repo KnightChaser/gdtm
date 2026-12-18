@@ -13,6 +13,10 @@ var (
 	ErrInvalidFileName = errors.New("invalid or unsafe Windows filename")
 	// ErrTargetExists is returned when a target file already exists and overwrite is not authorized.
 	ErrTargetExists = errors.New("target file already exists")
+	// ErrInsufficientDiskSpace is returned when the destination volume lacks free space for a download.
+	ErrInsufficientDiskSpace = errors.New("insufficient disk space")
+	// ErrFileTooLargeForFS is returned when a file exceeds the destination filesystem's max file size (e.g., 4 GiB on FAT32).
+	ErrFileTooLargeForFS = errors.New("file too large for destination filesystem")
 )
 
 var reservedWindowsNames = map[string]bool{
