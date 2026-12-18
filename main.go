@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
+	"os"
 
 	"github.com/KnightChaser/gdtm/internal/app"
+	"github.com/KnightChaser/gdtm/internal/platform"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -18,9 +21,20 @@ var assets embed.FS
 type App struct{ *app.App }
 
 func main() {
+	guard, err := platform.AcquireInstanceGuard(`Local\KnightChaser.gdtm.SingleInstance`)
+	if err != nil {
+		if errors.Is(err, platform.ErrAlreadyRunning) {
+			platform.ShowWarningDialog("gdtm — Google Drive Transfer Manager", "Another instance of gdtm is already running.")
+		} else {
+			println("Error:", err.Error())
+		}
+		os.Exit(1)
+	}
+	defer func() { _ = guard.Release() }()
+
 	backend := &App{app.NewApp()}
 
-	err := wails.Run(&options.App{
+	err = wails.Run(&options.App{
 		Title:     "gdtm — Google Drive Transfer Manager",
 		Width:     1120,
 		Height:    760,

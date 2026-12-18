@@ -44,3 +44,16 @@ func (g *windowsMutexGuard) Release() error {
 	g.handle = 0
 	return err
 }
+
+// ShowWarningDialog displays a native Windows warning message box.
+func ShowWarningDialog(title, message string) {
+	titlePtr, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return
+	}
+	msgPtr, err := windows.UTF16PtrFromString(message)
+	if err != nil {
+		return
+	}
+	_, _ = windows.MessageBox(0, msgPtr, titlePtr, windows.MB_OK|windows.MB_ICONWARNING)
+}
