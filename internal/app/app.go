@@ -297,3 +297,16 @@ func (a *App) SavePreferences(p metrics.Preferences) error {
 	return nil
 }
 
+
+// OpenDriveFile opens the Google Drive web page for a file or folder in the system browser.
+func (a *App) OpenDriveFile(fileID string, isFolder bool) error {
+	if fileID == "" {
+		return errors.New("fileID must not be empty")
+	}
+	escaped := url.PathEscape(fileID)
+	target := "https://drive.google.com/file/d/" + escaped + "/view"
+	if isFolder {
+		target = "https://drive.google.com/drive/folders/" + escaped
+	}
+	return browser.OpenURL(target)
+}
