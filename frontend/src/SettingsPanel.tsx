@@ -23,72 +23,128 @@ export function SettingsPanel({
 }: Props) {
   return (
     <section className="panel settings-panel">
-      <h2>Account & OAuth</h2>
-      <textarea
-        rows={4}
-        placeholder="Paste Google Desktop OAuth client JSON..."
-        value={oauthJson}
-        onChange={(e) => onOAuthJsonChange(e.target.value)}
-      />
-      <div className="toolbar">
-        <button type="button" onClick={onImportOAuth}>
-          Import OAuth JSON
-        </button>
-        <button type="button" onClick={onChangeAccount}>
-          {auth.connected ? "Disconnect" : "Sign in with Google"}
-        </button>
+      <div className="settings-card">
+        <h2>Account & OAuth</h2>
+        <p className="settings-note">
+          Credentials and refresh tokens are encrypted locally with Windows DPAPI (current-user scope).
+        </p>
+        <textarea
+          rows={4}
+          placeholder="Paste Google Desktop OAuth client JSON..."
+          value={oauthJson}
+          onChange={(e) => onOAuthJsonChange(e.target.value)}
+        />
+        <div className="toolbar" style={{ marginTop: 10, marginBottom: 0 }}>
+          <button type="button" onClick={onImportOAuth}>
+            Import OAuth JSON
+          </button>
+          <button type="button" className={auth.connected ? "btn-danger" : "btn-primary"} onClick={onChangeAccount}>
+            {auth.connected ? "Disconnect" : "Sign in with Google"}
+          </button>
+        </div>
       </div>
 
-      <h2>Telemetry & Transfer Preferences</h2>
-      <div className="settings-grid">
-        <label>
-          Unit system
-          <select
-            value={prefs.unitSystem}
-            onChange={(e) => onChangePrefs({ ...prefs, unitSystem: e.target.value as "iec" | "si" })}
-          >
-            <option value="iec">IEC (KiB, MiB, GiB)</option>
-            <option value="si">SI (kB, MB, GB)</option>
-          </select>
-        </label>
-        <label>
-          Speed unit
-          <select
-            value={prefs.speedUnit}
-            onChange={(e) => onChangePrefs({ ...prefs, speedUnit: e.target.value as Preferences["speedUnit"] })}
-          >
-            <option value="mib_s">MiB/s</option>
-            <option value="mb_s">MB/s</option>
-            <option value="mbps">Mbps</option>
-          </select>
-        </label>
-        <label>
-          Percent precision (0–6)
-          <input
-            type="number"
-            min={0}
-            max={6}
-            value={prefs.percentPrecision}
-            onChange={(e) => onChangePrefs({ ...prefs, percentPrecision: Number(e.target.value) })}
-          />
-        </label>
-        <label>
-          Chunk size
-          <select
-            value={prefs.chunkSizeBytes}
-            onChange={(e) => onChangePrefs({ ...prefs, chunkSizeBytes: Number(e.target.value) })}
-          >
-            {[4, 8, 16, 32, 64, 128, 256].map((mib) => (
-              <option key={mib} value={mib * 1024 * 1024}>
-                {mib} MiB
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="settings-card">
+        <h2>Telemetry & Transfer Preferences</h2>
+        <div className="settings-grid">
+          <label>
+            Unit system
+            <select
+              value={prefs.unitSystem}
+              onChange={(e) => onChangePrefs({ ...prefs, unitSystem: e.target.value as "iec" | "si" })}
+            >
+              <option value="iec">IEC (KiB, MiB, GiB)</option>
+              <option value="si">SI (kB, MB, GB)</option>
+            </select>
+          </label>
+          <label>
+            Speed unit
+            <select
+              value={prefs.speedUnit}
+              onChange={(e) => onChangePrefs({ ...prefs, speedUnit: e.target.value as Preferences["speedUnit"] })}
+            >
+              <option value="mib_s">MiB/s</option>
+              <option value="mb_s">MB/s</option>
+              <option value="mbps">Mbps</option>
+            </select>
+          </label>
+          <label>
+            Percent precision (0–6)
+            <input
+              type="number"
+              min={0}
+              max={6}
+              value={prefs.percentPrecision}
+              onChange={(e) => onChangePrefs({ ...prefs, percentPrecision: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Byte precision (0–4)
+            <input
+              type="number"
+              min={0}
+              max={4}
+              value={prefs.bytePrecision}
+              onChange={(e) => onChangePrefs({ ...prefs, bytePrecision: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Speed precision (0–4)
+            <input
+              type="number"
+              min={0}
+              max={4}
+              value={prefs.speedPrecision}
+              onChange={(e) => onChangePrefs({ ...prefs, speedPrecision: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            ETA format
+            <select
+              value={prefs.etaFormat}
+              onChange={(e) => onChangePrefs({ ...prefs, etaFormat: e.target.value as "hhmmss" | "compact" })}
+            >
+              <option value="hhmmss">HH:MM:SS</option>
+              <option value="compact">Compact (e.g. 56m 58s)</option>
+            </select>
+          </label>
+          <label>
+            Chunk size
+            <select
+              value={prefs.chunkSizeBytes}
+              onChange={(e) => onChangePrefs({ ...prefs, chunkSizeBytes: Number(e.target.value) })}
+            >
+              {[4, 8, 16, 32, 64, 128, 256].map((mib) => (
+                <option key={mib} value={mib * 1024 * 1024}>
+                  {mib} MiB
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Theme
+            <select
+              value={prefs.theme}
+              onChange={(e) => onChangePrefs({ ...prefs, theme: e.target.value as Preferences["theme"] })}
+            >
+              <option value="system">System</option>
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+            </select>
+          </label>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={prefs.localeGrouping}
+              onChange={(e) => onChangePrefs({ ...prefs, localeGrouping: e.target.checked })}
+            />
+            Digit grouping
+          </label>
+        </div>
+        <button type="button" className="btn-primary" onClick={onSavePrefs}>
+          Save Preferences
+        </button>
       </div>
-      <button type="button" onClick={onSavePrefs}>
-        Save Preferences
-      </button>
     </section>
   );
 }

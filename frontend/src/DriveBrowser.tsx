@@ -14,6 +14,18 @@ interface Props {
   onDownload: (entry: RemoteEntry) => void;
 }
 
+function formatEntrySize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let idx = 0;
+  let val = bytes;
+  while (idx < units.length - 1 && val >= 1024) {
+    val /= 1024;
+    idx++;
+  }
+  return idx === 0 ? `${bytes} B` : `${val.toFixed(2)} ${units[idx]}`;
+}
+
 export function DriveBrowser({ breadcrumbs, entries, onNavigate, onSetDestination, onRefresh, onDownload }: Props) {
   const current = breadcrumbs[breadcrumbs.length - 1];
   return (
@@ -21,65 +33,79 @@ export function DriveBrowser({ breadcrumbs, entries, onNavigate, onSetDestinatio
       <div className="toolbar">
         <div className="breadcrumbs">
           {breadcrumbs.map((b, idx) => (
-            <button
-              key={b.id}
-              type="button"
-              onClick={() => onNavigate(breadcrumbs.slice(0, idx + 1), b.id)}
-            >
-              {b.name}
-            </button>
+            <span key={b.id} className="breadcrumbs">
+              {idx > 0 && <span className="crumb-sep">/</span>}
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => onNavigate(breadcrumbs.slice(0, idx + 1), b.id)}
+              >
+                {b.name}
+              </button>
+            </span>
           ))}
         </div>
-        <button type="button" onClick={() => onSetDestination(current)}>
-          Set as Upload Destination
-        </button>
-        <button type="button" onClick={() => onRefresh(current.id)}>
-          Refresh
-        </button>
+        <div className="card-actions-group">
+          <button type="button" className="btn-primary" onClick={() => onSetDestination(current)}>
+            Set as Upload Destination
+          </button>
+          <button type="button" onClick={() => onRefresh(current.id)}>
+            Refresh
+          </button>
+        </div>
       </div>
-      <table className="queue-table">
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Type</th>
-            <th className="num">Size</th>
-            <th>Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {entries.map((e) => (
-            <tr key={e.id}>
-              <td>
-                {e.isFolder ? (
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => onNavigate([...breadcrumbs, { id: e.id, name: e.name }], e.id)}
-                  >
-                    📁 {e.name}
-                  </button>
-                ) : (
-                  e.name
-                )}
-              </td>
-              <td>{e.isFolder ? "Folder" : e.mimeType}</td>
-              <td className="num">{e.isFolder ? "—" : e.size}</td>
-              <td>
-                {!e.isFolder && (
-                  <button
-                    type="button"
-                    disabled={Boolean(e.unsupportedReason) || !e.canDownload}
-                    title={e.unsupportedReason || ""}
-                    onClick={() => onDownload(e)}
-                  >
-                    {e.unsupportedReason ? "Unsupported" : "Download"}
-                  </button>
-                )}
-              </td>
+      {entries.length > 0 ? (
+        <table className="queue-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th className="col-type">Type</th>
+              <th className="num col-size">Size</th>
+              <th className="col-drive-action">Action</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {entries.map((e) => (
+              <tr key={e.id}>
+                <td className="cell-truncate" title={e.name}>
+                  {e.isFolder ? (
+                    <button
+                      type="button"
+                      className="link-btn cell-truncate"
+                      title={e.name}
+                      onClick={() => onNavigate([...breadcrumbs, { id: e.id, name: e.name }], e.id)}
+                    >
+                      📁 {e.name}
+                    </button>
+                  ) : (
+                    e.name
+                  )}
+                </td>
+                <td className="cell-truncate" title={e.isFolder ? "Folder" : e.mimeType}>
+                  {e.isFolder ? "Folder" : e.mimeType}
+                </td>
+                <td className="num" title={e.isFolder ? "" : `${e.size} B`}>
+                  {e.isFolder ? "—" : formatEntrySize(e.size)}
+                </td>
+                <td>
+                  {!e.isFolder && (
+                    <button
+                      type="button"
+                      disabled={Boolean(e.unsupportedReason) || !e.canDownload}
+                      title={e.unsupportedReason || ""}
+                      onClick={() => onDownload(e)}
+                    >
+                      {e.unsupportedReason ? "Unsupported" : "Download"}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="empty-state">This folder is empty.</p>
+      )}
     </section>
   );
 }
