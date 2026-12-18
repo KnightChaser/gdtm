@@ -543,7 +543,7 @@ textarea {
   white-space: nowrap;
 }
 
-.col-check { width: 38px; text-align: center; }
+.col-check { width: 44px; text-align: center; overflow: visible; text-overflow: clip; padding-left: 8px; padding-right: 8px; }
 .col-dir { width: 84px; }
 .col-status { width: 128px; }
 .col-progress { width: 96px; }

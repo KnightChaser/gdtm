@@ -479,7 +479,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 <tbody>
                   {pagedHistoryJobs.map((j) => (
                     <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
-                      <td onClick={(e) => e.stopPropagation()}>
+                      <td className="col-check" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           aria-label={`Select ${j.originalName}`}
