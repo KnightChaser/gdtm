@@ -68,9 +68,21 @@ export interface RemoteEntry {
   unsupportedReason?: string;
 }
 
+export type SpeedUnit =
+  | "b_s"
+  | "kib_s"
+  | "mib_s"
+  | "gib_s"
+  | "kb_s"
+  | "mb_s"
+  | "gb_s"
+  | "kbps"
+  | "mbps"
+  | "gbps";
+
 export interface Preferences {
   unitSystem: "iec" | "si";
-  speedUnit: "mib_s" | "mb_s" | "mbps";
+  speedUnit: SpeedUnit;
   percentPrecision: number;
   bytePrecision: number;
   speedPrecision: number;

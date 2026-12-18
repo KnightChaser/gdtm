@@ -94,10 +94,24 @@ func FormatSpeed(bytesPerSec float64, unit SpeedUnit, precision int) string {
 		bytesPerSec = 0
 	}
 	switch unit {
+	case SpeedBs:
+		return fmt.Sprintf("%.0f B/s", bytesPerSec)
+	case SpeedKiBs:
+		return fmt.Sprintf("%.*f KiB/s", precision, bytesPerSec/1024.0)
+	case SpeedGiBs:
+		return fmt.Sprintf("%.*f GiB/s", precision, bytesPerSec/(1024.0*1024.0*1024.0))
+	case SpeedKBs:
+		return fmt.Sprintf("%.*f kB/s", precision, bytesPerSec/1_000.0)
 	case SpeedMBs:
 		return fmt.Sprintf("%.*f MB/s", precision, bytesPerSec/1_000_000.0)
+	case SpeedGBs:
+		return fmt.Sprintf("%.*f GB/s", precision, bytesPerSec/1_000_000_000.0)
+	case SpeedKbps:
+		return fmt.Sprintf("%.*f kbps", precision, bytesPerSec/125.0)
 	case SpeedMbps:
 		return fmt.Sprintf("%.*f Mbps", precision, bytesPerSec/125_000.0)
+	case SpeedGbps:
+		return fmt.Sprintf("%.*f Gbps", precision, bytesPerSec/125_000_000.0)
 	default: // SpeedMiBs
 		return fmt.Sprintf("%.*f MiB/s", precision, bytesPerSec/(1024.0*1024.0))
 	}

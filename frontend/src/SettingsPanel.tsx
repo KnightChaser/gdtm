@@ -63,9 +63,22 @@ export function SettingsPanel({
               value={prefs.speedUnit}
               onChange={(e) => onChangePrefs({ ...prefs, speedUnit: e.target.value as Preferences["speedUnit"] })}
             >
-              <option value="mib_s">MiB/s</option>
-              <option value="mb_s">MB/s</option>
-              <option value="mbps">Mbps</option>
+              <optgroup label="Binary (IEC)">
+                <option value="b_s">B/s</option>
+                <option value="kib_s">KiB/s</option>
+                <option value="mib_s">MiB/s</option>
+                <option value="gib_s">GiB/s</option>
+              </optgroup>
+              <optgroup label="Decimal (SI)">
+                <option value="kb_s">kB/s</option>
+                <option value="mb_s">MB/s</option>
+                <option value="gb_s">GB/s</option>
+              </optgroup>
+              <optgroup label="Bits">
+                <option value="kbps">kbps</option>
+                <option value="mbps">Mbps</option>
+                <option value="gbps">Gbps</option>
+              </optgroup>
             </select>
           </label>
           <label>

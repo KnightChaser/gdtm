@@ -21,9 +21,16 @@ const (
 type SpeedUnit string
 
 const (
+	SpeedBs   SpeedUnit = "b_s"
+	SpeedKiBs SpeedUnit = "kib_s"
 	SpeedMiBs UnitSpeed = "mib_s"
+	SpeedGiBs SpeedUnit = "gib_s"
+	SpeedKBs  SpeedUnit = "kb_s"
 	SpeedMBs  SpeedUnit = "mb_s"
+	SpeedGBs  SpeedUnit = "gb_s"
+	SpeedKbps SpeedUnit = "kbps"
 	SpeedMbps SpeedUnit = "mbps"
+	SpeedGbps SpeedUnit = "gbps"
 )
 
 // UnitSpeed is an alias for SpeedUnit.
