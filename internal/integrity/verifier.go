@@ -15,6 +15,8 @@ import (
 // ErrChecksumMismatch is returned when local and remote content hashes disagree.
 var ErrChecksumMismatch = errors.New("content checksum mismatch")
 
+const hashReadBufferSize = 4 * 1024 * 1024 // 4 MiB read buffer to reduce syscall overhead on large files
+
 // VerificationOutcome describes how content was verified.
 type VerificationOutcome struct {
 	Level  string // "sha256", "md5", or "size_only"
@@ -32,7 +34,7 @@ func NewStreamingVerifier() *StreamingVerifier {
 // SHA256 computes the lowercase hex SHA-256 digest of r, honoring ctx cancellation.
 func (v *StreamingVerifier) SHA256(ctx context.Context, r io.Reader) (string, error) {
 	h := sha256.New()
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, hashReadBufferSize)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -66,7 +68,7 @@ func (v *StreamingVerifier) HashReader(ctx context.Context, f io.Reader) (sha256
 	h256 := sha256.New()
 	hMD5 := md5.New()
 	mw := io.MultiWriter(h256, hMD5)
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, hashReadBufferSize)
 
 	for {
 		if err := ctx.Err(); err != nil {
