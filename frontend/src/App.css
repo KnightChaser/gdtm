@@ -546,7 +546,7 @@ textarea {
 .col-check { width: 44px; text-align: center; overflow: visible; text-overflow: clip; padding-left: 8px; padding-right: 8px; }
 .col-dir { width: 84px; }
 .col-status { width: 128px; }
-.col-progress { width: 96px; }
+.col-progress { width: 108px; }
 .col-speed { width: 112px; }
 .col-eta { width: 88px; }
 .col-size { width: 196px; }
@@ -658,27 +658,45 @@ textarea {
   flex-shrink: 0;
 }
 
-.progress-stack {
+.progress-track {
   position: relative;
   width: 100%;
-  height: 10px;
+  height: 8px;
+  margin: 10px 0 6px;
+  border-radius: 999px;
+  background: var(--surface-3, #27272a);
+  overflow: hidden;
 }
 
-.progress-stack progress {
+.progress-fill-live {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  inset: 0 auto 0 0;
   height: 100%;
-  transition: value 0.18s ease-out;
+  background: var(--accent, #4f8bff);
+  opacity: 0.38;
+  transition: width 0.2s ease-out;
+  border-radius: 999px;
 }
 
-.progress-live::-webkit-progress-value {
-  opacity: 0.42;
+.progress-fill-confirmed {
+  position: absolute;
+  inset: 0 auto 0 0;
+  height: 100%;
+  background: var(--accent, #4f8bff);
+  transition: width 0.2s ease-out;
+  border-radius: 999px;
 }
 
-.progress-confirmed,
-.progress-confirmed::-webkit-progress-bar {
-  background: transparent;
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .drop-zone {

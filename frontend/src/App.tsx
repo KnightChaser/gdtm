@@ -376,21 +376,22 @@ export function App({ api = defaultBackend }: AppProps) {
               </div>
               <div className="card-path" title={primaryJob.localPath}>{primaryJob.localPath}</div>
               {(() => {
-                const totalNum = Number(primaryJob.totalBytes);
-                const livePct =
-                  primaryJob.state === "Transferring" && primaryJob.inFlightBytes > 0 && totalNum > 0
-                    ? Math.min(100, ((Number(primaryJob.confirmedBytes) + primaryJob.inFlightBytes) / totalNum) * 100)
-                    : primaryJob.percentValue;
-                const hasLiveLead = livePct > primaryJob.percentValue;
+                const lp = computeLiveProgress(primaryJob);
                 return (
                   <>
-                    <div className="progress-stack">
-                      <progress className="progress-live" aria-label="Live buffered progress" value={livePct} max={100} />
-                      <progress className="progress-confirmed" aria-label="Confirmed progress" value={primaryJob.percentValue} max={100} />
+                    <div className="progress-track">
+                      <div className="progress-fill-live" style={{ width: `${lp.livePct}%` }} />
+                      <div className="progress-fill-confirmed" style={{ width: `${primaryJob.percentValue}%` }} />
+                      <progress
+                        className="sr-only"
+                        aria-label="Confirmed progress"
+                        value={primaryJob.percentValue}
+                        max={100}
+                      />
                     </div>
                     <div className="card-metrics-row">
-                      <span className="num" title={hasLiveLead ? `Confirmed: ${primaryJob.percentText}` : undefined}>
-                        {hasLiveLead ? `~${livePct.toFixed(4)}%` : primaryJob.percentText}
+                      <span className="num" title={lp.title}>
+                        {lp.label}
                       </span>
                       <span className="num" title={`${primaryJob.confirmedBytes} / ${primaryJob.totalBytes} B`}>
                         {primaryJob.fractionText}
@@ -466,7 +467,10 @@ export function App({ api = defaultBackend }: AppProps) {
                     <td>
                       <span className="status-badge" data-state={j.state}>{displayState(j, pending[j.id])}</span>
                     </td>
-                    <td className="num">{j.percentText}</td>
+                    {(() => {
+                      const lp = computeLiveProgress(j);
+                      return <td className="num" title={lp.title}>{lp.label}</td>;
+                    })()}
                     <td className="num">{j.speedText}</td>
                     <td className="num">{j.etaText}</td>
                     <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
@@ -770,6 +774,21 @@ export function App({ api = defaultBackend }: AppProps) {
       )}
     </main>
   );
+}
+
+function computeLiveProgress(job: JobView) {
+  const totalNum = Number(job.totalBytes);
+  const livePct =
+    job.state === "Transferring" && job.inFlightBytes > 0 && totalNum > 0
+      ? Math.min(100, ((Number(job.confirmedBytes) + job.inFlightBytes) / totalNum) * 100)
+      : job.percentValue;
+  const hasLiveLead = livePct > job.percentValue;
+  return {
+    livePct,
+    hasLiveLead,
+    label: hasLiveLead ? `~${livePct.toFixed(4)}%` : job.percentText,
+    title: hasLiveLead ? `Confirmed: ${job.percentText}` : undefined
+  };
 }
 
 function verificationText(job: JobView) {
