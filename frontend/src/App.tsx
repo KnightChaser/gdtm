@@ -366,7 +366,11 @@ export function App({ api = defaultBackend }: AppProps) {
                 <strong className="card-title" title={primaryJob.originalName}>
                   {primaryJob.direction === "upload" ? "↑" : "↓"} {primaryJob.originalName}
                 </strong>
-                <span className="status-badge" data-state={primaryJob.state}>
+                <span
+                  className="status-badge"
+                  data-state={primaryJob.state}
+                  title={primaryJob.state === "FailedRecoverable" ? "Connection or temporary error interrupted this transfer. Reconnect to the internet and click Resume." : undefined}
+                >
                   {displayState(primaryJob, pending[primaryJob.id])}
                 </span>
               </div>
@@ -551,7 +555,13 @@ export function App({ api = defaultBackend }: AppProps) {
                       <td className="cell-truncate" title={j.originalName}>{j.originalName}</td>
                       <td>{j.direction}</td>
                       <td>
-                        <span className="status-badge" data-state={j.state}>{displayState(j, pending[j.id])}</span>
+                        <span
+                          className="status-badge"
+                          data-state={j.state}
+                          title={j.state === "FailedRecoverable" ? "Connection or temporary error interrupted this transfer. Reconnect to the internet and click Resume." : undefined}
+                        >
+                          {displayState(j, pending[j.id])}
+                        </span>
                       </td>
                       <td className="num" title={`${j.confirmedBytes} / ${j.totalBytes} B`}>{j.fractionText}</td>
                       <td className="cell-truncate" title={verificationText(j)}>{verificationText(j)}</td>

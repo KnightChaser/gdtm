@@ -59,9 +59,10 @@ type App struct {
 	authSvc   *auth.Service
 	driveCli  *drive.Client
 	manager   *transfer.Manager
-	prefs     metrics.Preferences
-	dataDir   string
-	initErr   string
+	prefs          metrics.Preferences
+	dataDir        string
+	notifiedFailed map[transfer.JobID]bool
+	initErr        string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
 	downloadClient transfer.DownloadDriveClient

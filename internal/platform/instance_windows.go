@@ -5,6 +5,7 @@ package platform
 import (
 	"fmt"
 	"os/exec"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -62,4 +63,15 @@ func ShowWarningDialog(title, message string) {
 // OpenFolder opens dir in Windows Explorer.
 func OpenFolder(dir string) error {
 	return exec.Command("explorer.exe", dir).Start()
+}
+
+// ShowToastNotification displays a non-blocking Windows system tray balloon notification.
+func ShowToastNotification(title, message string) {
+	esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	ps := fmt.Sprintf(
+		"Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true; $n.ShowBalloonTip(5000, '%s', '%s', [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Seconds 5; $n.Dispose()",
+		esc(title), esc(message),
+	)
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps)
+	_ = cmd.Start()
 }

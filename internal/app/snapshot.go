@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
+	"github.com/KnightChaser/gdtm/internal/platform"
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
@@ -30,6 +32,25 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 		return
 	}
 	a.emit(a.ctx, "transfer:snapshot", event)
+	if event.Job != nil {
+		a.mu.Lock()
+		if a.notifiedFailed == nil {
+			a.notifiedFailed = make(map[transfer.JobID]bool)
+		}
+		if event.Job.State == string(transfer.StateFailedRecoverable) {
+			if !a.notifiedFailed[snap.JobID] {
+				a.notifiedFailed[snap.JobID] = true
+				name := event.Job.OriginalName
+				go platform.ShowToastNotification(
+					"gdtm — Transfer Interrupted",
+					fmt.Sprintf("%s paused due to a connection error. Reconnect and click Resume.", name),
+				)
+			}
+		} else {
+			delete(a.notifiedFailed, snap.JobID)
+		}
+		a.mu.Unlock()
+	}
 }
 
 // Serialize reads with ListJobs so a delayed response can be compared to

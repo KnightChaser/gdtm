@@ -16,3 +16,6 @@ func ShowWarningDialog(title, message string) {}
 
 // OpenFolder is a no-op on non-Windows platforms.
 func OpenFolder(dir string) error { return nil }
+
+// ShowToastNotification is a no-op on non-Windows platforms.
+func ShowToastNotification(title, message string) {}
