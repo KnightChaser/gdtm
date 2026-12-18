@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestR09WindowsDiskFull(t *testing.T) {
+func TestWindowsDiskFullClassification(t *testing.T) {
 	ctx := context.Background()
 	for _, code := range []error{windows.ERROR_HANDLE_DISK_FULL, windows.ERROR_DISK_FULL} {
 		err := &os.PathError{Op: "write", Path: "private-marker", Err: code}

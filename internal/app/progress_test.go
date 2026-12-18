@@ -14,10 +14,10 @@ import (
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
-func TestR03Download(t *testing.T) {
+func TestDownloadConfirmedProgressCallbacks(t *testing.T) {
 	for _, reject := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reject=%t", reject), func(t *testing.T) {
-			a, _ := appR02(t)
+			a, _ := newTestApp(t)
 			data := []byte("abcdefgh")
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Get("alt") != "media" {
@@ -39,7 +39,7 @@ func TestR03Download(t *testing.T) {
 			a.prefs.ChunkSizeBytes = 4
 			ctx := context.Background()
 			if reject {
-				mustR02(t, a.store.WithTx(ctx, func(tx *sql.Tx) error {
+				must(t, a.store.WithTx(ctx, func(tx *sql.Tx) error {
 					_, err := tx.Exec("CREATE TRIGGER fail_last BEFORE UPDATE OF confirmed_offset ON jobs WHEN NEW.confirmed_offset=8 BEGIN SELECT RAISE(ABORT,'offset'); END")
 					return err
 				}))
@@ -58,7 +58,7 @@ func TestR03Download(t *testing.T) {
 				})
 			}, func(s transfer.TelemetrySnapshot) { events <- s })
 			v, err := a.EnqueueDownload("f1", t.TempDir())
-			mustR02(t, err)
+			must(t, err)
 			want := []int64{4, 8}
 			state := transfer.StateCompleted
 			if reject {

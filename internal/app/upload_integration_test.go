@@ -32,11 +32,11 @@ func (testSecrets) Protect(b []byte) ([]byte, error) { return bytes.Clone(b), ni
 
 func (testSecrets) Unprotect(b []byte) ([]byte, error) { return bytes.Clone(b), nil }
 
-func TestR01ConfirmedProgress(t *testing.T) { exerciseUpload(t, false, 0, true, false) }
+func TestUploadConfirmedProgress(t *testing.T) { exerciseUpload(t, false, 0, true, false) }
 
-func TestR03ProbeRollback(t *testing.T) { exerciseUpload(t, false, -(1 << 20), false, false) }
+func TestUploadProbeRollback(t *testing.T) { exerciseUpload(t, false, -(1 << 20), false, false) }
 
-func TestR01Pause(t *testing.T) {
+func TestUploadPauseAndResume(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		for _, keep := range []int{0, 1 << 20} {
 			t.Run(fmt.Sprintf("restart=%t/keep=%d", restart, keep), func(t *testing.T) { exerciseUpload(t, restart, keep, false, false) })
@@ -48,15 +48,15 @@ func exerciseUpload(t *testing.T, restart bool, keep int, progress, single bool)
 	runUploadCase(t, restart, keep, progress, single, "")
 }
 
-func TestR02CancelUpload(t *testing.T) { runUploadCase(t, false, 0, false, false, "cancel") }
+func TestUploadCancel(t *testing.T) { runUploadCase(t, false, 0, false, false, "cancel") }
 
-func TestR02CancelBeforeCommit(t *testing.T) { runUploadCase(t, false, 0, false, true, "before") }
+func TestUploadCancelBeforeCommit(t *testing.T) { runUploadCase(t, false, 0, false, true, "before") }
 
-func TestR02CheckpointRefusal(t *testing.T) { runUploadCase(t, false, 0, false, true, "checkpoint") }
+func TestUploadCheckpointRefusal(t *testing.T) { runUploadCase(t, false, 0, false, true, "checkpoint") }
 
-func TestR02CommitWins(t *testing.T) { runUploadCase(t, false, 0, false, false, "committed") }
+func TestUploadCommitWinsOverCancel(t *testing.T) { runUploadCase(t, false, 0, false, false, "committed") }
 
-func TestR02RejectedPause(t *testing.T) { runUploadCase(t, false, 0, false, false, "reject") }
+func TestUploadRejectedPause(t *testing.T) { runUploadCase(t, false, 0, false, false, "reject") }
 
 func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, action string) {
 	ctx := context.Background()
@@ -356,7 +356,7 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 	wait(held)
 	switch action {
 	case "checkpoint":
-		mustR02(t, a.store.WithTx(ctx, func(tx *sql.Tx) error {
+		must(t, a.store.WithTx(ctx, func(tx *sql.Tx) error {
 			_, err := tx.Exec("CREATE TRIGGER fail_offset BEFORE UPDATE OF confirmed_offset ON jobs BEGIN SELECT RAISE(ABORT,'offset'); END")
 			return err
 		}))
@@ -390,7 +390,7 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 		assertJob(t, a, v.ID, transfer.StateCompleted)
 		return
 	case "reject":
-		denyR02(t, a, "Paused")
+		denyStateTransition(t, a, "Paused")
 		if !errors.Is(a.PauseJob(v.ID), transfer.ErrRecoveryRequired) {
 			t.Error("accepted failed pause commit")
 		}
@@ -455,4 +455,8 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 	if creates != 1 || !bytes.Equal(remote, data) || sha256.Sum256(remote) != sha256.Sum256(data) || (single && puts != 1) {
 		t.Errorf("creates=%d payload PUTs=%d reconstructed=%d want=%d with matching SHA-256", creates, puts, len(remote), total)
 	}
+}
+
+func TestUploadReportsActivityBeforeSingleChunkAcknowledgement(t *testing.T) {
+	exerciseUpload(t, false, 0, false, true)
 }

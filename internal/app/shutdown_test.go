@@ -16,23 +16,23 @@ import (
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
-func TestR08RejectedEnqueueLeavesNoJob(t *testing.T) {
-	a, _ := appR02(t)
+func TestRejectedEnqueueLeavesNoJob(t *testing.T) {
+	a, _ := newTestApp(t)
 	a.manager.Shutdown()
 	path := filepath.Join(t.TempDir(), "file")
-	mustR02(t, os.WriteFile(path, []byte("data"), 0600))
+	must(t, os.WriteFile(path, []byte("data"), 0600))
 	if _, err := a.EnqueueUpload(path, "root"); err == nil {
 		t.Fatal("accepted upload after stop")
 	}
 	jobs, err := a.store.ListJobs(context.Background())
-	mustR02(t, err)
+	must(t, err)
 	if len(jobs) != 0 {
 		t.Fatal("rejected enqueue left a durable queued job")
 	}
 }
 
-func TestR08ShutdownAndRestart(t *testing.T) {
-	a, path := appR02(t)
+func TestShutdownAndRestartRecoverPausedJobs(t *testing.T) {
+	a, path := newTestApp(t)
 	ctx := context.Background()
 	var puts, creates atomic.Int32
 	entered, aborted := make(chan struct{}), make(chan struct{})
@@ -68,8 +68,8 @@ func TestR08ShutdownAndRestart(t *testing.T) {
 	a.driveCli.BaseURL = server.URL
 	a.driveCli.UploadBaseURL = server.URL
 	file := filepath.Join(t.TempDir(), "file")
-	mustR02(t, os.WriteFile(file, []byte("abcdefgh"), 0600))
-	enqueue := func() string { v, err := a.EnqueueUpload(file, "root"); mustR02(t, err); return v.ID }
+	must(t, os.WriteFile(file, []byte("abcdefgh"), 0600))
+	enqueue := func() string { v, err := a.EnqueueUpload(file, "root"); must(t, err); return v.ID }
 	ids := []string{enqueue()}
 	wait := func(ch <-chan struct{}) {
 		select {
@@ -93,19 +93,19 @@ func TestR08ShutdownAndRestart(t *testing.T) {
 	}
 	b := NewApp()
 	b.protector = testSecrets{}
-	mustR02(t, b.initWithDBPath(ctx, path))
+	must(t, b.initWithDBPath(ctx, path))
 	defer Shutdown(b, ctx)
 	for _, id := range ids {
 		j, err := b.store.GetJob(ctx, transfer.JobID(id))
-		mustR02(t, err)
+		must(t, err)
 		if j.State != transfer.StatePaused || j.ConfirmedOffset != 0 {
 			t.Errorf("restart got %s/%d", j.State, j.ConfirmedOffset)
 		}
 	}
 }
 
-func TestR08RemoveDuringFinalNotification(t *testing.T) {
-	a, _ := appR02(t)
+func TestRemoveDuringFinalNotification(t *testing.T) {
+	a, _ := newTestApp(t)
 	ctx := context.Background()
 	entered, release, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var unblock sync.Once
@@ -123,8 +123,8 @@ func TestR08RemoveDuringFinalNotification(t *testing.T) {
 			close(exited)
 		}
 	}
-	j := seedR02(t, a, "missing", transfer.StateQueued)
-	mustR02(t, a.manager.Enqueue(j))
+	j := seedJob(t, a, "missing", transfer.StateQueued)
+	must(t, a.manager.Enqueue(j))
 	select {
 	case <-entered:
 	case <-time.After(6 * time.Second):
@@ -134,7 +134,7 @@ func TestR08RemoveDuringFinalNotification(t *testing.T) {
 	go func() { removed <- a.RemoveJob(string(j.ID)) }()
 	select {
 	case err := <-removed:
-		mustR02(t, err)
+		must(t, err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("remove waited for its own notification")
 	}
@@ -142,7 +142,7 @@ func TestR08RemoveDuringFinalNotification(t *testing.T) {
 	<-exited
 	a.manager.Shutdown()
 	jobs, err := a.ListJobs()
-	mustR02(t, err)
+	must(t, err)
 	if _, ok := a.manager.GetJob(j.ID); ok || len(jobs) != 0 {
 		t.Fatal("late notification restored deleted job")
 	}
@@ -150,8 +150,8 @@ func TestR08RemoveDuringFinalNotification(t *testing.T) {
 
 // Hold the app read boundary so Queued and the final checkpoint are
 // pending together. A stale event must not borrow the later final state.
-func TestR08DelayedNotifications(t *testing.T) {
-	a, _ := appR02(t)
+func TestDelayedNotificationsDropSupersededStates(t *testing.T) {
+	a, _ := newTestApp(t)
 	a.manager.Shutdown()
 	ctx := context.Background()
 	finished := make(chan struct{})
@@ -171,7 +171,7 @@ func TestR08DelayedNotifications(t *testing.T) {
 		}
 		return nil
 	}, a.publishTransfer)
-	j := seedR02(t, a, "delayed", transfer.StateQueued)
+	j := seedJob(t, a, "delayed", transfer.StateQueued)
 	a.viewMu.Lock()
 	err := a.manager.Enqueue(j)
 	select {
@@ -181,7 +181,7 @@ func TestR08DelayedNotifications(t *testing.T) {
 		t.Fatal("notification stopped worker")
 	}
 	a.viewMu.Unlock()
-	mustR02(t, err)
+	must(t, err)
 	a.manager.Shutdown()
 	if got := finals.Load(); got != 1 {
 		t.Errorf("published completion %d times", got)
@@ -190,8 +190,8 @@ func TestR08DelayedNotifications(t *testing.T) {
 
 // A Cancelled notification can arrive before the session DELETE finishes.
 // Removal must not discard the checkpoint needed to finish that cleanup.
-func TestR08RemoveDuringAbort(t *testing.T) {
-	a, _ := appR02(t)
+func TestRemoveDuringRemoteSessionAbort(t *testing.T) {
+	a, _ := newTestApp(t)
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -207,8 +207,8 @@ func TestR08RemoveDuringAbort(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer srv.Close()
-	j := seedR02(t, a, "abort", transfer.StatePaused)
-	mustR02(t, a.store.SaveEncryptedSessionURI(ctx, j.ID, []byte(srv.URL), time.Now()))
+	j := seedJob(t, a, "abort", transfer.StatePaused)
+	must(t, a.store.SaveEncryptedSessionURI(ctx, j.ID, []byte(srv.URL), time.Now()))
 	cancelled, removed := make(chan error, 1), make(chan error, 1)
 	go func() { cancelled <- a.CancelJob("abort") }()
 	select {
@@ -228,8 +228,8 @@ func TestR08RemoveDuringAbort(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 		close(release)
 	}
-	mustR02(t, <-cancelled)
-	mustR02(t, <-removed)
+	must(t, <-cancelled)
+	must(t, <-removed)
 	if _, ok := a.manager.GetJob(j.ID); ok {
 		t.Error("deleted job retained")
 	}

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func TestR09LargeOffsets(t *testing.T) {
+func TestLargeVirtualOffsets(t *testing.T) {
 	const total int64 = 300 << 30
 	for _, start := range []int64{(4 << 30) + 17, total - 17} {
 		t.Run(fmt.Sprint(start), func(t *testing.T) {
@@ -70,7 +70,7 @@ func TestR09LargeOffsets(t *testing.T) {
 	}
 }
 
-func TestR09OversizedFullResponse(t *testing.T) {
+func TestDownloadRejectsOversizedFullResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "abcde") }))
 	defer srv.Close()
 	c := NewClient(staticTokenSource("fixture"))

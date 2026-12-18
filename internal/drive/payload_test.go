@@ -12,12 +12,12 @@ import (
 	"time"
 )
 
-func TestR06SteadyBeyondThirtySeconds(t *testing.T) {
+func TestPayloadSteadyBeyondThirtySeconds(t *testing.T) {
 	t.Parallel()
 	testContinuousBody(t, time.Second, 30*time.Second, 32)
 }
 
-func TestR06ScaledDeadlines(t *testing.T) {
+func TestPayloadScaledDeadlines(t *testing.T) {
 	testContinuousBody(t, 40*time.Millisecond, 200*time.Millisecond, 9)
 }
 
@@ -50,7 +50,7 @@ func testContinuousBody(t *testing.T, step, limit time.Duration, count int) {
 	}
 }
 
-func TestR06StallAndRedaction(t *testing.T) {
+func TestPayloadStallAndRedaction(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		if r.URL.Query().Has("fail") {
@@ -81,7 +81,7 @@ func TestR06StallAndRedaction(t *testing.T) {
 	}
 }
 
-func TestR06RangeValidation(t *testing.T) {
+func TestPayloadRangeValidation(t *testing.T) {
 	for _, value := range []string{"bytes=0-+2", "bytes=+0-2", "bytes=0-9223372036854775807"} {
 		if _, err := ParseRangeHeader(value, 0); !errors.Is(err, ErrInvalidRange) {
 			t.Errorf("accepted %s", value)
@@ -99,7 +99,7 @@ func TestR06RangeValidation(t *testing.T) {
 	}
 }
 
-func TestR06DownloadStall(t *testing.T) {
+func TestDownloadStallCancelsBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Range", "bytes 0-2/3")
 		w.WriteHeader(206)
@@ -133,7 +133,7 @@ func (r *pacedReader) Read(p []byte) (int, error) {
 	return 1, nil
 }
 
-func TestR06ScaledUpload(t *testing.T) {
+func TestUploadScaledIdleTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || string(body) != "xxxxxxxxx" {

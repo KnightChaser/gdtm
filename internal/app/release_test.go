@@ -116,16 +116,16 @@ func resumeDownload(t *testing.T, a *App, path string) func() *transfer.Job {
 		}
 	}
 	return func() *transfer.Job {
-		mustR02(t, a.ResumeJob("d1"))
+		must(t, a.ResumeJob("d1"))
 		select {
 		case v := <-outcome:
 			db, err := checkpoint.Open(ctx, path)
-			mustR02(t, err)
+			must(t, err)
 			saved, err := db.GetJob(ctx, "d1")
-			mustR02(t, db.Close())
-			mustR02(t, err)
+			must(t, db.Close())
+			must(t, err)
 			views, err := a.ListJobs()
-			mustR02(t, err)
+			must(t, err)
 			if len(views) != 1 || views[0].State != v.State || v.State != string(saved.State) || v.ConfirmedBytes != fmt.Sprint(saved.ConfirmedOffset) || views[0].ConfirmedBytes != v.ConfirmedBytes {
 				t.Fatal("event, list and SQLite disagree")
 			}
@@ -139,7 +139,7 @@ func resumeDownload(t *testing.T, a *App, path string) func() *transfer.Job {
 
 }
 
-func TestR09DownloadMatrix(t *testing.T) {
+func TestDownloadProtocolAndDiskFullMatrix(t *testing.T) {
 	cases := []string{
 		"ignored", "malformed", "signed", "duplicate", "overlong", "chunked-extra",
 		"short", "416", "disk-full", "tail", "version",
@@ -147,7 +147,7 @@ func TestR09DownloadMatrix(t *testing.T) {
 	for _, fault := range cases {
 		t.Run(fault, func(t *testing.T) {
 			ctx := context.Background()
-			a, path := appR02(t)
+			a, path := newTestApp(t)
 			target := filepath.Join(t.TempDir(), "result")
 			now := time.Now()
 			j := &transfer.Job{
@@ -155,8 +155,8 @@ func TestR09DownloadMatrix(t *testing.T) {
 				LocalPath: target, PartPath: target + ".part", RemoteFileID: "f", RemoteVersion: "1",
 				TotalBytes: 8, ConfirmedOffset: 4, ChunkSize: 4, CreatedAt: now, UpdatedAt: now,
 			}
-			mustR02(t, a.store.CreateJob(ctx, j))
-			mustR02(t, os.WriteFile(j.PartPath, []byte("abcdCRASH"), 0600))
+			must(t, a.store.CreateJob(ctx, j))
+			must(t, os.WriteFile(j.PartPath, []byte("abcdCRASH"), 0600))
 			var requests atomic.Int32
 			server := serveDownload(t, fault, j.PartPath, &requests)
 			defer server.Close()

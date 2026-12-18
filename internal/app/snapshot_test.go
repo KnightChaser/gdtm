@@ -11,8 +11,8 @@ import (
 )
 
 // Exercise the production manager and replace only the Wails transport.
-func TestR04SnapshotPayload(t *testing.T) {
-	a, _ := appR02(t)
+func TestSnapshotPayloadIncludesVersionedJobView(t *testing.T) {
+	a, _ := newTestApp(t)
 	a.ctx = context.Background()
 	payloads := make(chan []byte, 16)
 	a.emit = func(_ context.Context, name string, args ...any) {
@@ -48,7 +48,7 @@ func TestR04SnapshotPayload(t *testing.T) {
 	a.driveCli.BaseURL = server.URL
 	t.Cleanup(server.Close)
 	v, err := a.EnqueueDownload("f", t.TempDir())
-	mustR02(t, err)
+	must(t, err)
 	defer func() {
 		if err := a.CancelJob(v.ID); err != nil {
 			t.Error("cleanup failed")
@@ -72,7 +72,7 @@ func TestR04SnapshotPayload(t *testing.T) {
 					PercentValue   float64 `json:"percentValue"`
 				} `json:"job"`
 			}
-			mustR02(t, json.Unmarshal(raw, &event))
+			must(t, json.Unmarshal(raw, &event))
 			j := event.Job
 			if event.JobID != v.ID || j.ID != v.ID || j.Revision <= last || j.State != event.State {
 				t.Fatal("missing or stale versioned JobView")
@@ -85,7 +85,7 @@ func TestR04SnapshotPayload(t *testing.T) {
 				if j.PercentValue != 50 || j.CheckpointText == "—" || j.CheckpointText == "" {
 					t.Fatal("missing committed metrics")
 				}
-				mustR02(t, a.PauseJob(v.ID))
+				must(t, a.PauseJob(v.ID))
 			}
 			if j.State == "Pausing" {
 				sawPausing = true
@@ -95,7 +95,7 @@ func TestR04SnapshotPayload(t *testing.T) {
 					t.Fatal("missing pause acknowledgement sequence")
 				}
 				list, err := a.ListJobs()
-				mustR02(t, err)
+				must(t, err)
 				if len(list) != 1 || list[0].Revision <= last || list[0].State != j.State {
 					t.Fatal("list revision does not follow snapshot")
 				}

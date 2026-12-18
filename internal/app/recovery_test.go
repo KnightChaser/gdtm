@@ -15,19 +15,19 @@ import (
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
-func TestR10ExplicitRecovery(t *testing.T) {
+func TestExplicitRetryAfterExternalErrors(t *testing.T) {
 	for _, fault := range []string{"deny401", "permission", "quota"} {
 		for _, expired := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/expired=%t", fault, expired), func(t *testing.T) {
-				a, _ := appR02(t)
+				a, _ := newTestApp(t)
 				fixture := &sessionFixture{fault: fault}
 				server := httptest.NewServer(fixture)
 				t.Cleanup(server.Close)
 				a.driveCli.BaseURL = server.URL
 				a.driveCli.UploadBaseURL = server.URL
 				ctx := context.Background()
-				mustR02(t, a.store.SaveSecret(ctx, "oauth_client_config", []byte(fmt.Sprintf(`{"client_id":"test","token_uri":"%s/token"}`, server.URL))))
-				mustR02(t, a.store.SaveSecret(ctx, "oauth_token", []byte(`{"access_token":"test","refresh_token":"test"}`)))
+				must(t, a.store.SaveSecret(ctx, "oauth_client_config", []byte(fmt.Sprintf(`{"client_id":"test","token_uri":"%s/token"}`, server.URL))))
+				must(t, a.store.SaveSecret(ctx, "oauth_token", []byte(`{"access_token":"test","refresh_token":"test"}`)))
 				a.prefs.ChunkSizeBytes = 4
 				a.ctx = ctx
 				states := make(chan string, 100)
@@ -41,9 +41,9 @@ func TestR10ExplicitRecovery(t *testing.T) {
 					states <- event.State
 				}
 				src := filepath.Join(t.TempDir(), "upload.bin")
-				mustR02(t, os.WriteFile(src, []byte(sampleData), 0600))
+				must(t, os.WriteFile(src, []byte(sampleData), 0600))
 				v, err := a.EnqueueUpload(src, "root")
-				mustR02(t, err)
+				must(t, err)
 				wait := func() *transfer.Job {
 					deadline := time.After(12 * time.Second)
 					for {
@@ -52,7 +52,7 @@ func TestR10ExplicitRecovery(t *testing.T) {
 							switch transfer.State(state) {
 							case transfer.StateCompleted, transfer.StateCancelled, transfer.StateActionRequired, transfer.StateFailedRecoverable:
 								j, e := a.store.GetJob(ctx, transfer.JobID(v.ID))
-								mustR02(t, e)
+								must(t, e)
 								if strings.Contains(j.SanitizedError, "private-session") {
 									t.Error("session leaked")
 								}
@@ -76,19 +76,19 @@ func TestR10ExplicitRecovery(t *testing.T) {
 				if len(original.EncryptedSessionURI) == 0 || original.RemoteFileID == "" {
 					t.Fatal("missing durable session or remote ID")
 				}
-				mustR02(t, a.store.SaveSecret(ctx, "oauth_account", []byte("{\"ID\":\"wrong\"}")))
+				must(t, a.store.SaveSecret(ctx, "oauth_account", []byte("{\"ID\":\"wrong\"}")))
 				if a.ResumeJob(v.ID) == nil {
 					t.Fatal("wrong account accepted")
 				}
-				mustR02(t, a.store.SaveSecret(ctx, "oauth_account", []byte("{\"ID\":\"a1\"}")))
-				mustR02(t, a.store.SaveSecret(ctx, "oauth_token", []byte("{\"access_token\":\"reauthenticated\",\"refresh_token\":\"test\"}")))
+				must(t, a.store.SaveSecret(ctx, "oauth_account", []byte("{\"ID\":\"a1\"}")))
+				must(t, a.store.SaveSecret(ctx, "oauth_token", []byte("{\"access_token\":\"reauthenticated\",\"refresh_token\":\"test\"}")))
 				current, e := a.store.GetJob(ctx, transfer.JobID(v.ID))
-				mustR02(t, e)
+				must(t, e)
 				checkBlocked(current)
 				fixture.mu.Lock()
 				fixture.failed = false
 				fixture.mu.Unlock()
-				mustR02(t, a.ResumeJob(v.ID))
+				must(t, a.ResumeJob(v.ID))
 				checkBlocked(wait())
 				fixture.mu.Lock()
 				fixture.fault = ""
@@ -97,7 +97,7 @@ func TestR10ExplicitRecovery(t *testing.T) {
 					fixture.failed = false
 				}
 				fixture.mu.Unlock()
-				mustR02(t, a.ResumeJob(v.ID))
+				must(t, a.ResumeJob(v.ID))
 				current = wait()
 				if expired {
 					if current.State != transfer.StateActionRequired || current.ErrorCategory != "session_expired" || current.ConfirmedOffset != 4 {
@@ -106,7 +106,7 @@ func TestR10ExplicitRecovery(t *testing.T) {
 					if a.ResumeJob(v.ID) == nil {
 						t.Fatal("expiry allowed ordinary resume")
 					}
-					mustR02(t, a.RestartExpiredUpload(v.ID))
+					must(t, a.RestartExpiredUpload(v.ID))
 					current = wait()
 				}
 				if current.State != transfer.StateCompleted || current.ConfirmedOffset != 12 || current.RemoteFileID != original.RemoteFileID {
@@ -128,18 +128,18 @@ func TestR10ExplicitRecovery(t *testing.T) {
 	}
 }
 
-func TestR10ProtectedCategories(t *testing.T) {
+func TestProtectedActionRequiredCategoriesRejectResume(t *testing.T) {
 	for _, category := range []string{"source_changed", "checksum_mismatch", "checksum_missing", "secret_error", "remote_changed", "session_expired"} {
 		t.Run(category, func(t *testing.T) {
-			a, _ := appR02(t)
+			a, _ := newTestApp(t)
 			ctx := context.Background()
 			j := &transfer.Job{ID: "protected", AccountID: "a1", Direction: transfer.DirectionUpload, State: transfer.StateActionRequired, ErrorCategory: category, TotalBytes: 12, ConfirmedOffset: 4}
-			mustR02(t, a.store.CreateJob(ctx, j))
+			must(t, a.store.CreateJob(ctx, j))
 			if a.ResumeJob(string(j.ID)) == nil {
 				t.Fatal("protected category resumed")
 			}
 			saved, err := a.store.GetJob(ctx, j.ID)
-			mustR02(t, err)
+			must(t, err)
 			if saved.State != j.State || saved.ErrorCategory != category || saved.ConfirmedOffset != 4 {
 				t.Fatal("rejected resume changed checkpoint")
 			}

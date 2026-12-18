@@ -28,7 +28,7 @@ func (l *snapshotLog) snapshot() []TelemetrySnapshot {
 	return slices.Clone(l.events)
 }
 
-func TestR03Coalescing(t *testing.T) {
+func TestSnapshotCoalescing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var log snapshotLog
 		var m *Manager
@@ -84,7 +84,7 @@ func TestR03Coalescing(t *testing.T) {
 	})
 }
 
-func TestR03TerminalFlush(t *testing.T) {
+func TestSnapshotTerminalFlush(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var log snapshotLog
 		m := NewManager(func(ctx context.Context, j *Job, report func(int64)) error {

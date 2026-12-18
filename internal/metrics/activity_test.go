@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestR05StalledSpeed(t *testing.T) {
+func TestStalledSpeedResetsToZero(t *testing.T) {
 	now := time.Unix(0, 0)
 	e := NewSpeedEstimator(time.Second, func() time.Time { return now })
 	e.Record(0)
@@ -22,7 +22,7 @@ func TestR05StalledSpeed(t *testing.T) {
 	}
 }
 
-func TestR05NumericBounds(t *testing.T) {
+func TestNumericBoundsAvoidInfAndNaN(t *testing.T) {
 	if got := FormatETA(1, 1e6, "hhmmss"); got != "00:00:01" {
 		t.Errorf("positive remaining time rounded to %q", got)
 	}

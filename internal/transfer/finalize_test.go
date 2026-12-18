@@ -24,7 +24,7 @@ func (d *changedDownload) GetFileMetadata(ctx context.Context, id string) (*driv
 	return e, err
 }
 
-func TestR07Download(t *testing.T) {
+func TestDownloadFinalizationSafety(t *testing.T) {
 	for _, scenario := range []string{"changed", "empty", "existing", "missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			target := filepath.Join(t.TempDir(), "target")
@@ -63,7 +63,7 @@ func TestR07Download(t *testing.T) {
 	}
 }
 
-func TestR07PartAliasesDestination(t *testing.T) {
+func TestDownloadRejectsHardLinkedPartFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(path, []byte("user"), 0600); err != nil {
 		t.Fatal(err)

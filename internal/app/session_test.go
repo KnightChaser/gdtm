@@ -174,18 +174,18 @@ func (s *sessionFixture) reply(w http.ResponseWriter) {
 	w.WriteHeader(308)
 }
 
-func TestR06Sessions(t *testing.T) {
+func TestUploadSessionReconciliationAndExpiry(t *testing.T) {
 	for _, fault := range []string{"init401", "init503", "before", "partial", "after", "lost", "429", "503", "rate", "401", "deny401", "permission", "quota", "expired", "cancel", "rollback", "stuck"} {
 		t.Run(fault, func(t *testing.T) {
-			a, _ := appR02(t)
+			a, _ := newTestApp(t)
 			fixture := &sessionFixture{fault: fault}
 			server := httptest.NewServer(fixture)
 			t.Cleanup(server.Close)
 			a.driveCli.BaseURL = server.URL
 			a.driveCli.UploadBaseURL = server.URL
 			ctx := context.Background()
-			mustR02(t, a.store.SaveSecret(ctx, "oauth_client_config", []byte(fmt.Sprintf(`{"client_id":"test","token_uri":"%s/token"}`, server.URL))))
-			mustR02(t, a.store.SaveSecret(ctx, "oauth_token", []byte(`{"access_token":"test","refresh_token":"test"}`)))
+			must(t, a.store.SaveSecret(ctx, "oauth_client_config", []byte(fmt.Sprintf(`{"client_id":"test","token_uri":"%s/token"}`, server.URL))))
+			must(t, a.store.SaveSecret(ctx, "oauth_token", []byte(`{"access_token":"test","refresh_token":"test"}`)))
 			a.prefs.ChunkSizeBytes = 4
 			a.ctx = ctx
 			states := make(chan string, 100)
@@ -199,9 +199,9 @@ func TestR06Sessions(t *testing.T) {
 				states <- event.State
 			}
 			src := filepath.Join(t.TempDir(), "upload.bin")
-			mustR02(t, os.WriteFile(src, []byte(sampleData), 0600))
+			must(t, os.WriteFile(src, []byte(sampleData), 0600))
 			v, err := a.EnqueueUpload(src, "root")
-			mustR02(t, err)
+			must(t, err)
 			wait := func() *transfer.Job {
 				deadline := time.After(12 * time.Second)
 				for {
@@ -210,11 +210,11 @@ func TestR06Sessions(t *testing.T) {
 						switch transfer.State(state) {
 						case transfer.StateRetryWaiting:
 							if fault == "cancel" {
-								mustR02(t, a.CancelJob(v.ID))
+								must(t, a.CancelJob(v.ID))
 							}
 						case transfer.StateCompleted, transfer.StateCancelled, transfer.StateActionRequired, transfer.StateFailedRecoverable:
 							j, e := a.store.GetJob(ctx, transfer.JobID(v.ID))
-							mustR02(t, e)
+							must(t, e)
 							if strings.Contains(j.SanitizedError, "private-session") {
 								t.Error("session leaked")
 							}
@@ -236,7 +236,7 @@ func TestR06Sessions(t *testing.T) {
 				if !checked {
 					t.Fatal("expired session missing ID reconciliation")
 				}
-				mustR02(t, a.RestartExpiredUpload(v.ID))
+				must(t, a.RestartExpiredUpload(v.ID))
 				j = wait()
 			}
 			fixture.mu.Lock()

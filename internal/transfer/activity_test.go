@@ -31,7 +31,7 @@ func (v virtualPayload) ReadAt(p []byte, off int64) (int, error) {
 	return int(n), nil
 }
 
-func TestR05VirtualChunks(t *testing.T) {
+func TestVirtualChunkBoundaries(t *testing.T) {
 	const src = virtualPayload(300 << 30)
 	for size, want := range map[int64]int64{4 << 20: 76800, 64 << 20: 4800} {
 		var count int64
@@ -96,7 +96,7 @@ func (s reportingStore) UpdateConfirmedOffset(ctx context.Context, id JobID, n i
 	return nil
 }
 
-func TestR05PacedUpload(t *testing.T) {
+func TestPacedUploadActivityAndRates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		type reading struct {
 			InFlightBytes int64
@@ -176,7 +176,7 @@ func TestR05PacedUpload(t *testing.T) {
 	})
 }
 
-func TestR05TimerBetweenResponseAndCommit(t *testing.T) {
+func TestTimerBetweenResponseAndCommit(t *testing.T) {
 	now := time.Unix(0, 0)
 	var window activityWindow
 	window.reset(func() time.Time { return now }, 0)
@@ -212,7 +212,7 @@ func (s *slowHashReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func TestR12HashProgressSlowReaderEmptyAndRetired(t *testing.T) {
+func TestHashProgressSlowReaderEmptyAndRetired(t *testing.T) {
 	var mu sync.Mutex
 	var snaps []TelemetrySnapshot
 	var mgr *Manager

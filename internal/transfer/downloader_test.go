@@ -179,7 +179,7 @@ func (d *interruptedDownload) DownloadRange(ctx context.Context, id string, star
 	return d.mockDownloadDrive.DownloadRange(ctx, id, start, end, total, w)
 }
 
-func TestR06RetryTruncatesAndSeeks(t *testing.T) {
+func TestDownloadRetryTruncatesAndSeeks(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "out")
 	store := newMemUploadStore(&Job{ID: "retry", Direction: DirectionDownload, RemoteFileID: "r", LocalPath: target, TotalBytes: 8, ChunkSize: 4, State: StateQueued})
 	d := &interruptedDownload{mockDownloadDrive: mockDownloadDrive{data: []byte("12345678"), sha256Hex: sha256Hex([]byte("12345678"))}}

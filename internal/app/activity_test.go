@@ -13,7 +13,7 @@ import (
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
-func TestR05CompletionRequiresTerminalState(t *testing.T) {
+func TestCompletionRequiresTerminalState(t *testing.T) {
 	a := NewApp()
 	for _, total := range []int64{0, 1, 300 << 30, 1 << 60} {
 		for _, precision := range []int{0, 2, 6} {
@@ -37,8 +37,8 @@ func TestR05CompletionRequiresTerminalState(t *testing.T) {
 
 // Hold the response open after the first file write. No durable checkpoint
 // exists until the remaining body arrives and the file has been synced.
-func TestR05DownloadActivity(t *testing.T) {
-	a, _ := appR02(t)
+func TestDownloadReportsLocalActivity(t *testing.T) {
+	a, _ := newTestApp(t)
 	a.ctx = context.Background()
 	type view struct {
 		State          string
@@ -76,8 +76,8 @@ func TestR05DownloadActivity(t *testing.T) {
 	t.Cleanup(server.Close)
 	a.driveCli.BaseURL = server.URL
 	v, err := a.EnqueueDownload("f", t.TempDir())
-	mustR02(t, err)
-	defer func() { mustR02(t, a.CancelJob(v.ID)) }()
+	must(t, err)
+	defer func() { must(t, a.CancelJob(v.ID)) }()
 	deadline := time.After(3 * time.Second)
 	paused := false
 	for {
@@ -91,16 +91,16 @@ func TestR05DownloadActivity(t *testing.T) {
 					t.Error("incorrect local write display")
 				}
 				list, err := a.ListJobs()
-				mustR02(t, err)
+				must(t, err)
 				raw, err := json.Marshal(list[0])
-				mustR02(t, err)
+				must(t, err)
 				var item view
-				mustR02(t, json.Unmarshal(raw, &item))
+				must(t, json.Unmarshal(raw, &item))
 				if item.InFlightBytes != 7 {
 					t.Error("list lost live activity")
 				}
 				paused = true
-				mustR02(t, a.PauseJob(v.ID))
+				must(t, a.PauseJob(v.ID))
 			}
 			if e.State == "Paused" {
 				if !paused || e.InFlightBytes != 0 {

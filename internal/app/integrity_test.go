@@ -18,17 +18,17 @@ import (
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
-func TestR07Integrity(t *testing.T) {
+func TestUploadIntegrityMatrix(t *testing.T) {
 	for _, fault := range []string{"evidence", "partialMismatch", "verified", "md5", "missing", "parent", "id", "size", "digest", "mutation", "metadata", "commit", "zero", "conflict", "replace", "legacy"} {
 		t.Run(fault, func(t *testing.T) {
-			a, db := appR02(t)
+			a, db := newTestApp(t)
 			ctx := context.Background()
 			src := filepath.Join(t.TempDir(), "payload")
 			data := "abcdefgh"
 			if fault == "zero" {
 				data = ""
 			}
-			mustR02(t, os.WriteFile(src, []byte(data), 0600))
+			must(t, os.WriteFile(src, []byte(data), 0600))
 			hash := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
 			var creates, puts, reads atomic.Int32
 			entry := func(w http.ResponseWriter) {
@@ -124,13 +124,13 @@ func TestR07Integrity(t *testing.T) {
 				}
 			}
 			if fault == "evidence" {
-				mustR02(t, a.store.WithTx(ctx, func(tx *sql.Tx) error {
+				must(t, a.store.WithTx(ctx, func(tx *sql.Tx) error {
 					_, err := tx.Exec("CREATE TRIGGER reject_evidence BEFORE UPDATE OF verification_result ON jobs WHEN NEW.verification_result='matched' BEGIN SELECT RAISE(ABORT,'evidence'); END")
 					return err
 				}))
 			}
 			if fault == "commit" {
-				denyR02(t, a, "Completed")
+				denyStateTransition(t, a, "Completed")
 			}
 			if fault == "replace" || fault == "legacy" {
 				now := time.Now()
@@ -142,38 +142,38 @@ func TestR07Integrity(t *testing.T) {
 				}
 				if fault == "replace" {
 					j.SourceChecksum = hash
-					mustR02(t, os.WriteFile(src, []byte("replaced"), 0600))
+					must(t, os.WriteFile(src, []byte("replaced"), 0600))
 				}
-				mustR02(t, a.store.CreateJob(ctx, j))
-				mustR02(t, a.ResumeJob("resume"))
+				must(t, a.store.CreateJob(ctx, j))
+				must(t, a.ResumeJob("resume"))
 			} else {
 				_, err := a.EnqueueUpload(src, "folder")
-				mustR02(t, err)
+				must(t, err)
 			}
 			v := wait()
 			if fault == "commit" {
 				if v.State != "FailedRecoverable" {
 					t.Fatal("failed commit published success")
 				}
-				mustR02(t, a.store.WithTx(ctx, func(tx *sql.Tx) error { _, err := tx.Exec("DROP TRIGGER deny"); return err }))
+				must(t, a.store.WithTx(ctx, func(tx *sql.Tx) error { _, err := tx.Exec("DROP TRIGGER deny"); return err }))
 				emit := a.emit
 				Shutdown(a, ctx)
 				a = NewApp()
 				a.protector = testSecrets{}
-				mustR02(t, a.initWithDBPath(ctx, db))
+				must(t, a.initWithDBPath(ctx, db))
 				defer Shutdown(a, ctx)
 				a.driveCli.BaseURL = srv.URL
 				a.driveCli.UploadBaseURL = srv.URL
 				a.ctx = ctx
 				a.emit = emit
-				mustR02(t, a.ResumeJob(v.ID))
+				must(t, a.ResumeJob(v.ID))
 				v = wait()
 				if creates.Load() != 1 || puts.Load() != 1 {
 					t.Fatal("replayed remote commit")
 				}
 			}
 			j, err := a.store.GetJob(ctx, transfer.JobID(v.ID))
-			mustR02(t, err)
+			must(t, err)
 			if _, err = os.Stat(src); err != nil {
 				t.Fatal("lost source")
 			}
@@ -199,7 +199,7 @@ func TestR07Integrity(t *testing.T) {
 				if v.State != "ActionRequired" || v.VerificationResult != "no_remote_checksum" || reads.Load() == 0 || a.ResumeJob(v.ID) == nil {
 					t.Fatal("missing checksum accepted")
 				}
-				mustR02(t, a.AcknowledgeUnverified(v.ID))
+				must(t, a.AcknowledgeUnverified(v.ID))
 				v = wait()
 				if v.State != "Completed" || v.VerificationResult != "acknowledged_unverified" || puts.Load() != 1 {
 					t.Fatal("acknowledgment lost or replayed")
@@ -221,10 +221,10 @@ func TestR07Integrity(t *testing.T) {
 }
 
 // Simulate the crash window between publication and the final SQLite commit.
-func TestR07DownloadPublication(t *testing.T) {
+func TestDownloadPublicationCrashWindow(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
-			a, db := appR02(t)
+			a, db := newTestApp(t)
 			ctx := context.Background()
 			dir := t.TempDir()
 			var ranges atomic.Int32
@@ -268,16 +268,16 @@ func TestR07DownloadPublication(t *testing.T) {
 			}
 			wait := watch(a)
 			if !missing {
-				denyR02(t, a, "Completed")
+				denyStateTransition(t, a, "Completed")
 			}
 			v, err := a.EnqueueDownload("f", dir)
-			mustR02(t, err)
+			must(t, err)
 			outcome := wait()
 			if missing {
 				if _, err := os.Stat(v.LocalPath); !os.IsNotExist(err) || outcome.State != "ActionRequired" {
 					t.Fatal("premature publication")
 				}
-				mustR02(t, a.AcknowledgeUnverified(v.ID))
+				must(t, a.AcknowledgeUnverified(v.ID))
 				outcome = wait()
 				if outcome.VerificationResult != "acknowledged_unverified" {
 					t.Fatal("lost acknowledgment")
@@ -290,14 +290,14 @@ func TestR07DownloadPublication(t *testing.T) {
 				if err != nil || string(got) != "data" {
 					t.Fatal("rename did not occur")
 				}
-				mustR02(t, a.store.WithTx(ctx, func(tx *sql.Tx) error { _, err := tx.Exec("DROP TRIGGER deny"); return err }))
+				must(t, a.store.WithTx(ctx, func(tx *sql.Tx) error { _, err := tx.Exec("DROP TRIGGER deny"); return err }))
 				Shutdown(a, ctx)
 				reopened := NewApp()
 				reopened.protector = testSecrets{}
-				mustR02(t, reopened.initWithDBPath(ctx, db))
+				must(t, reopened.initWithDBPath(ctx, db))
 				defer Shutdown(reopened, ctx)
 				wait = watch(reopened)
-				mustR02(t, reopened.ResumeJob(v.ID))
+				must(t, reopened.ResumeJob(v.ID))
 				outcome = wait()
 				if outcome.VerificationResult != "matched" {
 					t.Fatal("lost checksum evidence")
@@ -311,7 +311,7 @@ func TestR07DownloadPublication(t *testing.T) {
 	}
 }
 
-func TestR11ChecksumConflicts(t *testing.T) {
+func TestUploadDetectsContradictoryChecksums(t *testing.T) {
 	data := []byte("abcdefgh")
 	goodSHA := fmt.Sprintf("%x", sha256.Sum256(data))
 	goodMD5 := fmt.Sprintf("%x", md5.Sum(data))
@@ -380,10 +380,10 @@ func TestR11ChecksumConflicts(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			a, _ := appR02(t)
+			a, _ := newTestApp(t)
 			ctx := context.Background()
 			src := filepath.Join(t.TempDir(), "payload")
-			mustR02(t, os.WriteFile(src, data, 0600))
+			must(t, os.WriteFile(src, data, 0600))
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -413,7 +413,7 @@ func TestR11ChecksumConflicts(t *testing.T) {
 			}
 
 			_, err := a.EnqueueUpload(src, "folder")
-			mustR02(t, err)
+			must(t, err)
 
 			var outcome JobView
 			deadline := time.After(6 * time.Second)
@@ -445,12 +445,12 @@ func TestR11ChecksumConflicts(t *testing.T) {
 	}
 }
 
-func TestR12HashPauseAndResumePhases(t *testing.T) {
-	a, _ := appR02(t)
+func TestUploadPauseAndResumeDuringHashing(t *testing.T) {
+	a, _ := newTestApp(t)
 	ctx := context.Background()
 	src := filepath.Join(t.TempDir(), "payload")
 	data := []byte("abcdefgh")
-	mustR02(t, os.WriteFile(src, data, 0600))
+	must(t, os.WriteFile(src, data, 0600))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -480,7 +480,7 @@ func TestR12HashPauseAndResumePhases(t *testing.T) {
 
 	// Enqueue and immediately pause; verify job never publishes Completed prematurely.
 	v, err := a.EnqueueUpload(src, "folder")
-	mustR02(t, err)
+	must(t, err)
 	_ = a.PauseJob(v.ID)
 
 	deadline := time.After(4 * time.Second)
@@ -489,7 +489,7 @@ func TestR12HashPauseAndResumePhases(t *testing.T) {
 		case ev := <-events:
 			if ev.State == "Paused" || ev.State == "Completed" {
 				if ev.State == "Paused" {
-					mustR02(t, a.ResumeJob(v.ID))
+					must(t, a.ResumeJob(v.ID))
 					continue
 				}
 				return

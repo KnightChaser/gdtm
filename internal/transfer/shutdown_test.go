@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestR08PublisherJoin(t *testing.T) {
+func TestShutdownJoinsPublisher(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		m := NewManager(func(ctx context.Context, _ *Job, _ func(int64)) error { <-ctx.Done(); return ctx.Err() }, func(s TelemetrySnapshot) {
@@ -39,7 +39,7 @@ func TestR08PublisherJoin(t *testing.T) {
 	})
 }
 
-func TestR08CallbackCanPause(t *testing.T) {
+func TestSnapshotCallbackCanPauseWorker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var m *Manager
 		result := make(chan error, 1)
@@ -60,7 +60,7 @@ func TestR08CallbackCanPause(t *testing.T) {
 	})
 }
 
-func TestR08RemoveDuringCommit(t *testing.T) {
+func TestRemoveDuringCommit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		committed, release, removed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -97,7 +97,7 @@ func TestR08RemoveDuringCommit(t *testing.T) {
 	})
 }
 
-func TestR08QueuedEventsAfterRemoval(t *testing.T) {
+func TestQueuedEventsDroppedAfterRemoval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		release := make(chan struct{})
@@ -131,7 +131,7 @@ func TestR08QueuedEventsAfterRemoval(t *testing.T) {
 	})
 }
 
-func TestR08RepeatedCommands(t *testing.T) {
+func TestRepeatedLifecycleCommands(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		starts := make(chan func(int64), 8)
@@ -206,7 +206,7 @@ func (s *stoppingStore) UpdateJobState(ctx context.Context, id JobID, state Stat
 
 // A slow SQLite pause checkpoint must not leave the transport free to
 // continue sending while shutdown waits for the database.
-func TestR08ShutdownStopsTransportBeforeWrite(t *testing.T) {
+func TestShutdownStopsTransportBeforeWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		job := &Job{ID: "upload", State: StateQueued}
 		store := &stoppingStore{newMemUploadStore(job), make(chan struct{}), make(chan struct{})}
