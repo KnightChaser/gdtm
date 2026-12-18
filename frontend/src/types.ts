@@ -38,6 +38,8 @@ export interface JobView {
   confirmedBytes: string;
   inFlightBytes: number;
   activityText: string;
+  chunkBytes?: number;
+  chunkTotalText?: string;
   hash?: HashView;
   percentText: string;
   percentValue: number;
@@ -48,6 +50,10 @@ export interface JobView {
   chunksText: string;
   currentChunkText: string;
   checkpointText: string;
+  createdAtText?: string;
+  updatedAtText?: string;
+  sourceChecksum?: string;
+  remoteChecksum?: string;
   retryCount: number;
   errorCategory?: string;
   sanitizedError?: string;

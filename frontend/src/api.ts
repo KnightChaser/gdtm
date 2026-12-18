@@ -8,6 +8,7 @@ export interface BackendAPI {
   disconnect(): Promise<void>;
   listDriveFolder(parentID: string, pageToken: string): Promise<{ entries: RemoteEntry[]; nextPageToken: string }>;
   createDriveFolder(parentID: string, name: string): Promise<RemoteEntry>;
+  openDriveFile(fileID: string, isFolder: boolean): Promise<void>;
   pickLocalFiles(): Promise<string[]>;
   pickLocalDirectory(): Promise<string>;
   enqueueUpload(localPath: string, remoteParentID: string): Promise<JobView>;
@@ -79,6 +80,11 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Wails backend unavailable");
     return app.CreateDriveFolder(parentID, name);
+  },
+  async openDriveFile(fileID: string, isFolder: boolean) {
+    const app = wailsApp();
+    if (!app) return;
+    return app.OpenDriveFile(fileID, isFolder);
   },
   async pickLocalFiles() {
     const app = wailsApp();

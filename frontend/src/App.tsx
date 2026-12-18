@@ -40,6 +40,7 @@ export function App({ api = defaultBackend }: AppProps) {
   const [breadcrumbs, setBreadcrumbs] = useState<Array<{ id: string; name: string }>>([{ id: "root", name: "My Drive" }]);
   const [driveEntries, setDriveEntries] = useState<RemoteEntry[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
   const [oauthJson, setOauthJson] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -181,6 +182,45 @@ export function App({ api = defaultBackend }: AppProps) {
   const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled");
   const primaryJob = primaryTransfer(activeJobs);
   const inspectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
+
+  const allHistorySelected = historyJobs.length > 0 && historyJobs.every((j) => selectedHistoryIds.has(j.id));
+
+  const toggleHistorySelection = (id: string) => {
+    setSelectedHistoryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAllHistory = () => {
+    if (allHistorySelected) {
+      setSelectedHistoryIds(new Set());
+      return;
+    }
+    setSelectedHistoryIds(new Set(historyJobs.map((j) => j.id)));
+  };
+
+  const handleBulkRemoveHistory = async () => {
+    const targets = historyJobs.filter((j) => selectedHistoryIds.has(j.id));
+    if (targets.length === 0) return;
+    if (!window.confirm(`Remove ${targets.length} selected history item(s)?\n\nOriginal local files and completed Drive files are not deleted.`)) {
+      return;
+    }
+    setActionError(null);
+    for (const j of targets) {
+      try {
+        await api.removeJob(j.id);
+        forget(j.id);
+        if (selectedJobId === j.id) setSelectedJobId(null);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    }
+    setSelectedHistoryIds(new Set());
+    await refresh();
+  };
 
   return (
     <main className="app-shell" data-theme={prefs.theme}>
@@ -333,8 +373,8 @@ export function App({ api = defaultBackend }: AppProps) {
                     <td className="num">{j.percentText}</td>
                     <td className="num">{j.speedText}</td>
                     <td className="num">{j.etaText}</td>
-                    <td onClick={(e) => e.stopPropagation()}>
-                      {jobActions(j, "queue")}
+                    <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
+                      <div className="actions-group">{jobActions(j, "queue")}</div>
                     </td>
                   </tr>
                 ))}
@@ -361,40 +401,69 @@ export function App({ api = defaultBackend }: AppProps) {
           }
           onRefresh={(id) => void loadDrive(id)}
           onDownload={(e) => void handleDownloadEntry(e)}
+          onOpenInDrive={(e) => void api.openDriveFile(e.id, e.isFolder).catch((err) => setActionError(String(err)))}
         />
       )}
 
       {tab === "history" && (
         <section className="panel">
           {historyJobs.length > 0 ? (
-            <table className="queue-table">
-              <thead>
-                <tr>
-                  <th>File</th>
-                  <th className="col-dir">Direction</th>
-                  <th className="col-status">Status</th>
-                  <th className="num col-size">Size</th>
-                  <th className="col-verif">Verification</th>
-                  <th className="col-actions">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {historyJobs.map((j) => (
-                  <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
-                    <td className="cell-truncate" title={j.originalName}>{j.originalName}</td>
-                    <td>{j.direction}</td>
-                    <td>
-                      <span className="status-badge" data-state={j.state}>{displayState(j, pending[j.id])}</span>
-                    </td>
-                    <td className="num" title={`${j.confirmedBytes} / ${j.totalBytes} B`}>{j.fractionText}</td>
-                    <td className="cell-truncate" title={verificationText(j)}>{verificationText(j)}</td>
-                    <td onClick={(e) => e.stopPropagation()}>
-                      {jobActions(j, "history")}
-                    </td>
+            <>
+              <div className="toolbar">
+                <button type="button" onClick={toggleAllHistory}>
+                  {allHistorySelected ? "Deselect all" : "Select all"}
+                </button>
+                {selectedHistoryIds.size > 0 && (
+                  <button type="button" className="btn-danger" onClick={() => void handleBulkRemoveHistory()}>
+                    Remove selected ({selectedHistoryIds.size})
+                  </button>
+                )}
+              </div>
+              <table className="queue-table">
+                <thead>
+                  <tr>
+                    <th className="col-check">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all history"
+                        checked={allHistorySelected}
+                        onChange={toggleAllHistory}
+                      />
+                    </th>
+                    <th>File</th>
+                    <th className="col-dir">Direction</th>
+                    <th className="col-status">Status</th>
+                    <th className="num col-size">Size</th>
+                    <th className="col-verif">Verification</th>
+                    <th className="col-history-actions">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {historyJobs.map((j) => (
+                    <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${j.originalName}`}
+                          checked={selectedHistoryIds.has(j.id)}
+                          onChange={() => toggleHistorySelection(j.id)}
+                        />
+                      </td>
+                      <td className="cell-truncate" title={j.originalName}>{j.originalName}</td>
+                      <td>{j.direction}</td>
+                      <td>
+                        <span className="status-badge" data-state={j.state}>{displayState(j, pending[j.id])}</span>
+                      </td>
+                      <td className="num" title={`${j.confirmedBytes} / ${j.totalBytes} B`}>{j.fractionText}</td>
+                      <td className="cell-truncate" title={verificationText(j)}>{verificationText(j)}</td>
+                      <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
+                        <div className="actions-group">{jobActions(j, "history")}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
           ) : (
             <p className="empty-state">No completed or cancelled transfers yet.</p>
           )}
@@ -422,15 +491,39 @@ export function App({ api = defaultBackend }: AppProps) {
       {inspectedJob && (
         <aside className="details-drawer" aria-label="Job details">
           <div className="card-head">
-            <strong>Details: {inspectedJob.originalName}</strong>
-            <button type="button" onClick={() => setSelectedJobId(null)}>
-              Close
-            </button>
+            <strong className="card-title" title={inspectedJob.originalName}>Details: {inspectedJob.originalName}</strong>
+            <div className="card-actions-group">
+              {inspectedJob.remoteFileId && (
+                <button
+                  type="button"
+                  onClick={() => void api.openDriveFile(inspectedJob.remoteFileId!, false).catch((err) => setActionError(String(err)))}
+                >
+                  Open in Google Drive
+                </button>
+              )}
+              <button type="button" onClick={() => setSelectedJobId(null)}>
+                Close
+              </button>
+            </div>
           </div>
-          <div>Exact bytes: {inspectedJob.confirmedBytes} / {inspectedJob.totalBytes}</div>
-          <div>Retries: {inspectedJob.retryCount}</div>
-          <div>Verification: {verificationText(inspectedJob)}</div>
-          <div>Last error: {inspectedJob.sanitizedError || "None"}</div>
+          <div className="details-grid">
+            <div>Status: {inspectedJob.direction} · {inspectedJob.state} ({inspectedJob.percentText})</div>
+            <div>Size: {inspectedJob.fractionText} ({inspectedJob.totalBytes} B)</div>
+            <div>Exact bytes: {inspectedJob.confirmedBytes} / {inspectedJob.totalBytes}</div>
+            <div>Retries: {inspectedJob.retryCount}</div>
+            <div>Created: {inspectedJob.createdAtText || "—"}</div>
+            <div>Updated: {inspectedJob.updatedAtText || "—"}</div>
+            <div>Checkpoint: {inspectedJob.checkpointText}</div>
+            <div>Verification: {verificationText(inspectedJob)}</div>
+            <div className="cell-truncate" title={inspectedJob.sourceChecksum || "—"}>
+              Source SHA-256: {inspectedJob.sourceChecksum || "—"}
+            </div>
+            <div className="cell-truncate" title={inspectedJob.remoteChecksum || "—"}>
+              Remote checksum: {inspectedJob.remoteChecksum || "—"}
+            </div>
+          </div>
+          <div className="card-path" title={inspectedJob.localPath}>Path: {inspectedJob.localPath}</div>
+          <div style={{ marginTop: 4 }}>Last error: {inspectedJob.sanitizedError || "None"}</div>
         </aside>
       )}
     </main>
@@ -447,10 +540,18 @@ function verificationText(job: JobView) {
 
 function LocalActivity({ job }: { job: JobView }) {
   const upload = job.direction === "upload";
+  const chunkTotal = job.chunkBytes ?? 0;
+  const chunkPct = chunkTotal > 0 ? Math.min(100, (job.inFlightBytes / chunkTotal) * 100) : 0;
+  const chunkLabel = job.chunkTotalText ? `${job.activityText} / ${job.chunkTotalText}` : job.activityText;
   return (
     <div className="local-activity">
-      <span>Local activity · {upload ? "Request body read" : "Temporary file written"}</span>
-      <strong className="num" title={`${job.inFlightBytes} B`}>{job.activityText}</strong>
+      <div className="card-metrics-row">
+        <span>
+          Local activity · {upload ? "Request body read" : "Temporary file written"} (Chunk {job.currentChunkText})
+        </span>
+        <strong className="num" title={`${job.inFlightBytes} / ${chunkTotal} B`}>{chunkLabel}</strong>
+      </div>
+      {chunkTotal > 0 && <progress aria-label="Current chunk activity" value={chunkPct} max={100} />}
       <small>
         {upload
           ? "Reads may be buffered before upload. Progress changes only after confirmation."

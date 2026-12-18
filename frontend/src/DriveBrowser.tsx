@@ -12,6 +12,7 @@ interface Props {
   onSetDestination: (folder: Breadcrumb) => void;
   onRefresh: (folderId: string) => void;
   onDownload: (entry: RemoteEntry) => void;
+  onOpenInDrive: (entry: RemoteEntry) => void;
 }
 
 function formatEntrySize(bytes: number): string {
@@ -26,7 +27,7 @@ function formatEntrySize(bytes: number): string {
   return idx === 0 ? `${bytes} B` : `${val.toFixed(2)} ${units[idx]}`;
 }
 
-export function DriveBrowser({ breadcrumbs, entries, onNavigate, onSetDestination, onRefresh, onDownload }: Props) {
+export function DriveBrowser({ breadcrumbs, entries, onNavigate, onSetDestination, onRefresh, onDownload, onOpenInDrive }: Props) {
   const current = breadcrumbs[breadcrumbs.length - 1];
   return (
     <section className="panel">
@@ -78,7 +79,14 @@ export function DriveBrowser({ breadcrumbs, entries, onNavigate, onSetDestinatio
                       📁 {e.name}
                     </button>
                   ) : (
-                    e.name
+                    <button
+                      type="button"
+                      className="link-btn cell-truncate"
+                      title={`Open ${e.name} in Google Drive`}
+                      onClick={() => onOpenInDrive(e)}
+                    >
+                      {e.name}
+                    </button>
                   )}
                 </td>
                 <td className="cell-truncate" title={e.isFolder ? "Folder" : e.mimeType}>
