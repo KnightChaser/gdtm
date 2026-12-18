@@ -303,3 +303,13 @@ Changes under internal/ by commit
 - c98d754 e2e/chaos_test.go
 
 Documentation in docs/stabilization-log.md and docs/R09-WINDOWS-SMOKE.md.
+
+## R09 follow-up - Desktop bridge and CI configuration
+
+The bridge regression initially failed with both an exported database initializer and time.Time in returned metadata. The initializer is now package-private. DriveEntry is an explicit desktop DTO with RFC3339Nano text, preserving the original metadata JSON while keeping time.Time in the Drive implementation. Tests belong to internal/app.
+
+PASS (0) go test ./internal/app -count=1 and focused TestBridgeTypes / TestDriveEntryJSON. JSON parity covers zero time and nanosecond precision with a non-UTC offset.
+PASS (0) wails build, with no time.Time warning.
+PASS (0) frontend/node_modules/.bin/tsc.cmd --noEmit --target ES2020 --module ESNext --moduleResolution Bundler --skipLibCheck false frontend/src/wailsjs/go/main/App.d.ts.
+PASS (0) npm.cmd --prefix frontend test, 13 tests.
+CI now reads go-version-file from go.mod instead of pinning 1.21. Remote GitHub Actions execution is NOT RUN. Generated bindings remain ignored build outputs and were regenerated locally. Live OAuth and Drive smoke remain NOT RUN. Release readiness still depends on that separately authorized validation.

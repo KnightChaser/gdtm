@@ -26,7 +26,7 @@ func appR02(t *testing.T) (*App, string) {
 	a := NewApp()
 	a.protector = testSecrets{}
 	ctx := context.Background()
-	mustR02(t, a.InitWithDBPath(ctx, path))
+	mustR02(t, a.initWithDBPath(ctx, path))
 	t.Cleanup(func() { Shutdown(a, ctx) })
 	mustR02(t, a.store.SaveSecret(ctx, "oauth_account", []byte(`{"ID":"a1"}`)))
 	mustR02(t, a.store.SaveSecret(ctx, "oauth_token", []byte(`{"access_token":"fixture"}`)))
@@ -79,7 +79,7 @@ func TestR02Recovery(t *testing.T) {
 			denyR02(t, a, "Paused")
 		}
 		b := NewApp()
-		err := b.InitWithDBPath(context.Background(), path)
+		err := b.initWithDBPath(context.Background(), path)
 		if err == nil {
 			defer Shutdown(b, context.Background())
 		}

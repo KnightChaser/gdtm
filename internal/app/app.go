@@ -41,8 +41,8 @@ type AuthStatus struct {
 
 // DriveListResult wraps paginated Drive folder listings for Wails v2 bindings (single value + error).
 type DriveListResult struct {
-	Entries       []drive.RemoteEntry `json:"entries"`
-	NextPageToken string              `json:"nextPageToken"`
+	Entries       []DriveEntry `json:"entries"`
+	NextPageToken string       `json:"nextPageToken"`
 }
 
 // JobView is the UI-safe representation of a transfer job with formatted metrics.
@@ -119,13 +119,13 @@ func Startup(a *App, ctx context.Context) {
 		a.initErr = err.Error()
 		return
 	}
-	if err := a.InitWithDBPath(ctx, filepath.Join(dataDir, "gdtm.db")); err != nil {
+	if err := a.initWithDBPath(ctx, filepath.Join(dataDir, "gdtm.db")); err != nil {
 		a.initErr = err.Error()
 	}
 }
 
-// InitWithDBPath initializes the SQLite store, services, and transfer manager.
-func (a *App) InitWithDBPath(ctx context.Context, dbPath string) error {
+// initWithDBPath initializes the SQLite store, services, and transfer manager.
+func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	store, err := checkpoint.Open(ctx, dbPath)
 	if err != nil {
 		return err
@@ -263,15 +263,24 @@ func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResul
 	if err != nil {
 		return DriveListResult{}, err
 	}
-	return DriveListResult{Entries: entries, NextPageToken: next}, nil
+	views := make([]DriveEntry, len(entries))
+	for i, entry := range entries {
+		views[i] = driveEntryView(entry)
+	}
+	return DriveListResult{Entries: views, NextPageToken: next}, nil
 }
 
 // CreateDriveFolder creates a folder under parentID.
-func (a *App) CreateDriveFolder(parentID, name string) (*drive.RemoteEntry, error) {
+func (a *App) CreateDriveFolder(parentID, name string) (*DriveEntry, error) {
 	if a.driveCli == nil {
 		return nil, errors.New("drive client not initialized")
 	}
-	return a.driveCli.CreateFolder(context.Background(), parentID, name)
+	entry, err := a.driveCli.CreateFolder(context.Background(), parentID, name)
+	if err != nil {
+		return nil, err
+	}
+	view := driveEntryView(*entry)
+	return &view, nil
 }
 
 // PickLocalFiles opens the native multi-file picker.

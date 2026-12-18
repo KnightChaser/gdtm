@@ -93,7 +93,7 @@ func TestR08ShutdownAndRestart(t *testing.T) {
 	}
 	b := NewApp()
 	b.protector = testSecrets{}
-	mustR02(t, b.InitWithDBPath(ctx, path))
+	mustR02(t, b.initWithDBPath(ctx, path))
 	defer Shutdown(b, ctx)
 	for _, id := range ids {
 		j, err := b.store.GetJob(ctx, transfer.JobID(id))

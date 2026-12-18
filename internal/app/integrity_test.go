@@ -160,7 +160,7 @@ func TestR07Integrity(t *testing.T) {
 				Shutdown(a, ctx)
 				a = NewApp()
 				a.protector = testSecrets{}
-				mustR02(t, a.InitWithDBPath(ctx, db))
+				mustR02(t, a.initWithDBPath(ctx, db))
 				defer Shutdown(a, ctx)
 				a.driveCli.BaseURL = srv.URL
 				a.driveCli.UploadBaseURL = srv.URL
@@ -294,7 +294,7 @@ func TestR07DownloadPublication(t *testing.T) {
 				Shutdown(a, ctx)
 				reopened := NewApp()
 				reopened.protector = testSecrets{}
-				mustR02(t, reopened.InitWithDBPath(ctx, db))
+				mustR02(t, reopened.initWithDBPath(ctx, db))
 				defer Shutdown(reopened, ctx)
 				wait = watch(reopened)
 				mustR02(t, reopened.ResumeJob(v.ID))

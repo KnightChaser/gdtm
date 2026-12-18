@@ -29,8 +29,8 @@ func TestPreferencesSurviveRestart(t *testing.T) {
 	ctx := context.Background()
 
 	app1 := NewApp()
-	if err := app1.InitWithDBPath(ctx, dbPath); err != nil {
-		t.Fatalf("InitWithDBPath(1) error = %v", err)
+	if err := app1.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath(1) error = %v", err)
 	}
 	custom := metrics.DefaultPreferences()
 	custom.UnitSystem = metrics.UnitSI
@@ -42,8 +42,8 @@ func TestPreferencesSurviveRestart(t *testing.T) {
 	Shutdown(app1, ctx)
 
 	app2 := NewApp()
-	if err := app2.InitWithDBPath(ctx, dbPath); err != nil {
-		t.Fatalf("InitWithDBPath(2) error = %v", err)
+	if err := app2.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath(2) error = %v", err)
 	}
 	defer Shutdown(app2, ctx)
 

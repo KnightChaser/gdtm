@@ -223,7 +223,7 @@ func runUploadCase(t *testing.T, restart bool, keep int, progress, single bool, 
 	open := func() *App {
 		a := NewApp()
 		a.protector = testSecrets{}
-		check(a.InitWithDBPath(ctx, path))
+		check(a.initWithDBPath(ctx, path))
 		a.manager.Shutdown()
 		a.prefs.ChunkSizeBytes = chunk
 		a.driveCli.BaseURL = server.URL
