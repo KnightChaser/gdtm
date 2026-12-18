@@ -363,7 +363,9 @@ export function App({ api = defaultBackend }: AppProps) {
               )}
               <div className="metrics-grid">
                 <div>
-                  <label>Local I/O speed</label>
+                  <label title="Buffered local read/write rate (may lead server-confirmed progress)">
+                    {primaryJob.direction === "upload" ? "Upload speed (buffered)" : "Download speed"}
+                  </label>
                   <div className="num">{primaryJob.speedText}</div>
                 </div>
                 <div>
@@ -409,7 +411,7 @@ export function App({ api = defaultBackend }: AppProps) {
                   <th className="col-dir">Direction</th>
                   <th className="col-status">Status</th>
                   <th className="num col-progress">Progress</th>
-                  <th className="num col-speed">Local speed</th>
+                  <th className="num col-speed" title="Buffered read/write speed (may lead server-confirmed progress)">Speed</th>
                   <th className="num col-eta">ETA</th>
                   <th className="col-actions">Actions</th>
                 </tr>
