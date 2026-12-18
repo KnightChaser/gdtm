@@ -15,8 +15,13 @@ export interface HashView {
   percentText: string;
   percentValue: number;
   fractionText: string;
+  remainingText?: string;
   speedText: string;
+  avgSpeedText?: string;
+  speedBps?: number;
   etaText: string;
+  elapsedText?: string;
+  finishAtText?: string;
 }
 
 export interface JobView {
@@ -45,8 +50,13 @@ export interface JobView {
   percentText: string;
   percentValue: number;
   fractionText: string;
+  remainingText?: string;
   speedText: string;
+  avgSpeedText?: string;
+  speedBps?: number;
   etaText: string;
+  elapsedText?: string;
+  finishAtText?: string;
   chunkSizeText: string;
   chunksText: string;
   currentChunkText: string;

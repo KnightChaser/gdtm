@@ -687,6 +687,42 @@ textarea {
   border-radius: 999px;
 }
 
+.progress-fill-live.is-active {
+  background: linear-gradient(
+    90deg,
+    var(--accent, #4f8bff) 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    var(--accent, #4f8bff) 100%
+  );
+  background-size: 200% 100%;
+  animation: progress-shimmer 1.8s linear infinite;
+}
+
+@keyframes progress-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.remaining-muted {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.sparkline-wrap {
+  margin: 8px 0 2px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, rgba(255, 255, 255, 0.02));
+  color: var(--accent, #4f8bff);
+}
+
+.sparkline-svg {
+  display: block;
+  width: 100%;
+  height: 28px;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

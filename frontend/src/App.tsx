@@ -50,6 +50,7 @@ export function App({ api = defaultBackend }: AppProps) {
   const [toast, setToast] = useState<{ message: string; kind: "info" | "warn" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const prevJobStatesRef = useRef<Record<string, string>>({});
+  const [speedHistory, setSpeedHistory] = useState<number[]>([]);
 
   const showToast = useCallback((message: string, kind: "info" | "warn" = "info") => {
     setToast({ message, kind });
@@ -244,6 +245,19 @@ export function App({ api = defaultBackend }: AppProps) {
     safeHistoryPage * HISTORY_PAGE_SIZE
   );
   const primaryJob = primaryTransfer(activeJobs);
+  const primaryJobId = primaryJob?.id;
+  const primaryJobState = primaryJob?.state;
+  const primaryJobSpeedBps = primaryJob?.speedBps;
+
+  useEffect(() => {
+    if (!primaryJobId || primaryJobState !== "Transferring") {
+      setSpeedHistory([]);
+      return;
+    }
+    if (typeof primaryJobSpeedBps === "number" && primaryJobSpeedBps >= 0) {
+      setSpeedHistory((prev) => [...prev.slice(-39), primaryJobSpeedBps]);
+    }
+  }, [primaryJobId, primaryJobState, primaryJobSpeedBps]);
   const inspectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
 
   useEffect(() => {
@@ -393,7 +407,10 @@ export function App({ api = defaultBackend }: AppProps) {
                 return (
                   <>
                     <div className="progress-track">
-                      <div className="progress-fill-live" style={{ width: `${lp.livePct}%` }} />
+                      <div
+                        className={`progress-fill-live${primaryJob.state === "Transferring" ? " is-active" : ""}`}
+                        style={{ width: `${lp.livePct}%` }}
+                      />
                       <div className="progress-fill-confirmed" style={{ width: `${primaryJob.percentValue}%` }} />
                       <progress
                         className="sr-only"
@@ -408,6 +425,9 @@ export function App({ api = defaultBackend }: AppProps) {
                       </span>
                       <span className="num" title={`${primaryJob.confirmedBytes} / ${primaryJob.totalBytes} B`}>
                         {primaryJob.fractionText}
+                        {primaryJob.remainingText && (
+                          <span className="remaining-muted"> ({primaryJob.remainingText} left)</span>
+                        )}
                       </span>
                     </div>
                   </>
@@ -426,7 +446,18 @@ export function App({ api = defaultBackend }: AppProps) {
                 </div>
                 <div>
                   <label>ETA from confirmed progress</label>
-                  <div className="num">{primaryJob.etaText}</div>
+                  <div className="num">
+                    {primaryJob.etaText}
+                    {primaryJob.finishAtText ? ` (≈ ${primaryJob.finishAtText})` : ""}
+                  </div>
+                </div>
+                <div>
+                  <label>Confirmed avg</label>
+                  <div className="num">{primaryJob.avgSpeedText || "—"}</div>
+                </div>
+                <div>
+                  <label>Elapsed</label>
+                  <div className="num">{primaryJob.elapsedText || "—"}</div>
                 </div>
                 <div>
                   <label>Chunk size</label>
@@ -445,6 +476,9 @@ export function App({ api = defaultBackend }: AppProps) {
                   <div className="num">{primaryJob.checkpointText}</div>
                 </div>
               </div>
+              {primaryJob.state === "Transferring" && speedHistory.length >= 2 && (
+                <SpeedSparkline samples={speedHistory} />
+              )}
               {primaryJob.verificationResult && <p>Verification: {verificationText(primaryJob)}</p>}
               {primaryJob.sessionWarning && <div className="banner warn" role="alert">{primaryJob.sessionWarning}</div>}
               {primaryJob.sanitizedError && <p role="alert">{primaryJob.sanitizedError}</p>}
@@ -786,6 +820,26 @@ export function App({ api = defaultBackend }: AppProps) {
         </div>
       )}
     </main>
+  );
+}
+
+function SpeedSparkline({ samples }: { samples: number[] }) {
+  const max = Math.max(...samples, 1);
+  const w = 200;
+  const h = 32;
+  const points = samples
+    .map((v, i) => {
+      const x = (i / (samples.length - 1)) * w;
+      const y = h - 2 - (v / max) * (h - 4);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <div className="sparkline-wrap" aria-hidden="true">
+      <svg className="sparkline-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+        <polyline fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" points={points} />
+      </svg>
+    </div>
   );
 }
 
