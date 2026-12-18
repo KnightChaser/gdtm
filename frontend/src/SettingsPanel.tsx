@@ -142,6 +142,9 @@ export function SettingsPanel({
                 </option>
               ))}
             </select>
+            <span className="settings-note" style={{ fontSize: "0.8em" }}>
+              Applies to new transfers only; paused jobs keep their original size.
+            </span>
           </label>
           <label>
             Theme
