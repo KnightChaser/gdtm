@@ -60,6 +60,7 @@ type App struct {
 	driveCli  *drive.Client
 	manager   *transfer.Manager
 	prefs     metrics.Preferences
+	dataDir   string
 	initErr   string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
@@ -106,6 +107,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	}
 
 	a.mu.Lock()
+	a.dataDir = filepath.Dir(dbPath)
 	a.store = store
 	a.authSvc = auth.NewService(store, a.protector)
 	a.driveCli = drive.NewClient(a.authSvc)
@@ -309,4 +311,88 @@ func (a *App) OpenDriveFile(fileID string, isFolder bool) error {
 		target = "https://drive.google.com/drive/folders/" + escaped
 	}
 	return browser.OpenURL(target)
+}
+
+// OpenDataFolder opens the local application data directory in the file explorer.
+func (a *App) OpenDataFolder() error {
+	a.mu.Lock()
+	dir := a.dataDir
+	a.mu.Unlock()
+	if dir == "" {
+		var err error
+		dir, err = platform.AppDataDir()
+		if err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return platform.OpenFolder(dir)
+}
+
+// ClearLocalData removes the local SQLite database, checkpoints, preferences, and OAuth secrets,
+// then re-initializes a clean empty store. Active or queued transfers must be paused or cancelled first.
+func (a *App) ClearLocalData() error {
+	a.mu.Lock()
+	if a.closing {
+		a.mu.Unlock()
+		return errors.New("application is shutting down")
+	}
+	store, mgr, dataDir, ctx := a.store, a.manager, a.dataDir, a.ctx
+	a.mu.Unlock()
+
+	if store == nil {
+		return errors.New("application store not initialized")
+	}
+	jobs, err := store.ListJobs(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		switch j.State {
+		case transfer.StateQueued, transfer.StatePreparing, transfer.StateTransferring,
+			transfer.StateRetryWaiting, transfer.StateVerifying, transfer.StatePausing, transfer.StateCancelling:
+			return errors.New("pause or cancel active transfers before clearing local data")
+		}
+	}
+
+	a.mu.Lock()
+	a.closing = true
+	a.mu.Unlock()
+
+	if mgr != nil {
+		mgr.Shutdown()
+	}
+	a.transfers.Wait()
+	if err := store.Close(); err != nil {
+		a.mu.Lock()
+		a.closing = false
+		a.mu.Unlock()
+		return err
+	}
+
+	for _, name := range []string{"gdtm.db", "gdtm.db-wal", "gdtm.db-shm"} {
+		if err := os.Remove(filepath.Join(dataDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			a.mu.Lock()
+			a.closing = false
+			a.mu.Unlock()
+			return err
+		}
+	}
+
+	a.mu.Lock()
+	a.prefs = metrics.DefaultPreferences()
+	a.closing = false
+	a.store = nil
+	a.manager = nil
+	a.authSvc = nil
+	a.driveCli = nil
+	a.downloadClient = nil
+	a.mu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.initWithDBPath(ctx, filepath.Join(dataDir, "gdtm.db"))
 }

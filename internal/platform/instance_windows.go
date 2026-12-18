@@ -4,6 +4,7 @@ package platform
 
 import (
 	"fmt"
+	"os/exec"
 
 	"golang.org/x/sys/windows"
 )
@@ -56,4 +57,9 @@ func ShowWarningDialog(title, message string) {
 		return
 	}
 	_, _ = windows.MessageBox(0, msgPtr, titlePtr, windows.MB_OK|windows.MB_ICONWARNING)
+}
+
+// OpenFolder opens dir in Windows Explorer.
+func OpenFolder(dir string) error {
+	return exec.Command("explorer.exe", dir).Start()
 }

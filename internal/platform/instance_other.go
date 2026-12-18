@@ -13,3 +13,6 @@ func AcquireInstanceGuard(name string) (InstanceGuard, error) {
 
 // ShowWarningDialog is a no-op on non-Windows platforms.
 func ShowWarningDialog(title, message string) {}
+
+// OpenFolder is a no-op on non-Windows platforms.
+func OpenFolder(dir string) error { return nil }
