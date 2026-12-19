@@ -19,6 +19,18 @@ interface AppProps {
   api?: BackendAPI;
 }
 
+function formatLimitBadgeRate(bps: number, grouping: boolean): string {
+  const opts: Intl.NumberFormatOptions = {
+    useGrouping: grouping,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  };
+  if (bps < 1024 * 1024) {
+    return `${(bps / 1024).toLocaleString(undefined, opts)} KiB/s`;
+  }
+  return `${(bps / (1024 * 1024)).toLocaleString(undefined, opts)} MiB/s`;
+}
+
 const DEFAULT_PREFS: Preferences = {
   unitSystem: "iec",
   speedUnit: "mib_s",
@@ -506,6 +518,22 @@ export function App({ api = defaultBackend }: AppProps) {
             <button type="button" className="btn-primary" onClick={handleUploadFiles} disabled={!auth.connected}>
               ↑ Upload files
             </button>
+            {((savedPrefs.uploadLimitBps ?? 0) > 0 || (savedPrefs.downloadLimitBps ?? 0) > 0) && (
+              <button
+                type="button"
+                className="throttle-badge"
+                title="Bandwidth throttle is active. Click to adjust in Settings."
+                onClick={() => setTab("settings")}
+              >
+                Throttle:
+                {(savedPrefs.uploadLimitBps ?? 0) > 0
+                  ? ` ↑ ${formatLimitBadgeRate(savedPrefs.uploadLimitBps!, savedPrefs.localeGrouping)}`
+                  : ""}
+                {(savedPrefs.downloadLimitBps ?? 0) > 0
+                  ? ` ↓ ${formatLimitBadgeRate(savedPrefs.downloadLimitBps!, savedPrefs.localeGrouping)}`
+                  : ""}
+              </button>
+            )}
             <button
               type="button"
               className="link-btn dest-btn"
@@ -574,7 +602,12 @@ export function App({ api = defaultBackend }: AppProps) {
                   <label title="Buffered local read/write rate (may lead server-confirmed progress)">
                     {primaryJob.direction === "upload" ? "Upload speed (buffered)" : "Download speed"}
                   </label>
-                  <div className="num">{primaryJob.speedText}</div>
+                  <div className="num">
+                    {primaryJob.speedText}
+                    {primaryJob.speedLimitText && (
+                      <span className="speed-limit-tag"> ({primaryJob.speedLimitText} max)</span>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label>ETA from confirmed progress</label>
@@ -647,7 +680,10 @@ export function App({ api = defaultBackend }: AppProps) {
                       const lp = computeLiveProgress(j);
                       return <td className="num" title={lp.title}>{lp.label}</td>;
                     })()}
-                    <td className="num">{j.speedText}</td>
+                    <td className="num">
+                      {j.speedText}
+                      {j.speedLimitText && <span className="speed-limit-tag"> ({j.speedLimitText} max)</span>}
+                    </td>
                     <td className="num">{j.id === primaryJob?.id ? livePrimaryEtaText : j.etaText}</td>
                     <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
                       <div className="actions-group">{jobActions(j, "queue")}</div>

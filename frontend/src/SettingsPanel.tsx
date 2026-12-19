@@ -1,4 +1,56 @@
+import { useState } from "react";
 import type { AuthStatus, Preferences, UpdateCheckResult } from "./types";
+
+const KIB = 1024;
+const MIB = 1024 * 1024;
+
+function SpeedLimitInput({
+  label,
+  bps,
+  onChange
+}: {
+  label: string;
+  bps: number;
+  onChange: (nextBps: number) => void;
+}) {
+  const [unit, setUnit] = useState<"kib" | "mib">(() =>
+    bps > 0 && bps < MIB && bps % KIB === 0 ? "kib" : "mib"
+  );
+  const factor = unit === "kib" ? KIB : MIB;
+  const displayVal = bps > 0 ? String(Number((bps / factor).toFixed(3))) : "0";
+
+  return (
+    <label>
+      {label}
+      <div className="limit-input-row">
+        <input
+          type="number"
+          min={0}
+          step="any"
+          value={displayVal}
+          onChange={(e) => {
+            const parsed = Number(e.target.value);
+            onChange(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * factor) : 0);
+          }}
+        />
+        <select
+          aria-label={`${label} unit`}
+          value={unit}
+          onChange={(e) => {
+            const nextUnit = e.target.value as "kib" | "mib";
+            setUnit(nextUnit);
+          }}
+        >
+          <option value="kib">KiB/s</option>
+          <option value="mib">MiB/s</option>
+        </select>
+      </div>
+      <span className="settings-note" style={{ fontSize: "0.8em" }}>
+        0 = Unlimited. Applies immediately to active transfers.
+      </span>
+    </label>
+  );
+}
 
 interface Props {
   auth: AuthStatus;
@@ -187,6 +239,16 @@ export function SettingsPanel({
               <option value="light">Light</option>
             </select>
           </label>
+          <SpeedLimitInput
+            label="Upload speed limit"
+            bps={prefs.uploadLimitBps ?? 0}
+            onChange={(next) => onChangePrefs({ ...prefs, uploadLimitBps: next })}
+          />
+          <SpeedLimitInput
+            label="Download speed limit"
+            bps={prefs.downloadLimitBps ?? 0}
+            onChange={(next) => onChangePrefs({ ...prefs, downloadLimitBps: next })}
+          />
           <label className="settings-checkbox">
             <input
               type="checkbox"

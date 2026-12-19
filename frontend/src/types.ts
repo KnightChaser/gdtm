@@ -83,6 +83,7 @@ export interface JobView {
   fractionText: string;
   remainingText?: string;
   speedText: string;
+  speedLimitText?: string;
   avgSpeedText?: string;
   speedBps?: number;
   etaText: string;
@@ -140,5 +141,7 @@ export interface Preferences {
   localeGrouping: boolean;
   etaFormat: "hhmmss" | "compact";
   chunkSizeBytes: number;
+  uploadLimitBps?: number;
+  downloadLimitBps?: number;
   theme: "system" | "light" | "dark";
 }

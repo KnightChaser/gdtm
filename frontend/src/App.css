@@ -276,6 +276,42 @@ textarea {
   color: var(--text-muted);
 }
 
+.throttle-badge {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.throttle-badge:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.speed-limit-tag {
+  color: #f59e0b;
+  font-size: 0.82em;
+  font-weight: 500;
+}
+
+.limit-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.limit-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.limit-input-row select {
+  width: auto;
+}
+
 .banner {
   display: flex;
   align-items: center;

@@ -113,4 +113,52 @@ describe("App", () => {
     fireEvent.click(screen.getByText("Save Preferences"));
     await waitFor(() => expect(api.savePreferences).toHaveBeenCalledTimes(1));
   });
+
+  it("shows active throttle badge and max speed indicator when bandwidth limit is set", async () => {
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      getPreferences: vi.fn().mockResolvedValue({
+        unitSystem: "iec",
+        speedUnit: "mib_s",
+        percentPrecision: 2,
+        bytePrecision: 2,
+        speedPrecision: 2,
+        localeGrouping: true,
+        etaFormat: "hhmmss",
+        chunkSizeBytes: 64 * 1024 * 1024,
+        uploadLimitBps: 4 * 1024 * 1024,
+        downloadLimitBps: 0,
+        theme: "system"
+      }),
+      listJobs: vi.fn().mockResolvedValue([
+        {
+          id: "j-limit",
+          revision: 1,
+          direction: "upload",
+          originalName: "throttled.bin",
+          localPath: "D:\\throttled.bin",
+          state: "Transferring",
+          totalBytes: "104857600",
+          confirmedBytes: "52428800",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "50.00%",
+          percentValue: 50,
+          fractionText: "50.00 / 100.00 MiB",
+          speedText: "3.95 MiB/s",
+          speedLimitText: "4.00 MiB/s",
+          etaText: "00:00:13",
+          chunkSizeText: "64 MiB",
+          chunksText: "1 / 2",
+          currentChunkText: "2",
+          checkpointText: "12:00:00",
+          retryCount: 0
+        }
+      ])
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Throttle:/)).toBeTruthy());
+    expect(screen.getAllByText(/\(4\.00 MiB\/s max\)/).length).toBeGreaterThanOrEqual(1);
+  });
 });
