@@ -69,7 +69,7 @@ interface Props {
   entries: RemoteEntry[];
   prefs?: Pick<Preferences, "unitSystem" | "sizeUnit" | "bytePrecision" | "localeGrouping">;
   onNavigate: (nextBreadcrumbs: Breadcrumb[], folderId: string) => void;
-  onSetDestination: (folder: Breadcrumb) => void;
+  onSetDestination: (folder: Breadcrumb, pathCrumbs?: Breadcrumb[]) => void;
   onRefresh: (folderId: string) => void;
   onCreateFolder: (parentId: string, name: string) => Promise<void>;
   onRenameEntry: (entry: RemoteEntry, newName: string) => Promise<void>;
@@ -686,7 +686,10 @@ export function DriveBrowser({
                 onClick={() => {
                   const target = contextMenu.entry!;
                   setContextMenu(null);
-                  onSetDestination({ id: target.id, name: target.name });
+                  onSetDestination(
+                    { id: target.id, name: target.name },
+                    [...breadcrumbs, { id: target.id, name: target.name }]
+                  );
                 }}
               >
                 Set as Upload Destination

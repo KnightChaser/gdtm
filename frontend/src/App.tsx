@@ -768,8 +768,9 @@ export function App({ api = defaultBackend }: AppProps) {
             setBreadcrumbs(next);
             void loadDrive(id);
           }}
-          onSetDestination={(cur) => {
-            const fullPath = breadcrumbs.map((b) => b.name).join(" / ");
+          onSetDestination={(cur, pathCrumbs) => {
+            const targetCrumbs = pathCrumbs ?? breadcrumbs;
+            const fullPath = targetCrumbs.map((b) => b.name).join(" / ");
             setDestFolder({
               id: cur.id,
               name: cur.name,
@@ -779,10 +780,12 @@ export function App({ api = defaultBackend }: AppProps) {
               ...savedPrefs,
               uploadDestId: cur.id,
               uploadDestPath: fullPath,
-              uploadDestBreadcrumbs: breadcrumbs
+              uploadDestBreadcrumbs: targetCrumbs
             };
             setSavedPrefs(nextPrefs);
-            setDraft((prev) => (prev ? { ...prev, uploadDestId: cur.id, uploadDestPath: fullPath, uploadDestBreadcrumbs: breadcrumbs } : null));
+            setDraft((prev) =>
+              prev ? { ...prev, uploadDestId: cur.id, uploadDestPath: fullPath, uploadDestBreadcrumbs: targetCrumbs } : null
+            );
             void api.savePreferences(nextPrefs).catch(() => {
               setActionError("Could not persist upload destination.");
             });

@@ -389,6 +389,51 @@ describe("App", () => {
     await waitFor(() => expect(trashDriveEntry).toHaveBeenCalledWith("f-1"));
   });
 
+  it("includes subfolder in saved path when setting upload destination from folder context menu", async () => {
+    const savePreferences = vi.fn().mockResolvedValue(undefined);
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      savePreferences,
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            id: "sub-1",
+            name: "Backups",
+            mimeType: "application/vnd.google-apps.folder",
+            size: 0,
+            modifiedTime: "2026-12-19T10:00:00Z",
+            canDownload: false,
+            isFolder: true,
+            isGoogleNative: false,
+            isShortcut: false
+          }
+        ],
+        nextPageToken: ""
+      })
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    fireEvent.click(screen.getByText("Refresh"));
+    await waitFor(() => expect(screen.getByText(/Backups/)).toBeTruthy());
+
+    fireEvent.contextMenu(document.querySelector("tbody tr")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Set as Upload Destination" }));
+    await waitFor(() =>
+      expect(savePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+          uploadDestId: "sub-1",
+          uploadDestPath: "My Drive / Backups",
+          uploadDestBreadcrumbs: [
+            { id: "root", name: "My Drive" },
+            { id: "sub-1", name: "Backups" }
+          ]
+        })
+      )
+    );
+  });
+
   it("toggles animateNumbers preference (default off) and renders animated metrics safely", async () => {
     const api = makeMockAPI({
       getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
