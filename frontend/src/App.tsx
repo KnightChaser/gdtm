@@ -208,6 +208,28 @@ export function App({ api = defaultBackend }: AppProps) {
     }
   };
 
+  const handlePauseAll = async () => {
+    setActionError(null);
+    try {
+      await api.pauseAllJobs();
+      await refresh();
+      showToast("Paused all active and queued transfers.");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not pause all transfers.");
+    }
+  };
+
+  const handleResumeAll = async () => {
+    setActionError(null);
+    try {
+      await api.resumeAllJobs();
+      await refresh();
+      showToast("Resumed all paused transfers.");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not resume all transfers.");
+    }
+  };
+
   const handleCheckUpdates = async () => {
     setActionError(null);
     setCheckingUpdate(true);
@@ -549,6 +571,10 @@ export function App({ api = defaultBackend }: AppProps) {
 
   const animateNumbers = Boolean(savedPrefs.animateNumbers);
   const numGrouping = savedPrefs.localeGrouping;
+  const hasRunnable = activeJobs.some((j) =>
+    ["Transferring", "Preparing", "Verifying", "RetryWaiting", "Queued"].includes(j.state)
+  );
+  const hasPaused = activeJobs.some((j) => j.state === "Paused");
 
   return (
     <main className="app-shell" data-theme={prefs.theme}>
@@ -772,6 +798,8 @@ export function App({ api = defaultBackend }: AppProps) {
                     <>
                       <button
                         type="button"
+                        disabled={hasRunnable}
+                        title={hasRunnable ? "Pause all transfers first before bulk cancel or clear queue" : undefined}
                         onClick={() => {
                           const ids = activeJobs.filter((j) => selectedTransferIds.has(j.id)).map((j) => j.id);
                           if (ids.length > 0) {
@@ -784,6 +812,8 @@ export function App({ api = defaultBackend }: AppProps) {
                       <button
                         type="button"
                         className="btn-danger"
+                        disabled={hasRunnable}
+                        title={hasRunnable ? "Pause all transfers first before bulk cancel or clear queue" : undefined}
                         onClick={() => {
                           const ids = activeJobs.filter((j) => selectedTransferIds.has(j.id)).map((j) => j.id);
                           if (ids.length > 0) {
@@ -804,13 +834,25 @@ export function App({ api = defaultBackend }: AppProps) {
                   )}
                 </div>
                 <div className="card-actions-group">
+                  {hasRunnable && (
+                    <button type="button" onClick={() => void handlePauseAll()}>
+                      Pause all
+                    </button>
+                  )}
+                  {hasPaused && (
+                    <button type="button" className="btn-primary" onClick={() => void handleResumeAll()}>
+                      Resume all
+                    </button>
+                  )}
                   <button
                     type="button"
+                    disabled={hasRunnable}
+                    title={hasRunnable ? "Pause all transfers first before bulk cancel or clear queue" : undefined}
                     onClick={() =>
                       setBulkConfirm({
                         action: "cancel",
                         ids: activeJobs.map((j) => j.id),
-                        label: `Cancel all ${activeJobs.length} active/queued transfer(s)?`
+                        label: `Cancel all ${activeJobs.length} paused/idle transfer(s)?`
                       })
                     }
                   >
@@ -819,6 +861,8 @@ export function App({ api = defaultBackend }: AppProps) {
                   <button
                     type="button"
                     className="btn-danger"
+                    disabled={hasRunnable}
+                    title={hasRunnable ? "Pause all transfers first before bulk cancel or clear queue" : undefined}
                     onClick={() =>
                       setBulkConfirm({
                         action: "remove",
