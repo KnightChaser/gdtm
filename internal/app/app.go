@@ -274,6 +274,27 @@ func (a *App) GetDriveThumbnail(fileID string) (drive.ThumbnailResult, error) {
 	return a.driveCli.FetchThumbnail(ctx, fileID)
 }
 
+// RenameDriveEntry renames a Drive file or folder.
+func (a *App) RenameDriveEntry(fileID, newName string) (*DriveEntry, error) {
+	if a.driveCli == nil {
+		return nil, errors.New("drive client not initialized")
+	}
+	entry, err := a.driveCli.RenameFile(context.Background(), fileID, newName)
+	if err != nil {
+		return nil, err
+	}
+	view := driveEntryView(*entry)
+	return &view, nil
+}
+
+// TrashDriveEntry moves a Drive file or folder to Trash.
+func (a *App) TrashDriveEntry(fileID string) error {
+	if a.driveCli == nil {
+		return errors.New("drive client not initialized")
+	}
+	return a.driveCli.TrashFile(context.Background(), fileID)
+}
+
 // PickLocalFiles opens the native multi-file picker.
 func (a *App) PickLocalFiles() ([]string, error) {
 	if a.ctx == nil {

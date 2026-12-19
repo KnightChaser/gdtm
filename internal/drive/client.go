@@ -239,6 +239,67 @@ func (c *Client) CreateFolder(ctx context.Context, parentID, name string) (*Remo
 	return &entry, nil
 }
 
+// RenameFile renames an existing Drive file or folder.
+func (c *Client) RenameFile(ctx context.Context, fileID, newName string) (*RemoteEntry, error) {
+	if fileID == "" {
+		return nil, errors.New("fileID must not be empty")
+	}
+	trimmed := strings.TrimSpace(newName)
+	if trimmed == "" {
+		return nil, errors.New("new name must not be empty")
+	}
+	tok, err := c.TokenSource.AccessToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(map[string]string{"name": trimmed})
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	params.Set("fields", "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload)")
+	u := strings.TrimRight(c.BaseURL, "/") + "/files/" + url.PathEscape(fileID) + "?" + params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, u, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+
+	var f driveFileJSON
+	if err := c.doJSON(req, &f); err != nil {
+		return nil, err
+	}
+	entry, err := toRemoteEntry(f)
+	if err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+// TrashFile moves a Drive file or folder to Trash.
+func (c *Client) TrashFile(ctx context.Context, fileID string) error {
+	if fileID == "" {
+		return errors.New("fileID must not be empty")
+	}
+	tok, err := c.TokenSource.AccessToken(ctx)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]bool{"trashed": true})
+	if err != nil {
+		return err
+	}
+	u := strings.TrimRight(c.BaseURL, "/") + "/files/" + url.PathEscape(fileID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, u, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	return c.doJSON(req, nil)
+}
+
 // GenerateID requests a pre-generated Drive file ID via files.generateIds.
 func (c *Client) GenerateID(ctx context.Context) (string, error) {
 	tok, err := c.TokenSource.AccessToken(ctx)
