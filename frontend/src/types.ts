@@ -22,6 +22,12 @@ export interface LifetimeStats {
   downloadedText: string;
 }
 
+export interface DownloadConflict {
+  exists: boolean;
+  targetPath: string;
+  suggestedName?: string;
+}
+
 export interface AuthStatus {
   connected: boolean;
   accountId?: string;

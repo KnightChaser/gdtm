@@ -42,6 +42,8 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     pickLocalDirectory: vi.fn().mockResolvedValue(""),
     enqueueUpload: vi.fn(),
     enqueueDownload: vi.fn(),
+    checkDownloadConflict: vi.fn().mockResolvedValue({ exists: false, targetPath: "" }),
+    enqueueDownloadWithPolicy: vi.fn(),
     listJobs: vi.fn().mockResolvedValue([]),
     pauseJob: vi.fn().mockResolvedValue(undefined),
     restartExpiredUpload: vi.fn().mockResolvedValue(undefined),

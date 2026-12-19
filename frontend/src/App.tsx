@@ -56,6 +56,12 @@ export function App({ api = defaultBackend }: AppProps) {
   const [oauthJson, setOauthJson] = useState("");
   const [confirmClearData, setConfirmClearData] = useState(false);
   const [clearingData, setClearingData] = useState(false);
+  const [downloadConflict, setDownloadConflict] = useState<{
+    entry: RemoteEntry;
+    destDir: string;
+    targetPath: string;
+    renameValue: string;
+  } | null>(null);
   const [appVersion, setAppVersion] = useState("1.0.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
@@ -192,12 +198,22 @@ export function App({ api = defaultBackend }: AppProps) {
     try {
       const dir = await api.pickLocalDirectory();
       if (!dir) return;
+      const conflict = await api.checkDownloadConflict(dir, entry.name);
+      if (conflict.exists) {
+        setDownloadConflict({
+          entry,
+          destDir: dir,
+          targetPath: conflict.targetPath,
+          renameValue: conflict.suggestedName || entry.name
+        });
+        return;
+      }
       await api.enqueueDownload(entry.id, dir);
       setTab("transfers");
       await refresh();
-      showToast("Preferences saved.");
-    } catch {
-      setActionError("Could not enqueue the download.");
+      showToast(`Queued download: ${entry.name}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not enqueue the download.");
     }
   };
 
@@ -815,6 +831,82 @@ export function App({ api = defaultBackend }: AppProps) {
             void api.openExternalURL(url).catch((err) => setActionError(String(err)))
           }
         />
+      )}
+
+      {downloadConflict && (
+        <div className="modal-backdrop" onClick={() => setDownloadConflict(null)}>
+          <aside
+            className="details-drawer modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Download file conflict"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="details-header">
+              <strong>File already exists</strong>
+              <button type="button" onClick={() => setDownloadConflict(null)}>
+                Cancel
+              </button>
+            </div>
+            <p className="settings-note" style={{ marginTop: 8 }}>
+              A file already exists at <code>{downloadConflict.targetPath}</code>. Choose whether to rename the new
+              download or replace the existing file.
+            </p>
+            <label style={{ display: "block", marginTop: 10 }}>
+              New file name
+              <input
+                type="text"
+                value={downloadConflict.renameValue}
+                onChange={(e) =>
+                  setDownloadConflict((prev) => (prev ? { ...prev, renameValue: e.target.value } : null))
+                }
+                style={{ width: "100%", marginTop: 4 }}
+              />
+            </label>
+            <div className="toolbar" style={{ marginTop: 14, marginBottom: 0, justifyContent: "flex-end" }}>
+              <button type="button" onClick={() => setDownloadConflict(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={() => {
+                  const c = downloadConflict;
+                  setDownloadConflict(null);
+                  void api
+                    .enqueueDownloadWithPolicy(c.entry.id, c.destDir, "replace", "")
+                    .then(async () => {
+                      setTab("transfers");
+                      await refresh();
+                      showToast(`Queued download (replacing existing): ${c.entry.name}`);
+                    })
+                    .catch((err) => setActionError(err instanceof Error ? err.message : "Could not enqueue download."));
+                }}
+              >
+                Replace Existing
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!downloadConflict.renameValue.trim()}
+                onClick={() => {
+                  const c = downloadConflict;
+                  setDownloadConflict(null);
+                  void api
+                    .enqueueDownloadWithPolicy(c.entry.id, c.destDir, "rename", c.renameValue.trim())
+                    .then(async () => {
+                      setTab("transfers");
+                      await refresh();
+                      showToast(`Queued download as ${c.renameValue.trim()}`);
+                    })
+                    .catch((err) => setActionError(err instanceof Error ? err.message : "Could not enqueue download."));
+                }}
+              >
+                Rename & Download
+              </button>
+            </div>
+          </aside>
+        </div>
       )}
 
       {confirmClearData && (

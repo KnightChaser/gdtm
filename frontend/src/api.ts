@@ -1,4 +1,4 @@
-import { AppInfo, AuthStatus, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
+import { AppInfo, AuthStatus, DownloadConflict, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
 
 export interface BackendAPI {
   subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
@@ -14,6 +14,13 @@ export interface BackendAPI {
   pickLocalDirectory(): Promise<string>;
   enqueueUpload(localPath: string, remoteParentID: string): Promise<JobView>;
   enqueueDownload(remoteFileID: string, destDir: string): Promise<JobView>;
+  checkDownloadConflict(destDir: string, fileName: string): Promise<DownloadConflict>;
+  enqueueDownloadWithPolicy(
+    remoteFileID: string,
+    destDir: string,
+    conflictPolicy: string,
+    customName: string
+  ): Promise<JobView>;
   listJobs(): Promise<JobView[]>;
   pauseJob(id: string): Promise<void>;
   restartExpiredUpload(id: string): Promise<void>;
@@ -162,6 +169,16 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Wails backend unavailable");
     return app.EnqueueDownload(remoteFileID, destDir);
+  },
+  async checkDownloadConflict(destDir: string, fileName: string) {
+    const app = wailsApp();
+    if (!app) return { exists: false, targetPath: "" };
+    return app.CheckDownloadConflict(destDir, fileName);
+  },
+  async enqueueDownloadWithPolicy(remoteFileID: string, destDir: string, conflictPolicy: string, customName: string) {
+    const app = wailsApp();
+    if (!app) throw new Error("Wails backend unavailable");
+    return app.EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, customName);
   },
   async listJobs() {
     const app = wailsApp();
