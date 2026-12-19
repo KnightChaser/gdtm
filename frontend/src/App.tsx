@@ -345,17 +345,31 @@ export function App({ api = defaultBackend }: AppProps) {
     try {
       const dir = await api.pickLocalDirectory();
       if (!dir) return;
+      const policy = savedPrefs.batchDownloadConflictPolicy || "rename";
+      let queuedCount = 0;
+      let skippedCount = 0;
       for (const entry of entries) {
         const conflict = await api.checkDownloadConflict(dir, entry.name);
         if (conflict.exists) {
-          await api.enqueueDownloadWithPolicy(entry.id, dir, "rename", "");
+          if (policy === "skip") {
+            skippedCount++;
+            continue;
+          }
+          await api.enqueueDownloadWithPolicy(entry.id, dir, policy, "");
+          queuedCount++;
         } else {
           await api.enqueueDownload(entry.id, dir);
+          queuedCount++;
         }
       }
-      setTab("transfers");
-      await refresh();
-      showToast(`Queued ${entries.length} download(s)`);
+      if (queuedCount > 0) {
+        setTab("transfers");
+        await refresh();
+        const suffix = skippedCount > 0 ? `, skipped ${skippedCount} existing` : "";
+        showToast(`Queued ${queuedCount} download(s)${suffix}`);
+      } else if (skippedCount > 0) {
+        showToast(`Skipped ${skippedCount} existing file(s)`);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not enqueue batch download.");
     }

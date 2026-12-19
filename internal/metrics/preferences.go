@@ -70,6 +70,7 @@ type Preferences struct {
 	UploadDestPath        string       `json:"uploadDestPath,omitempty"`
 	UploadDestBreadcrumbs []Breadcrumb `json:"uploadDestBreadcrumbs,omitempty"`
 	AnimateNumbers        bool         `json:"animateNumbers,omitempty"`
+	BatchDownloadConflictPolicy string `json:"batchDownloadConflictPolicy,omitempty"`
 	Theme                 string       `json:"theme"` // "system", "light", "dark"
 }
 
@@ -85,6 +86,7 @@ func DefaultPreferences() Preferences {
 		LocaleGrouping:   true,
 		ETAFormat:        "hhmmss",
 		ChunkSizeBytes:   DefaultChunkSizeBytes,
+		BatchDownloadConflictPolicy: "rename",
 		Theme:            "system",
 	}
 }
@@ -105,6 +107,11 @@ func (p Preferences) Validate() error {
 	}
 	if p.UploadLimitBPS < 0 || p.DownloadLimitBPS < 0 {
 		return errors.New("bandwidth limits must be >= 0")
+	}
+	switch p.BatchDownloadConflictPolicy {
+	case "", "rename", "skip", "replace":
+	default:
+		return errors.New("batchDownloadConflictPolicy must be rename, skip, or replace")
 	}
 	return nil
 }

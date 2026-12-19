@@ -757,4 +757,53 @@ describe("App", () => {
     fireEvent.click(screen.getByLabelText("Move queued-b.bin up"));
     await waitFor(() => expect(moveJob).toHaveBeenCalledWith("q-2", -1));
   });
+
+  it("respects batchDownloadConflictPolicy when downloading multiple Drive files", async () => {
+    const enqueueDownload = vi.fn().mockResolvedValue({});
+    const enqueueDownloadWithPolicy = vi.fn().mockResolvedValue({});
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      getPreferences: vi.fn().mockResolvedValue({
+        unitSystem: "iec",
+        sizeUnit: "auto",
+        speedUnit: "mib_s",
+        percentPrecision: 2,
+        bytePrecision: 2,
+        speedPrecision: 2,
+        localeGrouping: true,
+        etaFormat: "hhmmss",
+        chunkSizeBytes: 64 * 1024 * 1024,
+        batchDownloadConflictPolicy: "skip",
+        theme: "system"
+      }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "d1", name: "exists.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true },
+          { id: "d2", name: "fresh.txt", mimeType: "text/plain", sizeText: "200 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      }),
+      pickLocalDirectory: vi.fn().mockResolvedValue("D:\\Downloads"),
+      checkDownloadConflict: vi.fn().mockImplementation(async (_dir: string, name: string) => ({
+        exists: name === "exists.txt",
+        targetPath: `D:\\Downloads\\${name}`,
+        suggestedName: `exists (1).txt`
+      })),
+      enqueueDownload,
+      enqueueDownloadWithPolicy
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("exists.txt")).toBeTruthy());
+
+    const rows = document.querySelectorAll("tbody tr");
+    fireEvent.click(rows[0]);
+    fireEvent.click(rows[1], { ctrlKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Download selected \(2\)/ }));
+
+    await waitFor(() => expect(enqueueDownload).toHaveBeenCalledWith("d2", "D:\\Downloads"));
+    expect(enqueueDownloadWithPolicy).not.toHaveBeenCalled();
+  });
 });

@@ -256,6 +256,22 @@ export function SettingsPanel({
               <option value="light">Light</option>
             </select>
           </label>
+          <label>
+            Batch download conflicts
+            <select
+              value={prefs.batchDownloadConflictPolicy ?? "rename"}
+              onChange={(e) =>
+                onChangePrefs({
+                  ...prefs,
+                  batchDownloadConflictPolicy: e.target.value as Preferences["batchDownloadConflictPolicy"]
+                })
+              }
+            >
+              <option value="rename">Auto-rename (default)</option>
+              <option value="skip">Skip existing files</option>
+              <option value="replace">Replace existing files</option>
+            </select>
+          </label>
           <label className="settings-checkbox">
             <input
               type="checkbox"

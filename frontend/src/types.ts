@@ -147,5 +147,6 @@ export interface Preferences {
   uploadDestPath?: string;
   uploadDestBreadcrumbs?: Array<{ id: string; name: string }>;
   animateNumbers?: boolean;
+  batchDownloadConflictPolicy?: "rename" | "skip" | "replace";
   theme: "system" | "light" | "dark";
 }
