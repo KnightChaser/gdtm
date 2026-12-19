@@ -732,15 +732,16 @@ textarea {
   border-radius: 999px;
 }
 
-.progress-fill-live.is-active {
-  background: linear-gradient(
+.progress-fill-confirmed.is-active {
+  background-color: var(--accent, #4f8bff);
+  background-image: linear-gradient(
     90deg,
-    var(--accent, #4f8bff) 0%,
-    rgba(255, 255, 255, 0.55) 50%,
-    var(--accent, #4f8bff) 100%
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
   );
   background-size: 200% 100%;
-  animation: progress-shimmer 1.8s linear infinite;
+  animation: progress-shimmer 2s linear infinite;
 }
 
 @keyframes progress-shimmer {

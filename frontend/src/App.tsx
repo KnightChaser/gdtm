@@ -518,11 +518,11 @@ export function App({ api = defaultBackend }: AppProps) {
                 return (
                   <>
                     <div className="progress-track">
+                      <div className="progress-fill-live" style={{ width: `${lp.livePct}%` }} />
                       <div
-                        className={`progress-fill-live${primaryJob.state === "Transferring" ? " is-active" : ""}`}
-                        style={{ width: `${lp.livePct}%` }}
+                        className={`progress-fill-confirmed${primaryJob.state === "Transferring" ? " is-active" : ""}`}
+                        style={{ width: `${primaryJob.percentValue}%` }}
                       />
-                      <div className="progress-fill-confirmed" style={{ width: `${primaryJob.percentValue}%` }} />
                       <progress
                         className="sr-only"
                         aria-label="Confirmed progress"
