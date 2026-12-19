@@ -219,6 +219,28 @@ export function App({ api = defaultBackend }: AppProps) {
     }
   };
 
+  const handleDownloadBatch = async (entries: RemoteEntry[]) => {
+    if (entries.length === 0) return;
+    setActionError(null);
+    try {
+      const dir = await api.pickLocalDirectory();
+      if (!dir) return;
+      for (const entry of entries) {
+        const conflict = await api.checkDownloadConflict(dir, entry.name);
+        if (conflict.exists) {
+          await api.enqueueDownloadWithPolicy(entry.id, dir, "rename", "");
+        } else {
+          await api.enqueueDownload(entry.id, dir);
+        }
+      }
+      setTab("transfers");
+      await refresh();
+      showToast(`Queued ${entries.length} download(s)`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not enqueue batch download.");
+    }
+  };
+
   const handleSavePrefs = async () => {
     setActionError(null);
     try {
@@ -659,6 +681,7 @@ export function App({ api = defaultBackend }: AppProps) {
           }}
           onRefresh={(id) => void loadDrive(id)}
           onDownload={(e) => void handleDownloadEntry(e)}
+          onDownloadBatch={(list) => void handleDownloadBatch(list)}
           onOpenInDrive={(e) => void api.openDriveFile(e.id, e.isFolder).catch((err) => setActionError(String(err)))}
         />
       )}

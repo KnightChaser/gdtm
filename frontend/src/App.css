@@ -831,6 +831,20 @@ textarea {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.drive-table-wrap {
+  position: relative;
+  user-select: none;
+}
+
+.marquee-box {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  border: 1px solid var(--accent, #4f8bff);
+  background: rgba(79, 139, 255, 0.16);
+  border-radius: 2px;
+}
+
 .toast {
   position: fixed;
   right: 20px;

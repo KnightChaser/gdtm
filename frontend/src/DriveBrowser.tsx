@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import type { Preferences, RemoteEntry } from "./types";
 
 interface Breadcrumb {
@@ -13,6 +14,7 @@ interface Props {
   onSetDestination: (folder: Breadcrumb) => void;
   onRefresh: (folderId: string) => void;
   onDownload: (entry: RemoteEntry) => void;
+  onDownloadBatch: (entries: RemoteEntry[]) => void;
   onOpenInDrive: (entry: RemoteEntry) => void;
 }
 
@@ -58,10 +60,69 @@ function formatEntrySize(
   return `${fracPart !== undefined ? `${grouped}.${fracPart}` : grouped} ${label}`;
 }
 
-export function DriveBrowser({ breadcrumbs, entries, prefs, onNavigate, onSetDestination, onRefresh, onDownload, onOpenInDrive }: Props) {
+export function DriveBrowser({
+  breadcrumbs,
+  entries,
+  prefs,
+  onNavigate,
+  onSetDestination,
+  onRefresh,
+  onDownload,
+  onDownloadBatch,
+  onOpenInDrive
+}: Props) {
   const current = breadcrumbs[breadcrumbs.length - 1];
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [anchorIdx, setAnchorIdx] = useState<number | null>(null);
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setAnchorIdx(null);
+  }, [entries]);
+
+  const isSelectable = (e: RemoteEntry) => !e.isFolder && !e.unsupportedReason && e.canDownload;
+  const selectedEntries = entries.filter((e) => selectedIds.has(e.id) && isSelectable(e));
+
+  const handleRowClick = (idx: number, entry: RemoteEntry, ev: React.MouseEvent) => {
+    if (!isSelectable(entry)) return;
+    if (ev.shiftKey && anchorIdx !== null) {
+      const lo = Math.min(anchorIdx, idx);
+      const hi = Math.max(anchorIdx, idx);
+      const next = new Set(ev.ctrlKey || ev.metaKey ? selectedIds : []);
+      for (let i = lo; i <= hi; i++) {
+        if (isSelectable(entries[i])) next.add(entries[i].id);
+      }
+      setSelectedIds(next);
+      return;
+    }
+    if (ev.ctrlKey || ev.metaKey) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(entry.id)) next.delete(entry.id);
+        else next.add(entry.id);
+        return next;
+      });
+      setAnchorIdx(idx);
+      return;
+    }
+    setSelectedIds(new Set([entry.id]));
+    setAnchorIdx(idx);
+  };
+
   return (
-    <section className="panel">
+    <section
+      className="panel"
+      tabIndex={0}
+      onKeyDown={(ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "a") {
+          ev.preventDefault();
+          setSelectedIds(new Set(entries.filter(isSelectable).map((e) => e.id)));
+        }
+      }}
+    >
       <div className="toolbar">
         <div className="breadcrumbs">
           {breadcrumbs.map((b, idx) => (
@@ -78,6 +139,16 @@ export function DriveBrowser({ breadcrumbs, entries, prefs, onNavigate, onSetDes
           ))}
         </div>
         <div className="card-actions-group">
+          {selectedEntries.length > 0 && (
+            <>
+              <button type="button" className="btn-primary" onClick={() => onDownloadBatch(selectedEntries)}>
+                Download selected ({selectedEntries.length})
+              </button>
+              <button type="button" onClick={() => setSelectedIds(new Set())}>
+                Clear selection
+              </button>
+            </>
+          )}
           <button type="button" className="btn-primary" onClick={() => onSetDestination(current)}>
             Set as Upload Destination
           </button>
@@ -87,61 +158,124 @@ export function DriveBrowser({ breadcrumbs, entries, prefs, onNavigate, onSetDes
         </div>
       </div>
       {entries.length > 0 ? (
-        <table className="queue-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th className="col-type">Type</th>
-              <th className="num col-size">Size</th>
-              <th className="col-drive-action">Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map((e) => (
-              <tr key={e.id}>
-                <td className="cell-truncate" title={e.name}>
-                  {e.isFolder ? (
-                    <button
-                      type="button"
-                      className="link-btn cell-truncate"
-                      title={e.name}
-                      onClick={() => onNavigate([...breadcrumbs, { id: e.id, name: e.name }], e.id)}
-                    >
-                      📁 {e.name}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="link-btn cell-truncate"
-                      title={`Open ${e.name} in Google Drive`}
-                      onClick={() => onOpenInDrive(e)}
-                    >
-                      {e.name}
-                    </button>
-                  )}
-                </td>
-                <td className="cell-truncate" title={e.isFolder ? "Folder" : e.mimeType}>
-                  {e.isFolder ? "Folder" : e.mimeType}
-                </td>
-                <td className="num" title={e.isFolder ? "" : `${e.size} B`}>
-                  {e.isFolder ? "—" : formatEntrySize(e.size, prefs)}
-                </td>
-                <td>
-                  {!e.isFolder && (
-                    <button
-                      type="button"
-                      disabled={Boolean(e.unsupportedReason) || !e.canDownload}
-                      title={e.unsupportedReason || ""}
-                      onClick={() => onDownload(e)}
-                    >
-                      {e.unsupportedReason ? "Unsupported" : "Download"}
-                    </button>
-                  )}
-                </td>
+        <div
+          ref={wrapRef}
+          className="drive-table-wrap"
+          onMouseDown={(ev) => {
+            if (ev.button !== 0) return;
+            const target = ev.target as HTMLElement;
+            if (target.closest("button, input, a")) return;
+            const box = wrapRef.current?.getBoundingClientRect();
+            if (!box) return;
+            const startX = ev.clientX - box.left;
+            const startY = ev.clientY - box.top;
+            let moved = false;
+
+            const onMove = (me: MouseEvent) => {
+              const curX = me.clientX - box.left;
+              const curY = me.clientY - box.top;
+              if (!moved && Math.hypot(curX - startX, curY - startY) < 6) return;
+              moved = true;
+              setMarquee({ x1: startX, y1: startY, x2: curX, y2: curY });
+              const selLeft = Math.min(me.clientX, ev.clientX);
+              const selRight = Math.max(me.clientX, ev.clientX);
+              const selTop = Math.min(me.clientY, ev.clientY);
+              const selBottom = Math.max(me.clientY, ev.clientY);
+              const next = new Set<string>();
+              for (const entry of entries) {
+                if (!isSelectable(entry)) continue;
+                const rowEl = rowRefs.current[entry.id];
+                if (!rowEl) continue;
+                const r = rowEl.getBoundingClientRect();
+                if (r.right >= selLeft && r.left <= selRight && r.bottom >= selTop && r.top <= selBottom) {
+                  next.add(entry.id);
+                }
+              }
+              setSelectedIds(next);
+            };
+            const onUp = () => {
+              setMarquee(null);
+              window.removeEventListener("mousemove", onMove);
+              window.removeEventListener("mouseup", onUp);
+            };
+            window.addEventListener("mousemove", onMove);
+            window.addEventListener("mouseup", onUp);
+          }}
+        >
+          {marquee && (
+            <div
+              className="marquee-box"
+              style={{
+                left: Math.min(marquee.x1, marquee.x2),
+                top: Math.min(marquee.y1, marquee.y2),
+                width: Math.abs(marquee.x2 - marquee.x1),
+                height: Math.abs(marquee.y2 - marquee.y1)
+              }}
+            />
+          )}
+          <table className="queue-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th className="col-type">Type</th>
+                <th className="num col-size">Size</th>
+                <th className="col-drive-action">Action</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {entries.map((e, idx) => (
+                <tr
+                  key={e.id}
+                  ref={(el) => {
+                    rowRefs.current[e.id] = el;
+                  }}
+                  className={selectedIds.has(e.id) ? "selected" : ""}
+                  onClick={(ev) => handleRowClick(idx, e, ev)}
+                >
+                  <td className="cell-truncate" title={e.name} onClick={(ev) => ev.stopPropagation()}>
+                    {e.isFolder ? (
+                      <button
+                        type="button"
+                        className="link-btn cell-truncate"
+                        title={e.name}
+                        onClick={() => onNavigate([...breadcrumbs, { id: e.id, name: e.name }], e.id)}
+                      >
+                        📁 {e.name}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="link-btn cell-truncate"
+                        title={`Open ${e.name} in Google Drive`}
+                        onClick={() => onOpenInDrive(e)}
+                      >
+                        {e.name}
+                      </button>
+                    )}
+                  </td>
+                  <td className="cell-truncate" title={e.isFolder ? "Folder" : e.mimeType}>
+                    {e.isFolder ? "Folder" : e.mimeType}
+                  </td>
+                  <td className="num" title={e.isFolder ? "" : `${e.size} B`}>
+                    {e.isFolder ? "—" : formatEntrySize(e.size, prefs)}
+                  </td>
+                  <td onClick={(ev) => ev.stopPropagation()}>
+                    {!e.isFolder && (
+                      <button
+                        type="button"
+                        disabled={Boolean(e.unsupportedReason) || !e.canDownload}
+                        title={e.unsupportedReason || ""}
+                        onClick={() => onDownload(e)}
+                      >
+                        {e.unsupportedReason ? "Unsupported" : "Download"}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <p className="empty-state">This folder is empty.</p>
       )}
