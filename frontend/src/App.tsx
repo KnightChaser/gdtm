@@ -193,7 +193,6 @@ export function App({ api = defaultBackend }: AppProps) {
         showToast("Connected to Google Drive.");
       }
       await refresh();
-      showToast("Preferences saved.");
     } catch {
       setActionError(auth.connected ? "Could not disconnect." : "Could not sign in.");
     }
