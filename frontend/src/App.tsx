@@ -197,6 +197,19 @@ export function App({ api = defaultBackend }: AppProps) {
         if (fallbackToRoot && folderID !== "root") {
           setDestFolder({ id: "root", name: "My Drive", fullPath: "My Drive" });
           setBreadcrumbs([{ id: "root", name: "My Drive" }]);
+          setSavedPrefs((prev) => {
+            const next = {
+              ...prev,
+              uploadDestId: undefined,
+              uploadDestPath: undefined,
+              uploadDestBreadcrumbs: undefined
+            };
+            void api.savePreferences(next).catch(() => {});
+            return next;
+          });
+          setDraft((prev) =>
+            prev ? { ...prev, uploadDestId: undefined, uploadDestPath: undefined, uploadDestBreadcrumbs: undefined } : null
+          );
           showToast("Saved destination folder unavailable; reverted to My Drive.", "warn");
           try {
             const rootRes = await api.listDriveFolder("root", "");
