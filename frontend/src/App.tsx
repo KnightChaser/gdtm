@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatedMetricText } from "./AnimatedMetricText";
 import { DriveBrowser } from "./DriveBrowser";
+import { formatSpeed } from "./format";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
 import { SettingsPanel } from "./SettingsPanel";
 import { SpeedGraph, type SpeedSample } from "./SpeedGraph";
@@ -18,18 +19,6 @@ type Tab = "transfers" | "drive" | "history" | "speed" | "settings";
 
 interface AppProps {
   api?: BackendAPI;
-}
-
-function formatLimitBadgeRate(bps: number, grouping: boolean): string {
-  const opts: Intl.NumberFormatOptions = {
-    useGrouping: grouping,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  };
-  if (bps < 1024 * 1024) {
-    return `${(bps / 1024).toLocaleString(undefined, opts)} KiB/s`;
-  }
-  return `${(bps / (1024 * 1024)).toLocaleString(undefined, opts)} MiB/s`;
 }
 
 const DEFAULT_PREFS: Preferences = {
@@ -561,10 +550,10 @@ export function App({ api = defaultBackend }: AppProps) {
               >
                 Throttle:
                 {(savedPrefs.uploadLimitBps ?? 0) > 0
-                  ? ` ↑ ${formatLimitBadgeRate(savedPrefs.uploadLimitBps!, savedPrefs.localeGrouping)}`
+                  ? ` ↑ ${formatSpeed(savedPrefs.uploadLimitBps!, savedPrefs)}`
                   : ""}
                 {(savedPrefs.downloadLimitBps ?? 0) > 0
-                  ? ` ↓ ${formatLimitBadgeRate(savedPrefs.downloadLimitBps!, savedPrefs.localeGrouping)}`
+                  ? ` ↓ ${formatSpeed(savedPrefs.downloadLimitBps!, savedPrefs)}`
                   : ""}
               </button>
             )}

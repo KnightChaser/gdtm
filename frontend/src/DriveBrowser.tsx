@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatSize } from "./format";
 import type { DriveThumbnail, Preferences, RemoteEntry } from "./types";
 
 function EyeIcon() {
@@ -78,48 +79,6 @@ interface Props {
   onDownloadBatch: (entries: RemoteEntry[]) => void;
   onGetThumbnail: (fileId: string) => Promise<DriveThumbnail>;
   onOpenInDrive: (entry: RemoteEntry) => void;
-}
-
-function formatEntrySize(
-  bytes: number,
-  prefs?: Pick<Preferences, "unitSystem" | "sizeUnit" | "bytePrecision" | "localeGrouping">
-): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "—";
-  const precision = prefs?.bytePrecision ?? 2;
-  const grouping = prefs?.localeGrouping ?? true;
-  const sizeUnit = prefs?.sizeUnit ?? "auto";
-  const fixed: Record<string, { div: number; label: string; isBytes?: boolean }> = {
-    b: { div: 1, label: "B", isBytes: true },
-    kib: { div: 1024, label: "KiB" },
-    mib: { div: 1024 * 1024, label: "MiB" },
-    gib: { div: 1024 * 1024 * 1024, label: "GiB" },
-    kb: { div: 1000, label: "kB" },
-    mb: { div: 1000 * 1000, label: "MB" },
-    gb: { div: 1000 * 1000 * 1000, label: "GB" }
-  };
-  let div = 1;
-  let label = "B";
-  let isBytes = false;
-  if (sizeUnit !== "auto" && fixed[sizeUnit]) {
-    ({ div, label, isBytes = false } = fixed[sizeUnit]);
-  } else {
-    const base = prefs?.unitSystem === "si" ? 1000 : 1024;
-    const units = prefs?.unitSystem === "si" ? ["B", "kB", "MB", "GB", "TB"] : ["B", "KiB", "MiB", "GiB", "TiB"];
-    let idx = 0;
-    let val = bytes;
-    while (idx < units.length - 1 && val >= base) {
-      val /= base;
-      idx++;
-    }
-    div = Math.pow(base, idx);
-    label = units[idx];
-    isBytes = idx === 0;
-  }
-  const numStr = isBytes ? String(Math.round(bytes)) : (bytes / div).toFixed(precision);
-  if (!grouping) return `${numStr} ${label}`;
-  const [intPart, fracPart] = numStr.split(".");
-  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return `${fracPart !== undefined ? `${grouped}.${fracPart}` : grouped} ${label}`;
 }
 
 export function DriveBrowser({
@@ -524,7 +483,7 @@ export function DriveBrowser({
                     {e.isFolder ? "Folder" : e.mimeType}
                   </td>
                   <td className="num" title={e.isFolder ? "" : `${e.size} B`}>
-                    {e.isFolder ? "—" : formatEntrySize(e.size, prefs)}
+                    {e.isFolder ? "—" : formatSize(e.size, prefs)}
                   </td>
                   <td className="num">{formatShortDate(e.modifiedTime)}</td>
                   <td className="actions-cell" onClick={(ev) => ev.stopPropagation()}>
@@ -914,7 +873,7 @@ export function DriveBrowser({
             </div>
             <div className="preview-meta">
               <span>{previewEntry.mimeType}</span>
-              <span className="num">{formatEntrySize(previewEntry.size, prefs)}</span>
+              <span className="num">{formatSize(previewEntry.size, prefs)}</span>
               {previewEntry.modifiedTime && (
                 <span className="num">{new Date(previewEntry.modifiedTime).toLocaleString()}</span>
               )}

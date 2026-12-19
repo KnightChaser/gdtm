@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { AnimatedMetricText } from "./AnimatedMetricText";
+import { formatSpeed, SPEED_UNIT_META } from "./format";
 import type { Preferences } from "./types";
 
 export interface SpeedSample {
@@ -16,25 +17,6 @@ const PERIODS: Array<{ key: PeriodKey; label: string; seconds: number }> = [
   { key: "30m", label: "30 min", seconds: 1800 },
   { key: "3h", label: "3 hours", seconds: 10800 }
 ];
-
-const UNIT_META: Record<Preferences["speedUnit"], { divisor: number; suffix: string }> = {
-  b_s: { divisor: 1, suffix: "B/s" },
-  kib_s: { divisor: 1024, suffix: "KiB/s" },
-  mib_s: { divisor: 1024 * 1024, suffix: "MiB/s" },
-  gib_s: { divisor: 1024 * 1024 * 1024, suffix: "GiB/s" },
-  kb_s: { divisor: 1000, suffix: "kB/s" },
-  mb_s: { divisor: 1000 * 1000, suffix: "MB/s" },
-  gb_s: { divisor: 1000 * 1000 * 1000, suffix: "GB/s" },
-  kbps: { divisor: 125, suffix: "kbps" },
-  mbps: { divisor: 125000, suffix: "Mbps" },
-  gbps: { divisor: 125000000, suffix: "Gbps" }
-};
-
-function formatRate(bps: number, unit: Preferences["speedUnit"], precision: number): string {
-  const meta = UNIT_META[unit] ?? UNIT_META.mib_s;
-  const val = bps / meta.divisor;
-  return `${val.toFixed(Math.max(0, Math.min(4, precision)))} ${meta.suffix}`;
-}
 
 function niceCeiling(value: number): number {
   if (value <= 0) return 10;
@@ -62,7 +44,7 @@ export function SpeedGraph({ samples, speedUnit, speedPrecision, animateNumbers 
   const [showDown, setShowDown] = useState(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const meta = UNIT_META[speedUnit] ?? UNIT_META.mib_s;
+  const meta = SPEED_UNIT_META[speedUnit] ?? SPEED_UNIT_META.mib_s;
   const periodSec = PERIODS.find((p) => p.key === period)?.seconds ?? 300;
   const latest = samples[samples.length - 1] ?? { t: Date.now(), up: 0, down: 0 };
 
@@ -124,7 +106,7 @@ export function SpeedGraph({ samples, speedUnit, speedPrecision, animateNumbers 
             <span className="legend-dot up" />
             <span>Total Upload:</span>
             <strong className="num">
-              <AnimatedMetricText text={formatRate(latest.up, speedUnit, speedPrecision)} enabled={animateNumbers} grouping={grouping} />
+              <AnimatedMetricText text={formatSpeed(latest.up, { speedUnit, speedPrecision, localeGrouping: grouping })} enabled={animateNumbers} grouping={grouping} />
             </strong>
           </label>
           <label className="speed-toggle">
@@ -132,7 +114,7 @@ export function SpeedGraph({ samples, speedUnit, speedPrecision, animateNumbers 
             <span className="legend-dot down" />
             <span>Total Download:</span>
             <strong className="num">
-              <AnimatedMetricText text={formatRate(latest.down, speedUnit, speedPrecision)} enabled={animateNumbers} grouping={grouping} />
+              <AnimatedMetricText text={formatSpeed(latest.down, { speedUnit, speedPrecision, localeGrouping: grouping })} enabled={animateNumbers} grouping={grouping} />
             </strong>
           </label>
         </div>
@@ -219,8 +201,8 @@ export function SpeedGraph({ samples, speedUnit, speedPrecision, animateNumbers 
         {hovered && (
           <div className="speed-tooltip num">
             <span>{new Date(hovered.t).toLocaleTimeString()}</span>
-            <span>Up: {formatRate(hovered.up, speedUnit, speedPrecision)}</span>
-            <span>Down: {formatRate(hovered.down, speedUnit, speedPrecision)}</span>
+            <span>Up: {formatSpeed(hovered.up, { speedUnit, speedPrecision, localeGrouping: grouping })}</span>
+            <span>Down: {formatSpeed(hovered.down, { speedUnit, speedPrecision, localeGrouping: grouping })}</span>
           </div>
         )}
       </div>
