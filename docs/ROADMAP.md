@@ -4,7 +4,9 @@ This document outlines the planned feature scope, technical design, and implemen
 
 ---
 
-## `v1.1.0` — Usability, History Management & Telemetry Polish
+## `v1.1.0` — Usability, History Management & Telemetry Polish (Released)
+
+All `v1.1.0` workstreams (plus pre-download filename conflict resolution) are complete and released at `v1.1.0`.
 
 ### 1. About & GitHub Release Update Check
 - **Goal:** Display application metadata and check whether a newer release is available on GitHub without automatic downloading or installation.
@@ -59,16 +61,42 @@ This document outlines the planned feature scope, technical design, and implemen
 
 ---
 
-## `v1.2.0` — Bandwidth Control, Previews & Visual Polish
+## `v1.2.0` — Bandwidth Control, Previews, Drive Explorer & Polish
 
 ### 1. Upload / Download Speed Throttle
 - Add `UploadLimitBPS` and `DownloadLimitBPS` (`0` = unlimited) to `metrics.Preferences` and `SettingsPanel.tsx`.
-- Implement a context-aware token bucket `io.Reader` / `io.Writer` wrapper so `Pause`/`Cancel` remain responsive and `LocalBPS`/`UsefulBPS` reflect throttled rates accurately.
+- Implement a context-aware dynamic token-bucket `io.Reader` / `io.Writer` wrapper applied **only to network I/O** (never hashing), so `Pause`/`Cancel` remain immediately responsive.
+- Support live limit updates from `Settings` without restarting active transfers, and ensure `LocalBPS`, `UsefulBPS`, `ETA`, and the global `Speed` graph reflect throttled rates accurately (with an optional active-limit badge).
 
 ### 2. On-Demand Google Drive File Preview
 - Include `thumbnailLink` in `files.list` metadata fields (zero extra API calls during browsing).
-- Add a `Preview` button on image rows; only when clicked, fetch the single thumbnail via the authenticated backend client and display it in a modal.
+- Add an authenticated `GetDriveThumbnail(fileID)` Wails binding with size cap and MIME allowlist validation.
+- Add a `Preview` button on previewable rows in `Google Drive`; clicking opens a modal with the image, file metadata, `Download` / `Open in Drive` actions, and in-session caching.
 
 ### 3. Optional Number Rolling Animation (`default: off`)
-- Add `AnimateNumbers bool` (`default: false`) to `metrics.Preferences`.
-- When enabled, render numeric counters (ETA, speed, size, percentage) with `@number-flow/react` using a short (~200ms) transition tuned for 4 Hz telemetry updates.
+- Add `AnimateNumbers bool` (`default: false`) to `metrics.Preferences` and `SettingsPanel.tsx`.
+- Render numeric counters (ETA, speed, size, progress percent) with `@number-flow/react` using a ~180–200ms transition tuned for 4 Hz updates and `prefers-reduced-motion` support, with zero overhead when disabled.
+
+### 4. Google Drive Explorer Enhancements
+- Add in-folder search/filter input and sort selector (Name with Unicode/natural order, Size, Modified time) in `DriveBrowser.tsx`.
+- Add a `New Folder` creation button (`CreateDriveFolder` backend API + UI modal).
+
+### 5. Batch Download Conflict Policy & Queue Reordering
+- Add configurable conflict policy for batch downloads (`Auto-rename` / `Skip` / `Replace`).
+- Add queue reordering controls (`Move Up` / `Move Down`) for `Queued` jobs in `Transfers`.
+
+### 6. `devDependencies` Security Hygiene
+- Upgrade `vite` / `vitest` dev dependencies to resolve the 5 `npm audit` findings and sync `frontend/package-lock.json`, keeping all frontend tests and production builds green.
+
+### 7. Documentation Completion (`README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`)
+- Bring `README.md` to release-grade completeness (features, overview, quickstart, build/test instructions, documentation links).
+- Sync `docs/USER_GUIDE.md` and `docs/ARCHITECTURE.md` with all `v1.1.0` and `v1.2.0` features.
+
+### Suggested `v1.2.0` Implementation Order
+1. Upload / Download Speed Throttle
+2. On-Demand Google Drive File Preview
+3. Optional Number Rolling Animation (`default: off`)
+4. Google Drive Explorer Enhancements
+5. Batch Download Conflict Policy & Queue Reordering
+6. `devDependencies` Security Hygiene
+7. Documentation Completion (`README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`)
