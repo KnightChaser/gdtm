@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DriveBrowser } from "./DriveBrowser";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
 import { SettingsPanel } from "./SettingsPanel";
 import { SpeedGraph, type SpeedSample } from "./SpeedGraph";
+import {
+  filterAndSortHistory,
+  type HistoryDirectionFilter,
+  type HistorySort,
+  type HistoryStatusFilter
+} from "./historyFilter";
 import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
 import { AuthStatus, JobView, Preferences, RemoteEntry, UpdateCheckResult } from "./types";
@@ -43,6 +49,10 @@ export function App({ api = defaultBackend }: AppProps) {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
   const [historyPage, setHistoryPage] = useState(1);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyDir, setHistoryDir] = useState<HistoryDirectionFilter>("all");
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatusFilter>("all");
+  const [historySort, setHistorySort] = useState<HistorySort>("newest");
   const [oauthJson, setOauthJson] = useState("");
   const [confirmClearData, setConfirmClearData] = useState(false);
   const [clearingData, setClearingData] = useState(false);
@@ -276,13 +286,27 @@ export function App({ api = defaultBackend }: AppProps) {
     return () => window.clearInterval(id);
   }, []);
   const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled").slice().reverse();
+  const filteredHistoryJobs = useMemo(
+    () =>
+      filterAndSortHistory(historyJobs, {
+        query: historyQuery,
+        direction: historyDir,
+        status: historyStatus,
+        sort: historySort
+      }),
+    [historyJobs, historyQuery, historyDir, historyStatus, historySort]
+  );
   const HISTORY_PAGE_SIZE = 20;
-  const totalHistoryPages = Math.max(1, Math.ceil(historyJobs.length / HISTORY_PAGE_SIZE));
+  const totalHistoryPages = Math.max(1, Math.ceil(filteredHistoryJobs.length / HISTORY_PAGE_SIZE));
   const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
-  const pagedHistoryJobs = historyJobs.slice(
+  const pagedHistoryJobs = filteredHistoryJobs.slice(
     (safeHistoryPage - 1) * HISTORY_PAGE_SIZE,
     safeHistoryPage * HISTORY_PAGE_SIZE
   );
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [historyQuery, historyDir, historyStatus, historySort]);
   const primaryJob = primaryTransfer(activeJobs);
   const inspectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
 
@@ -320,11 +344,11 @@ export function App({ api = defaultBackend }: AppProps) {
   };
 
   const toggleAllHistory = () => {
-    if (historyJobs.length > 0 && historyJobs.every((j) => selectedHistoryIds.has(j.id))) {
+    if (filteredHistoryJobs.length > 0 && filteredHistoryJobs.every((j) => selectedHistoryIds.has(j.id))) {
       setSelectedHistoryIds(new Set());
       return;
     }
-    setSelectedHistoryIds(new Set(historyJobs.map((j) => j.id)));
+    setSelectedHistoryIds(new Set(filteredHistoryJobs.map((j) => j.id)));
   };
 
   const handleBulkRemoveHistory = async () => {
@@ -584,10 +608,52 @@ export function App({ api = defaultBackend }: AppProps) {
         <section className="panel">
           {historyJobs.length > 0 ? (
             <>
+              <div className="history-controls">
+                <input
+                  type="search"
+                  className="history-search"
+                  placeholder="Search name, path, hash, or error..."
+                  aria-label="Search history"
+                  value={historyQuery}
+                  onChange={(e) => setHistoryQuery(e.target.value)}
+                />
+                <select
+                  aria-label="Filter by direction"
+                  value={historyDir}
+                  onChange={(e) => setHistoryDir(e.target.value as HistoryDirectionFilter)}
+                >
+                  <option value="all">All directions</option>
+                  <option value="upload">Upload</option>
+                  <option value="download">Download</option>
+                </select>
+                <select
+                  aria-label="Filter by status"
+                  value={historyStatus}
+                  onChange={(e) => setHistoryStatus(e.target.value as HistoryStatusFilter)}
+                >
+                  <option value="all">All statuses</option>
+                  <option value="Completed">Completed</option>
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+                <select
+                  aria-label="Sort history"
+                  value={historySort}
+                  onChange={(e) => setHistorySort(e.target.value as HistorySort)}
+                >
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="largest">Largest first</option>
+                  <option value="smallest">Smallest first</option>
+                  <option value="name_asc">Name (A → Z / Unicode)</option>
+                  <option value="name_desc">Name (Z → A / Unicode)</option>
+                </select>
+              </div>
               <div className="toolbar">
                 <div className="card-actions-group">
                   <button type="button" onClick={toggleAllHistory}>
-                    {selectedHistoryIds.size === historyJobs.length ? "Clear selection" : `Select all (${historyJobs.length})`}
+                    {filteredHistoryJobs.length > 0 && filteredHistoryJobs.every((j) => selectedHistoryIds.has(j.id))
+                      ? "Clear selection"
+                      : `Select all (${filteredHistoryJobs.length})`}
                   </button>
                   {selectedHistoryIds.size > 0 && (
                     <button type="button" className="btn-danger" onClick={() => void handleBulkRemoveHistory()}>
@@ -596,7 +662,9 @@ export function App({ api = defaultBackend }: AppProps) {
                   )}
                 </div>
                 <span className="settings-note" style={{ margin: 0 }}>
-                  Click any row to view full details
+                  {filteredHistoryJobs.length !== historyJobs.length
+                    ? `Showing ${filteredHistoryJobs.length} of ${historyJobs.length} · Click any row to view full details`
+                    : "Click any row to view full details"}
                 </span>
               </div>
               <table className="queue-table">
@@ -611,6 +679,7 @@ export function App({ api = defaultBackend }: AppProps) {
                       />
                     </th>
                     <th>File</th>
+                    <th className="col-date">Date</th>
                     <th className="col-dir">Direction</th>
                     <th className="col-status">Status</th>
                     <th className="num col-size">Size</th>
@@ -630,6 +699,7 @@ export function App({ api = defaultBackend }: AppProps) {
                         />
                       </td>
                       <td className="cell-truncate" title={j.originalName}>{j.originalName}</td>
+                      <td className="num col-date" title={j.updatedAtText || "—"}>{compactDate(j.updatedAtText)}</td>
                       <td>{j.direction}</td>
                       <td>
                         <span
@@ -862,6 +932,11 @@ export function App({ api = defaultBackend }: AppProps) {
       )}
     </main>
   );
+}
+
+function compactDate(text?: string) {
+  if (!text) return "—";
+  return text.length >= 16 ? text.slice(5, 16) : text;
 }
 
 function computeLiveProgress(job: JobView) {

@@ -72,7 +72,7 @@ it("subscribes once in StrictMode and moves an unsolicited completion into histo
   send(halfway);
   expect(screen.queryByLabelText("Active transfer")).toBeNull();
   fireEvent.click(screen.getByText("History"));
-  expect(screen.getByText("Completed")).toBeTruthy();
+  expect(screen.getByText("Completed", { selector: "span" })).toBeTruthy();
   view.unmount();
   expect(listeners.size).toBe(0);
 });

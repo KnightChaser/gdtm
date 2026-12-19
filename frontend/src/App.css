@@ -544,6 +544,19 @@ textarea {
 }
 
 .col-check { width: 44px; text-align: center; overflow: visible; text-overflow: clip; padding-left: 8px; padding-right: 8px; }
+.col-date { width: 108px; }
+
+.history-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.history-search {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
 .col-dir { width: 84px; }
 .col-status { width: 128px; }
 .col-progress { width: 108px; }

@@ -77,6 +77,7 @@ export interface JobView {
   checkpointText: string;
   createdAtText?: string;
   updatedAtText?: string;
+  updatedAtUnix?: number;
   sourceChecksum?: string;
   remoteChecksum?: string;
   retryCount: number;
