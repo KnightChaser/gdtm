@@ -271,4 +271,47 @@ describe("App", () => {
     await waitFor(() => expect(listDriveFolder).toHaveBeenCalledWith("root", ""));
     await waitFor(() => expect(screen.getByText("Destination: My Drive")).toBeTruthy());
   });
+
+  it("toggles animateNumbers preference (default off) and renders animated metrics safely", async () => {
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listJobs: vi.fn().mockResolvedValue([
+        {
+          id: "j-anim",
+          revision: 1,
+          direction: "upload",
+          originalName: "anim.bin",
+          localPath: "D:\\anim.bin",
+          state: "Transferring",
+          totalBytes: "104857600",
+          confirmedBytes: "52428800",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "50.00%",
+          percentValue: 50,
+          fractionText: "50.00 / 100.00 MiB",
+          speedText: "10.00 MiB/s",
+          etaText: "00:00:05",
+          chunkSizeText: "64 MiB",
+          chunksText: "1 / 2",
+          currentChunkText: "2",
+          checkpointText: "12:00:00",
+          retryCount: 0
+        }
+      ])
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getAllByText("50.00%").length).toBeGreaterThanOrEqual(1));
+
+    fireEvent.click(screen.getAllByText("Settings")[0]);
+    const checkbox = screen.getByLabelText("Animate numbers (rolling counter)") as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(screen.getByText("Save Preferences"));
+    await waitFor(() =>
+      expect(api.savePreferences).toHaveBeenCalledWith(expect.objectContaining({ animateNumbers: true }))
+    );
+  });
 });

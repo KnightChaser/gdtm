@@ -152,5 +152,6 @@ export interface Preferences {
   uploadDestId?: string;
   uploadDestPath?: string;
   uploadDestBreadcrumbs?: Array<{ id: string; name: string }>;
+  animateNumbers?: boolean;
   theme: "system" | "light" | "dark";
 }

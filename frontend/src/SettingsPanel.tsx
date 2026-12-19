@@ -257,6 +257,14 @@ export function SettingsPanel({
             />
             Digit grouping (1,000 vs 1000)
           </label>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={Boolean(prefs.animateNumbers)}
+              onChange={(e) => onChangePrefs({ ...prefs, animateNumbers: e.target.checked })}
+            />
+            Animate numbers (rolling counter)
+          </label>
         </div>
         <button type="button" className="btn-primary" onClick={onSavePrefs}>
           Save Preferences

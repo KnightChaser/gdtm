@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatedMetricText } from "./AnimatedMetricText";
 import { DriveBrowser } from "./DriveBrowser";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
 import { SettingsPanel } from "./SettingsPanel";
@@ -493,6 +494,9 @@ export function App({ api = defaultBackend }: AppProps) {
     await refresh();
   };
 
+  const animateNumbers = Boolean(savedPrefs.animateNumbers);
+  const numGrouping = savedPrefs.localeGrouping;
+
   return (
     <main className="app-shell" data-theme={prefs.theme}>
       <header className="top-bar">
@@ -612,12 +616,14 @@ export function App({ api = defaultBackend }: AppProps) {
                     </div>
                     <div className="card-metrics-row">
                       <span className="num" title={lp.title}>
-                        {lp.label}
+                        <AnimatedMetricText text={lp.label} enabled={animateNumbers} grouping={numGrouping} />
                       </span>
                       <span className="num" title={`${primaryJob.confirmedBytes} / ${primaryJob.totalBytes} B`}>
-                        {primaryJob.fractionText}
+                        <AnimatedMetricText text={primaryJob.fractionText} enabled={animateNumbers} grouping={numGrouping} />
                         {primaryJob.remainingText && (
-                          <span className="remaining-muted"> ({primaryJob.remainingText} left)</span>
+                          <span className="remaining-muted">
+                            {" "}(<AnimatedMetricText text={primaryJob.remainingText} enabled={animateNumbers} grouping={numGrouping} /> left)
+                          </span>
                         )}
                       </span>
                     </div>
@@ -634,7 +640,7 @@ export function App({ api = defaultBackend }: AppProps) {
                     {primaryJob.direction === "upload" ? "Upload speed (buffered)" : "Download speed"}
                   </label>
                   <div className="num">
-                    {primaryJob.speedText}
+                    <AnimatedMetricText text={primaryJob.speedText} enabled={animateNumbers} grouping={numGrouping} />
                     {primaryJob.speedLimitText && (
                       <span className="speed-limit-tag"> ({primaryJob.speedLimitText} max)</span>
                     )}
@@ -643,17 +649,21 @@ export function App({ api = defaultBackend }: AppProps) {
                 <div>
                   <label>ETA from confirmed progress</label>
                   <div className="num">
-                    {livePrimaryEtaText}
+                    <AnimatedMetricText text={livePrimaryEtaText} enabled={animateNumbers} grouping={numGrouping} />
                     {primaryJob.finishAtText ? ` (≈ ${primaryJob.finishAtText})` : ""}
                   </div>
                 </div>
                 <div>
                   <label>Confirmed avg</label>
-                  <div className="num">{primaryJob.avgSpeedText || "—"}</div>
+                  <div className="num">
+                    <AnimatedMetricText text={primaryJob.avgSpeedText || "—"} enabled={animateNumbers} grouping={numGrouping} />
+                  </div>
                 </div>
                 <div>
                   <label>Elapsed</label>
-                  <div className="num">{primaryJob.elapsedText || "—"}</div>
+                  <div className="num">
+                    <AnimatedMetricText text={primaryJob.elapsedText || "—"} enabled={animateNumbers} grouping={numGrouping} />
+                  </div>
                 </div>
                 <div>
                   <label>Chunk size</label>
@@ -712,10 +722,16 @@ export function App({ api = defaultBackend }: AppProps) {
                       return <td className="num" title={lp.title}>{lp.label}</td>;
                     })()}
                     <td className="num">
-                      {j.speedText}
+                      <AnimatedMetricText text={j.speedText} enabled={animateNumbers} grouping={numGrouping} />
                       {j.speedLimitText && <span className="speed-limit-tag"> ({j.speedLimitText} max)</span>}
                     </td>
-                    <td className="num">{j.id === primaryJob?.id ? livePrimaryEtaText : j.etaText}</td>
+                    <td className="num">
+                      <AnimatedMetricText
+                        text={j.id === primaryJob?.id ? livePrimaryEtaText : j.etaText}
+                        enabled={animateNumbers}
+                        grouping={numGrouping}
+                      />
+                    </td>
                     <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
                       <div className="actions-group">{jobActions(j, "queue")}</div>
                     </td>
@@ -1261,18 +1277,23 @@ const HASH_PHASE_LABELS: Record<string, string> = {
   verify_download: "Verifying downloaded file"
 };
 
-function HashProgressPanel({ hash }: { hash: NonNullable<JobView["hash"]> }) {
+function HashProgressPanel({ hash, animateNumbers = false, grouping = true }: { hash: NonNullable<JobView["hash"]>; animateNumbers?: boolean; grouping?: boolean }) {
   const label = HASH_PHASE_LABELS[hash.phase] ?? "Hashing file";
   return (
     <div className="local-activity hash-progress">
       <span>{label}</span>
       <progress aria-label={label} value={hash.percentValue} max={100} />
       <div className="card-metrics-row">
-        <span className="num">{hash.percentText}</span>
-        <span className="num" title={`${hash.processedBytes} / ${hash.totalBytes} B`}>
-          {hash.fractionText}
+        <span className="num">
+          <AnimatedMetricText text={hash.percentText} enabled={animateNumbers} grouping={grouping} />
         </span>
-        <span className="num">{hash.speedText} · ETA {hash.etaText}</span>
+        <span className="num" title={`${hash.processedBytes} / ${hash.totalBytes} B`}>
+          <AnimatedMetricText text={hash.fractionText} enabled={animateNumbers} grouping={grouping} />
+        </span>
+        <span className="num">
+          <AnimatedMetricText text={hash.speedText} enabled={animateNumbers} grouping={grouping} /> · ETA{" "}
+          <AnimatedMetricText text={hash.etaText} enabled={animateNumbers} grouping={grouping} />
+        </span>
       </div>
       <small>Local scan only — not a resumable transfer checkpoint.</small>
     </div>
