@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { AnimatedMetricText } from "./AnimatedMetricText";
 import type { Preferences } from "./types";
 
 export interface SpeedSample {
@@ -51,9 +52,11 @@ interface Props {
   samples: SpeedSample[];
   speedUnit: Preferences["speedUnit"];
   speedPrecision: number;
+  animateNumbers?: boolean;
+  grouping?: boolean;
 }
 
-export function SpeedGraph({ samples, speedUnit, speedPrecision }: Props) {
+export function SpeedGraph({ samples, speedUnit, speedPrecision, animateNumbers = false, grouping = true }: Props) {
   const [period, setPeriod] = useState<PeriodKey>("5m");
   const [showUp, setShowUp] = useState(true);
   const [showDown, setShowDown] = useState(true);
@@ -120,13 +123,17 @@ export function SpeedGraph({ samples, speedUnit, speedPrecision }: Props) {
             <input type="checkbox" checked={showUp} onChange={(e) => setShowUp(e.target.checked)} />
             <span className="legend-dot up" />
             <span>Total Upload:</span>
-            <strong className="num">{formatRate(latest.up, speedUnit, speedPrecision)}</strong>
+            <strong className="num">
+              <AnimatedMetricText text={formatRate(latest.up, speedUnit, speedPrecision)} enabled={animateNumbers} grouping={grouping} />
+            </strong>
           </label>
           <label className="speed-toggle">
             <input type="checkbox" checked={showDown} onChange={(e) => setShowDown(e.target.checked)} />
             <span className="legend-dot down" />
             <span>Total Download:</span>
-            <strong className="num">{formatRate(latest.down, speedUnit, speedPrecision)}</strong>
+            <strong className="num">
+              <AnimatedMetricText text={formatRate(latest.down, speedUnit, speedPrecision)} enabled={animateNumbers} grouping={grouping} />
+            </strong>
           </label>
         </div>
         <label className="speed-period">

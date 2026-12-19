@@ -630,9 +630,11 @@ export function App({ api = defaultBackend }: AppProps) {
                   </>
                 );
               })()}
-              {primaryJob.state === "Transferring" && <LocalActivity job={primaryJob} />}
+              {primaryJob.state === "Transferring" && (
+                <LocalActivity job={primaryJob} animateNumbers={animateNumbers} grouping={numGrouping} />
+              )}
               {(primaryJob.state === "Preparing" || primaryJob.state === "Verifying") && primaryJob.hash && (
-                <HashProgressPanel hash={primaryJob.hash} />
+                <HashProgressPanel hash={primaryJob.hash} animateNumbers={animateNumbers} grouping={numGrouping} />
               )}
               <div className="metrics-grid">
                 <div>
@@ -650,7 +652,9 @@ export function App({ api = defaultBackend }: AppProps) {
                   <label>ETA from confirmed progress</label>
                   <div className="num">
                     <AnimatedMetricText text={livePrimaryEtaText} enabled={animateNumbers} grouping={numGrouping} />
-                    {primaryJob.finishAtText ? ` (≈ ${primaryJob.finishAtText})` : ""}
+                    {primaryJob.finishAtText && (
+                      <> (≈ <AnimatedMetricText text={primaryJob.finishAtText} enabled={animateNumbers} grouping={numGrouping} />)</>
+                    )}
                   </div>
                 </div>
                 <div>
@@ -667,19 +671,27 @@ export function App({ api = defaultBackend }: AppProps) {
                 </div>
                 <div>
                   <label>Chunk size</label>
-                  <div className="num">{primaryJob.chunkSizeText}</div>
+                  <div className="num">
+                    <AnimatedMetricText text={primaryJob.chunkSizeText} enabled={animateNumbers} grouping={numGrouping} />
+                  </div>
                 </div>
                 <div>
                   <label>Chunks completed</label>
-                  <div className="num">{primaryJob.chunksText}</div>
+                  <div className="num">
+                    <AnimatedMetricText text={primaryJob.chunksText} enabled={animateNumbers} grouping={numGrouping} />
+                  </div>
                 </div>
                 <div>
                   <label>Current chunk</label>
-                  <div className="num">{primaryJob.currentChunkText}</div>
+                  <div className="num">
+                    <AnimatedMetricText text={primaryJob.currentChunkText} enabled={animateNumbers} grouping={numGrouping} />
+                  </div>
                 </div>
                 <div>
                   <label>Checkpoint</label>
-                  <div className="num">{primaryJob.checkpointText}</div>
+                  <div className="num">
+                    <AnimatedMetricText text={primaryJob.checkpointText} enabled={animateNumbers} grouping={numGrouping} />
+                  </div>
                 </div>
               </div>
               {primaryJob.verificationResult && <p>Verification: {verificationText(primaryJob)}</p>}
@@ -719,7 +731,11 @@ export function App({ api = defaultBackend }: AppProps) {
                     </td>
                     {(() => {
                       const lp = computeLiveProgress(j);
-                      return <td className="num" title={lp.title}>{lp.label}</td>;
+                      return (
+                        <td className="num" title={lp.title}>
+                          <AnimatedMetricText text={lp.label} enabled={animateNumbers} grouping={numGrouping} />
+                        </td>
+                      );
                     })()}
                     <td className="num">
                       <AnimatedMetricText text={j.speedText} enabled={animateNumbers} grouping={numGrouping} />
@@ -786,17 +802,27 @@ export function App({ api = defaultBackend }: AppProps) {
             <div className="stats-strip" aria-label="Lifetime transfer statistics">
               <div className="stat-card">
                 <span className="stat-label">Total Uploaded</span>
-                <strong className="stat-value num">{lifetimeStats.uploadedText}</strong>
-                <span className="stat-sub num">{lifetimeStats.uploadedFiles} file(s)</span>
+                <strong className="stat-value num">
+                  <AnimatedMetricText text={lifetimeStats.uploadedText} enabled={animateNumbers} grouping={numGrouping} />
+                </strong>
+                <span className="stat-sub num">
+                  <AnimatedMetricText text={`${lifetimeStats.uploadedFiles} file(s)`} enabled={animateNumbers} grouping={numGrouping} />
+                </span>
               </div>
               <div className="stat-card">
                 <span className="stat-label">Total Downloaded</span>
-                <strong className="stat-value num">{lifetimeStats.downloadedText}</strong>
-                <span className="stat-sub num">{lifetimeStats.downloadedFiles} file(s)</span>
+                <strong className="stat-value num">
+                  <AnimatedMetricText text={lifetimeStats.downloadedText} enabled={animateNumbers} grouping={numGrouping} />
+                </strong>
+                <span className="stat-sub num">
+                  <AnimatedMetricText text={`${lifetimeStats.downloadedFiles} file(s)`} enabled={animateNumbers} grouping={numGrouping} />
+                </span>
               </div>
               <div className="stat-card">
                 <span className="stat-label">Completed Transfers</span>
-                <strong className="stat-value num">{lifetimeStats.totalFiles}</strong>
+                <strong className="stat-value num">
+                  <AnimatedMetricText text={String(lifetimeStats.totalFiles)} enabled={animateNumbers} grouping={numGrouping} />
+                </strong>
                 <span className="stat-sub">Lifetime total</span>
               </div>
             </div>
@@ -905,7 +931,9 @@ export function App({ api = defaultBackend }: AppProps) {
                           {displayState(j, pending[j.id])}
                         </span>
                       </td>
-                      <td className="num" title={`${j.confirmedBytes} / ${j.totalBytes} B`}>{j.fractionText}</td>
+                      <td className="num" title={`${j.confirmedBytes} / ${j.totalBytes} B`}>
+                        <AnimatedMetricText text={j.fractionText} enabled={animateNumbers} grouping={numGrouping} />
+                      </td>
                       <td className="cell-truncate" title={verificationText(j)}>{verificationText(j)}</td>
                       <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
                         <div className="actions-group">{jobActions(j, "history")}</div>
@@ -947,6 +975,8 @@ export function App({ api = defaultBackend }: AppProps) {
           samples={globalSpeedSamples}
           speedUnit={prefs.speedUnit}
           speedPrecision={prefs.speedPrecision}
+          animateNumbers={animateNumbers}
+          grouping={numGrouping}
         />
       )}
 
@@ -1247,7 +1277,7 @@ function verificationText(job: JobView) {
   return job.verificationLevel ? `${job.verificationLevel} · ${result}` : result;
 }
 
-function LocalActivity({ job }: { job: JobView }) {
+function LocalActivity({ job, animateNumbers = false, grouping = true }: { job: JobView; animateNumbers?: boolean; grouping?: boolean }) {
   const upload = job.direction === "upload";
   const chunkTotal = job.chunkBytes ?? 0;
   const chunkPct = chunkTotal > 0 ? Math.min(100, (job.inFlightBytes / chunkTotal) * 100) : 0;
@@ -1256,9 +1286,12 @@ function LocalActivity({ job }: { job: JobView }) {
     <div className="local-activity">
       <div className="card-metrics-row">
         <span>
-          Local activity · {upload ? "Request body read" : "Temporary file written"} (Chunk {job.currentChunkText})
+          Local activity · {upload ? "Request body read" : "Temporary file written"} (Chunk{" "}
+          <AnimatedMetricText text={job.currentChunkText} enabled={animateNumbers} grouping={grouping} />)
         </span>
-        <strong className="num" title={`${job.inFlightBytes} / ${chunkTotal} B`}>{chunkLabel}</strong>
+        <strong className="num" title={`${job.inFlightBytes} / ${chunkTotal} B`}>
+          <AnimatedMetricText text={chunkLabel} enabled={animateNumbers} grouping={grouping} />
+        </strong>
       </div>
       {chunkTotal > 0 && <progress aria-label="Current chunk activity" value={chunkPct} max={100} />}
       <small>
