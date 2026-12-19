@@ -36,6 +36,7 @@ type Job struct {
 	CreatedAt           time.Time `json:"createdAt"`
 	UpdatedAt           time.Time `json:"updatedAt"`
 	CheckpointAt        *time.Time `json:"checkpointAt,omitempty"`
+	QueueOrder          int64     `json:"queueOrder,omitempty"`
 }
 
 // String returns a redacted summary of the job suitable for logs.

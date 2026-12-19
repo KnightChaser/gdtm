@@ -378,6 +378,94 @@ func (m *Manager) HasRunnable() bool {
 	return m.active != nil || len(m.queue) > 0
 }
 
+// MoveJob reorders a Queued or Paused job by delta (-1 up, +1 down) within its own state group.
+// Active/in-flight and terminal/error jobs are never reordered.
+func (m *Manager) MoveJob(
+	ctx context.Context,
+	id JobID,
+	delta int,
+	listPaused func() ([]JobID, error),
+	swapOrder func(a, b JobID) error,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return ErrInvalidTransition
+	}
+	if delta == 0 {
+		return nil
+	}
+	if m.active != nil && m.active.id == id {
+		return ErrInvalidTransition
+	}
+	j, err := m.loadLocked(ctx, id)
+	if err != nil {
+		return err
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	switch j.State {
+	case StateQueued:
+		idx := slices.Index(m.queue, id)
+		if idx == -1 {
+			return ErrInvalidTransition
+		}
+		targetIdx := idx + step
+		if targetIdx < 0 || targetIdx >= len(m.queue) {
+			return nil
+		}
+		otherID := m.queue[targetIdx]
+		if m.active != nil && m.active.id == otherID {
+			return ErrInvalidTransition
+		}
+		other := m.jobs[otherID]
+		if other == nil || other.State != StateQueued {
+			return ErrInvalidTransition
+		}
+		if swapOrder != nil {
+			if err := swapOrder(id, otherID); err != nil {
+				return errors.Join(ErrRecoveryRequired, err)
+			}
+		}
+		m.queue[idx], m.queue[targetIdx] = m.queue[targetIdx], m.queue[idx]
+		return nil
+	case StatePaused:
+		if listPaused == nil {
+			return ErrInvalidTransition
+		}
+		pausedIDs, err := listPaused()
+		if err != nil {
+			return errors.Join(ErrRecoveryRequired, err)
+		}
+		idx := slices.Index(pausedIDs, id)
+		if idx == -1 {
+			return ErrInvalidTransition
+		}
+		targetIdx := idx + step
+		if targetIdx < 0 || targetIdx >= len(pausedIDs) {
+			return nil
+		}
+		otherID := pausedIDs[targetIdx]
+		if m.active != nil && m.active.id == otherID {
+			return ErrInvalidTransition
+		}
+		other, err := m.loadLocked(ctx, otherID)
+		if err != nil || other.State != StatePaused {
+			return ErrInvalidTransition
+		}
+		if swapOrder != nil {
+			if err := swapOrder(id, otherID); err != nil {
+				return errors.Join(ErrRecoveryRequired, err)
+			}
+		}
+		return nil
+	default:
+		return ErrInvalidTransition
+	}
+}
+
 // PauseAll pauses all queued jobs in a single batch and cancels the active worker if running.
 func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) error {
 	m.mu.Lock()

@@ -101,11 +101,8 @@ func (s *SQLiteStore) Migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 1;`).Scan(&count); err != nil {
 			return err
 		}
-		if count > 0 {
-			return nil
-		}
-
-		const v1Schema = `
+		if count == 0 {
+			const v1Schema = `
 			CREATE TABLE jobs (
 				id TEXT PRIMARY KEY,
 				direction TEXT NOT NULL,
@@ -149,10 +146,29 @@ func (s *SQLiteStore) Migrate(ctx context.Context) error {
 				updated_at INTEGER NOT NULL
 			);
 		`
-		if _, err := tx.ExecContext(ctx, v1Schema); err != nil {
+			if _, err := tx.ExecContext(ctx, v1Schema); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?);`, time.Now().UnixNano()); err != nil {
+				return err
+			}
+		}
+
+		var v2Count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 2;`).Scan(&v2Count); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?);`, time.Now().UnixNano())
+		if v2Count > 0 {
+			return nil
+		}
+		const v2Schema = `
+			ALTER TABLE jobs ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0;
+			UPDATE jobs SET queue_order = created_at WHERE queue_order = 0;
+		`
+		if _, err := tx.ExecContext(ctx, v2Schema); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?);`, time.Now().UnixNano())
 		return err
 	})
 }
@@ -182,6 +198,18 @@ func (s *SQLiteStore) CreateJob(ctx context.Context, j *transfer.Job) error {
 		return errors.New("job must not be nil")
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		order := j.QueueOrder
+		if order == 0 {
+			var maxOrder int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(queue_order), 0) FROM jobs;`).Scan(&maxOrder); err != nil {
+				return err
+			}
+			order = j.CreatedAt.UnixNano()
+			if maxOrder+1 > order {
+				order = maxOrder + 1
+			}
+			j.QueueOrder = order
+		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO jobs (
 				id, direction, account_id, local_path, part_path, local_file_identity,
@@ -189,15 +217,15 @@ func (s *SQLiteStore) CreateJob(ctx context.Context, j *transfer.Job) error {
 				total_bytes, chunk_size, source_checksum, remote_checksum, remote_version,
 				encrypted_session_uri, session_last_active_at, confirmed_offset, state,
 				verification_level, verification_result, retry_count, error_category,
-				sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+				sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at, queue_order
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 		`,
 			string(j.ID), string(j.Direction), j.AccountID, j.LocalPath, j.PartPath, j.LocalFileIdentity,
 			j.RemoteParentID, j.RemoteFileID, j.OriginalName, j.MimeType,
 			j.TotalBytes, j.ChunkSize, j.SourceChecksum, j.RemoteChecksum, j.RemoteVersion,
 			j.EncryptedSessionURI, toNullUnixNano(j.SessionLastActiveAt), j.ConfirmedOffset, string(j.State),
 			j.VerificationLevel, j.VerificationResult, j.RetryCount, j.ErrorCategory,
-			j.SanitizedError, boolToInt(j.FinalizationIntent), j.CreatedAt.UnixNano(), j.UpdatedAt.UnixNano(), toNullUnixNano(j.CheckpointAt),
+			j.SanitizedError, boolToInt(j.FinalizationIntent), j.CreatedAt.UnixNano(), j.UpdatedAt.UnixNano(), toNullUnixNano(j.CheckpointAt), order,
 		)
 		return err
 	})
@@ -212,7 +240,7 @@ func (s *SQLiteStore) GetJob(ctx context.Context, id transfer.JobID) (*transfer.
 			total_bytes, chunk_size, source_checksum, remote_checksum, remote_version,
 			encrypted_session_uri, session_last_active_at, confirmed_offset, state,
 			verification_level, verification_result, retry_count, error_category,
-			sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at
+			sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at, queue_order
 		FROM jobs WHERE id = ?;
 	`, string(id))
 
@@ -235,8 +263,8 @@ func (s *SQLiteStore) ListJobs(ctx context.Context) ([]*transfer.Job, error) {
 			total_bytes, chunk_size, source_checksum, remote_checksum, remote_version,
 			encrypted_session_uri, session_last_active_at, confirmed_offset, state,
 			verification_level, verification_result, retry_count, error_category,
-			sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at
-		FROM jobs ORDER BY created_at ASC;
+			sanitized_error, finalization_intent, created_at, updated_at, checkpoint_at, queue_order
+		FROM jobs ORDER BY queue_order ASC, created_at ASC;
 	`)
 	if err != nil {
 		return nil, err
@@ -557,7 +585,7 @@ func scanJob(s rowScanner) (*transfer.Job, error) {
 		&j.TotalBytes, &j.ChunkSize, &j.SourceChecksum, &j.RemoteChecksum, &j.RemoteVersion,
 		&j.EncryptedSessionURI, &sessionActive, &j.ConfirmedOffset, &state,
 		&j.VerificationLevel, &j.VerificationResult, &j.RetryCount, &j.ErrorCategory,
-		&j.SanitizedError, &finalIntent, &createdAt, &updatedAt, &checkpointAt,
+		&j.SanitizedError, &finalIntent, &createdAt, &updatedAt, &checkpointAt, &j.QueueOrder,
 	)
 	if err != nil {
 		return nil, err
@@ -578,6 +606,35 @@ func scanJob(s rowScanner) (*transfer.Job, error) {
 		j.CheckpointAt = &t
 	}
 	return &j, nil
+}
+
+// SwapJobOrder swaps the persisted queue_order of two jobs inside a single transaction.
+func (s *SQLiteStore) SwapJobOrder(ctx context.Context, idA, idB transfer.JobID) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var orderA, orderB int64
+		err := tx.QueryRowContext(ctx, `SELECT queue_order FROM jobs WHERE id = ?;`, string(idA)).Scan(&orderA)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRowContext(ctx, `SELECT queue_order FROM jobs WHERE id = ?;`, string(idB)).Scan(&orderB)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if orderA == orderB {
+			orderB = orderA + 1
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET queue_order = ? WHERE id = ?;`, orderB, string(idA)); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE jobs SET queue_order = ? WHERE id = ?;`, orderA, string(idB))
+		return err
+	})
 }
 
 func toNullUnixNano(t *time.Time) sql.NullInt64 {

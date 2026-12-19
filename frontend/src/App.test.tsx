@@ -58,6 +58,7 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     removeJobs: vi.fn().mockResolvedValue(undefined),
     pauseAllJobs: vi.fn().mockResolvedValue(undefined),
     resumeAllJobs: vi.fn().mockResolvedValue(undefined),
+    moveJob: vi.fn().mockResolvedValue(undefined),
     getPreferences: vi.fn().mockResolvedValue({
       unitSystem: "iec",
       speedUnit: "mib_s",
@@ -668,5 +669,92 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByText("Showing 21–25 of 25")).toBeTruthy());
     expect(screen.getByText("item-21.bin")).toBeTruthy();
     expect(screen.queryByText("item-20.bin")).toBeNull();
+  });
+
+  it("reorders Queued jobs in Queue tab and protects active Transferring job", async () => {
+    const moveJob = vi.fn().mockResolvedValue(undefined);
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      moveJob,
+      listJobs: vi.fn().mockResolvedValue([
+        {
+          id: "active-1",
+          revision: 1,
+          direction: "upload",
+          originalName: "running.bin",
+          localPath: "D:\\running.bin",
+          state: "Transferring",
+          totalBytes: "1048576",
+          confirmedBytes: "524288",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "50.00%",
+          percentValue: 50,
+          fractionText: "0.50 / 1.00 MiB",
+          speedText: "1.00 MiB/s",
+          etaText: "00:00:01",
+          chunkSizeText: "4 MiB",
+          chunksText: "1 / 2",
+          currentChunkText: "2",
+          checkpointText: "12:00:00",
+          retryCount: 0
+        },
+        {
+          id: "q-1",
+          revision: 1,
+          direction: "upload",
+          originalName: "queued-a.bin",
+          localPath: "D:\\queued-a.bin",
+          state: "Queued",
+          totalBytes: "1048576",
+          confirmedBytes: "0",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "0.00%",
+          percentValue: 0,
+          fractionText: "0 / 1.00 MiB",
+          speedText: "—",
+          etaText: "—",
+          chunkSizeText: "4 MiB",
+          chunksText: "0 / 1",
+          currentChunkText: "1",
+          checkpointText: "—",
+          retryCount: 0
+        },
+        {
+          id: "q-2",
+          revision: 1,
+          direction: "upload",
+          originalName: "queued-b.bin",
+          localPath: "D:\\queued-b.bin",
+          state: "Queued",
+          totalBytes: "1048576",
+          confirmedBytes: "0",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "0.00%",
+          percentValue: 0,
+          fractionText: "0 / 1.00 MiB",
+          speedText: "—",
+          etaText: "—",
+          chunkSizeText: "4 MiB",
+          chunksText: "0 / 1",
+          currentChunkText: "1",
+          checkpointText: "—",
+          retryCount: 0
+        }
+      ])
+    });
+
+    render(<App api={api} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Queue/ }));
+    await waitFor(() => expect(screen.getByLabelText("Move queued-b.bin up")).toBeTruthy());
+
+    expect(screen.queryByLabelText("Move running.bin up")).toBeNull();
+    expect(screen.queryByLabelText("Move running.bin down")).toBeNull();
+    expect(screen.getByText("Running")).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Move queued-b.bin up"));
+    await waitFor(() => expect(moveJob).toHaveBeenCalledWith("q-2", -1));
   });
 });

@@ -983,6 +983,15 @@ export function App({ api = defaultBackend }: AppProps) {
             setSelectedJobId(id);
             setTab("transfers");
           }}
+          onMoveJob={async (id, delta) => {
+            setActionError(null);
+            try {
+              await api.moveJob(id, delta);
+              await refresh();
+            } catch (err) {
+              setActionError(err instanceof Error ? err.message : "Could not reorder queue item.");
+            }
+          }}
         />
       )}
 

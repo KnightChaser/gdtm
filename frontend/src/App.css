@@ -1032,17 +1032,37 @@ textarea {
 }
 
 .queue-order-row {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 120px 100px;
-  gap: 10px;
+  display: flex;
   align-items: center;
-  padding: 6px 8px;
+  gap: 8px;
+  padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text);
+}
+
+.queue-order-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 120px 100px;
+  gap: 10px;
+  align-items: center;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.queue-order-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 68px;
+  justify-content: flex-end;
 }
 
 .queue-order-row:hover {

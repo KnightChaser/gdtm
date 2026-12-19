@@ -291,3 +291,40 @@ func TestCancelJobRecordAndDeleteJob(t *testing.T) {
 		t.Fatalf("GetJob() after DeleteJob = %v, want ErrNotFound", err)
 	}
 }
+
+func TestSwapJobOrderPreservesCreatedAtAndChangesListOrder(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t)
+
+	t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Second)
+	j1 := &transfer.Job{
+		ID: "j1", Direction: transfer.DirectionUpload, AccountID: "a",
+		OriginalName: "first.bin", TotalBytes: 100, ChunkSize: 100,
+		State: transfer.StatePaused, CreatedAt: t1, UpdatedAt: t1,
+	}
+	j2 := &transfer.Job{
+		ID: "j2", Direction: transfer.DirectionUpload, AccountID: "a",
+		OriginalName: "second.bin", TotalBytes: 100, ChunkSize: 100,
+		State: transfer.StatePaused, CreatedAt: t2, UpdatedAt: t2,
+	}
+	if err := store.CreateJob(ctx, j1); err != nil {
+		t.Fatalf("CreateJob(j1) = %v", err)
+	}
+	if err := store.CreateJob(ctx, j2); err != nil {
+		t.Fatalf("CreateJob(j2) = %v", err)
+	}
+	if err := store.SwapJobOrder(ctx, j1.ID, j2.ID); err != nil {
+		t.Fatalf("SwapJobOrder() = %v", err)
+	}
+	jobs, err := store.ListJobs(ctx)
+	if err != nil {
+		t.Fatalf("ListJobs() = %v", err)
+	}
+	if len(jobs) != 2 || jobs[0].ID != "j2" || jobs[1].ID != "j1" {
+		t.Fatalf("ListJobs() order = [%s, %s], want [j2, j1]", jobs[0].ID, jobs[1].ID)
+	}
+	if !jobs[1].CreatedAt.Equal(t1) || !jobs[0].CreatedAt.Equal(t2) {
+		t.Fatalf("CreatedAt mutated after SwapJobOrder")
+	}
+}

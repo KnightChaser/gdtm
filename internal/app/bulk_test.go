@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -51,5 +52,62 @@ func TestPauseAllResumeAllAndBulkRemove500Jobs(t *testing.T) {
 	}
 	if len(remaining) != 0 {
 		t.Fatalf("remaining jobs = %d, want 0", len(remaining))
+	}
+}
+
+func TestMoveJobReordersPausedAndRejectsActive(t *testing.T) {
+	ctx := context.Background()
+	a := NewApp()
+	if err := a.initWithDBPath(ctx, filepath.Join(t.TempDir(), "gdtm.db")); err != nil {
+		t.Fatalf("initWithDBPath() error = %v", err)
+	}
+	defer Shutdown(a, ctx)
+
+	now := time.Now().UTC()
+	for i, id := range []transfer.JobID{"p1", "p2"} {
+		j := &transfer.Job{
+			ID:           id,
+			Direction:    transfer.DirectionUpload,
+			AccountID:    "acct-1",
+			OriginalName: fmt.Sprintf("paused-%d.bin", i+1),
+			TotalBytes:   100,
+			ChunkSize:    100,
+			State:        transfer.StatePaused,
+			CreatedAt:    now.Add(time.Duration(i) * time.Second),
+			UpdatedAt:    now.Add(time.Duration(i) * time.Second),
+		}
+		if err := a.store.CreateJob(ctx, j); err != nil {
+			t.Fatalf("CreateJob(%s) = %v", id, err)
+		}
+	}
+	// Move p2 up above p1.
+	if err := a.MoveJob("p2", -1); err != nil {
+		t.Fatalf("MoveJob(p2, -1) = %v", err)
+	}
+	jobs, err := a.ListJobs()
+	if err != nil {
+		t.Fatalf("ListJobs() = %v", err)
+	}
+	if len(jobs) != 2 || jobs[0].ID != "p2" || jobs[1].ID != "p1" {
+		t.Fatalf("order after MoveJob = [%s, %s], want [p2, p1]", jobs[0].ID, jobs[1].ID)
+	}
+
+	// Active/transferring job must be rejected.
+	active := &transfer.Job{
+		ID:           "act-1",
+		Direction:    transfer.DirectionUpload,
+		AccountID:    "acct-1",
+		OriginalName: "active.bin",
+		TotalBytes:   100,
+		ChunkSize:    100,
+		State:        transfer.StateTransferring,
+		CreatedAt:    now.Add(2 * time.Second),
+		UpdatedAt:    now.Add(2 * time.Second),
+	}
+	if err := a.store.CreateJob(ctx, active); err != nil {
+		t.Fatalf("CreateJob(act-1) = %v", err)
+	}
+	if err := a.MoveJob("act-1", -1); !errors.Is(err, transfer.ErrInvalidTransition) {
+		t.Fatalf("MoveJob(active) = %v, want ErrInvalidTransition", err)
 	}
 }

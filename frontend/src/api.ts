@@ -35,6 +35,7 @@ export interface BackendAPI {
   removeJobs(ids: string[]): Promise<void>;
   pauseAllJobs(): Promise<void>;
   resumeAllJobs(): Promise<void>;
+  moveJob(id: string, delta: number): Promise<void>;
   getPreferences(): Promise<Preferences>;
   savePreferences(p: Preferences): Promise<void>;
   openDataFolder(): Promise<void>;
@@ -258,6 +259,11 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app?.ResumeAllJobs) throw new Error("Transfer service unavailable");
     return app.ResumeAllJobs();
+  },
+  async moveJob(id: string, delta: number) {
+    const app = wailsApp();
+    if (!app?.MoveJob) throw new Error("Transfer service unavailable");
+    return app.MoveJob(id, delta);
   },
   async getPreferences() {
     const app = wailsApp();

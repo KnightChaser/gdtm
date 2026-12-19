@@ -292,6 +292,39 @@ func (a *App) RemoveJob(id string) error {
 	return a.runCommand(id, a.removeJob)
 }
 
+// MoveJob reorders a Queued or Paused job by delta (-1 up, +1 down).
+func (a *App) MoveJob(id string, delta int) error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	ctx := context.Background()
+	return a.manager.MoveJob(
+		ctx,
+		transfer.JobID(id),
+		delta,
+		func() ([]transfer.JobID, error) {
+			all, err := a.store.ListJobs(ctx)
+			if err != nil {
+				return nil, err
+			}
+			ids := make([]transfer.JobID, 0)
+			for _, j := range all {
+				if j.State == transfer.StatePaused {
+					ids = append(ids, j.ID)
+				}
+			}
+			return ids, nil
+		},
+		func(aID, bID transfer.JobID) error {
+			return a.store.SwapJobOrder(ctx, aID, bID)
+		},
+	)
+}
+
 // PauseAllJobs pauses all queued and active transfers in a single batch.
 func (a *App) PauseAllJobs() error {
 	if !a.beginTransfer() {

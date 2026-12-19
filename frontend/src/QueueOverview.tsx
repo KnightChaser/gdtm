@@ -11,12 +11,13 @@ interface Props {
   selectedJobId: string | null;
   prefs: Preferences;
   onSelectJob: (id: string) => void;
+  onMoveJob?: (id: string, delta: -1 | 1) => void;
 }
 
 const ACTIVE_STATES = new Set(["Transferring", "Preparing", "Verifying", "RetryWaiting"]);
 const PAGE_SIZE = 20;
 
-export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJobId, prefs, onSelectJob }: Props) {
+export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJobId, prefs, onSelectJob, onMoveJob }: Props) {
   const animate = Boolean(prefs.animateNumbers);
   const grouping = prefs.localeGrouping;
   const [listFilter, setListFilter] = useState<"auto" | "runnable" | "hold" | "all">("auto");
@@ -24,6 +25,9 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
 
   const activeJob = jobs.find((j) => ACTIVE_STATES.has(j.state)) ?? null;
   const queuedJobs = jobs.filter((j) => j.state === "Queued");
+  const pausedJobs = jobs.filter((j) => j.state === "Paused");
+  const queuedIndexMap = new Map(queuedJobs.map((j, idx) => [j.id, idx]));
+  const pausedIndexMap = new Map(pausedJobs.map((j, idx) => [j.id, idx]));
   const onHoldJobs = jobs.filter((j) => !ACTIVE_STATES.has(j.state) && j.state !== "Queued");
   const runnableJobs = activeJob ? [activeJob, ...queuedJobs] : queuedJobs;
 
@@ -338,23 +342,77 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
         </div>
         <div className="queue-order-list">
           {pageItems.length > 0 ? (
-            pageItems.map((j, idx) => (
-              <button
-                key={j.id}
-                type="button"
-                className={`queue-order-row${selectedJobId === j.id ? " is-selected" : ""}`}
-                onClick={() => onSelectJob(j.id)}
-              >
-                <span className="queue-order-idx num">#{(safePage - 1) * PAGE_SIZE + idx + 1}</span>
-                <span className="cell-truncate" title={j.originalName}>
-                  {j.direction === "upload" ? "↑" : "↓"} {j.originalName}
-                </span>
-                <span className="status-badge" data-state={j.state}>
-                  {j.state}
-                </span>
-                <span className="num">{formatSize(Number(j.totalBytes), prefs)}</span>
-              </button>
-            ))
+            pageItems.map((j, idx) => {
+              const isQueued = j.state === "Queued";
+              const isPaused = j.state === "Paused";
+              const isReorderable = isQueued || isPaused;
+              const groupIdx = isQueued
+                ? (queuedIndexMap.get(j.id) ?? -1)
+                : isPaused
+                  ? (pausedIndexMap.get(j.id) ?? -1)
+                  : -1;
+              const groupLen = isQueued ? queuedJobs.length : isPaused ? pausedJobs.length : 0;
+              const isActive = ACTIVE_STATES.has(j.state) || j.state === "Pausing" || j.state === "Cancelling";
+              return (
+                <div
+                  key={j.id}
+                  className={`queue-order-row${selectedJobId === j.id ? " is-selected" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="queue-order-main"
+                    onClick={() => onSelectJob(j.id)}
+                  >
+                    <span className="queue-order-idx num">#{(safePage - 1) * PAGE_SIZE + idx + 1}</span>
+                    <span className="cell-truncate" title={j.originalName}>
+                      {j.direction === "upload" ? "↑" : "↓"} {j.originalName}
+                    </span>
+                    <span className="status-badge" data-state={j.state}>
+                      {j.state}
+                    </span>
+                    <span className="num">{formatSize(Number(j.totalBytes), prefs)}</span>
+                  </button>
+                  <div className="queue-order-actions">
+                    {isReorderable ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-compact"
+                          aria-label={`Move ${j.originalName} up`}
+                          disabled={groupIdx <= 0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMoveJob?.(j.id, -1);
+                          }}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-compact"
+                          aria-label={`Move ${j.originalName} down`}
+                          disabled={groupIdx < 0 || groupIdx >= groupLen - 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMoveJob?.(j.id, 1);
+                          }}
+                        >
+                          ↓
+                        </button>
+                      </>
+                    ) : isActive ? (
+                      <span
+                        className="muted"
+                        style={{ fontSize: "0.75rem" }}
+                        title="Active transfer cannot be reordered; pause it first"
+                      >
+                        Running
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })
           ) : (
             <p className="settings-note" style={{ margin: "8px 0" }}>
               No items in this view.
