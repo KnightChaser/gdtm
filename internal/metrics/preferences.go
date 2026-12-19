@@ -72,6 +72,7 @@ type Preferences struct {
 	UploadDestID          string       `json:"uploadDestId,omitempty"`
 	UploadDestPath        string       `json:"uploadDestPath,omitempty"`
 	UploadDestBreadcrumbs []Breadcrumb `json:"uploadDestBreadcrumbs,omitempty"`
+	AnimateNumbers        bool         `json:"animateNumbers,omitempty"`
 	Theme                 string       `json:"theme"` // "system", "light", "dark"
 }
 
