@@ -168,7 +168,7 @@ func (a *App) HealthCheck() string {
 func (a *App) AppInfo() AppInfo {
 	return AppInfo{
 		Name:    "gdtm — Google Drive Transfer Manager",
-		Version: "0.1.0",
+		Version: "1.0.0",
 		Status:  a.HealthCheck(),
 	}
 }
