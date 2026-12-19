@@ -51,6 +51,9 @@ export function App({ api = defaultBackend }: AppProps) {
   const [breadcrumbs, setBreadcrumbs] = useState<Array<{ id: string; name: string }>>([{ id: "root", name: "My Drive" }]);
   const [driveEntries, setDriveEntries] = useState<RemoteEntry[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [selectedTransferIds, setSelectedTransferIds] = useState<Set<string>>(new Set());
+  const [bulkConfirm, setBulkConfirm] = useState<{ action: "cancel" | "remove"; ids: string[]; label: string } | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
   const [historyPage, setHistoryPage] = useState(1);
   const [historyQuery, setHistoryQuery] = useState("");
@@ -181,6 +184,29 @@ export function App({ api = defaultBackend }: AppProps) {
     }
     prevJobStatesRef.current = next;
   }, [jobs, showToast]);
+
+  const executeBulkAction = async () => {
+    if (!bulkConfirm || bulkBusy) return;
+    setBulkBusy(true);
+    setActionError(null);
+    try {
+      if (bulkConfirm.action === "cancel") {
+        await api.cancelJobs(bulkConfirm.ids);
+        showToast(`Cancelled ${bulkConfirm.ids.length} transfer(s).`);
+      } else {
+        await api.removeJobs(bulkConfirm.ids);
+        for (const id of bulkConfirm.ids) forget(id);
+        showToast(`Removed ${bulkConfirm.ids.length} transfer(s).`);
+      }
+      setSelectedTransferIds(new Set());
+      setBulkConfirm(null);
+      await refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Bulk operation failed.");
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const handleCheckUpdates = async () => {
     setActionError(null);
@@ -739,10 +765,90 @@ export function App({ api = defaultBackend }: AppProps) {
           )}
 
           {activeJobs.length > 0 && (
-            <table className="queue-table">
-              <thead>
-                <tr>
-                  <th>File</th>
+            <>
+              <div className="queue-bulk-bar">
+                <div className="card-actions-group">
+                  {selectedTransferIds.size > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ids = activeJobs.filter((j) => selectedTransferIds.has(j.id)).map((j) => j.id);
+                          if (ids.length > 0) {
+                            setBulkConfirm({ action: "cancel", ids, label: `Cancel ${ids.length} selected transfer(s)?` });
+                          }
+                        }}
+                      >
+                        Cancel selected ({selectedTransferIds.size})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger"
+                        onClick={() => {
+                          const ids = activeJobs.filter((j) => selectedTransferIds.has(j.id)).map((j) => j.id);
+                          if (ids.length > 0) {
+                            setBulkConfirm({ action: "remove", ids, label: `Remove ${ids.length} selected transfer(s) from queue?` });
+                          }
+                        }}
+                      >
+                        Remove selected ({selectedTransferIds.size})
+                      </button>
+                      <button type="button" onClick={() => setSelectedTransferIds(new Set())}>
+                        Clear selection
+                      </button>
+                    </>
+                  ) : (
+                    <span className="settings-note" style={{ margin: 0 }}>
+                      Select transfers for bulk actions
+                    </span>
+                  )}
+                </div>
+                <div className="card-actions-group">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBulkConfirm({
+                        action: "cancel",
+                        ids: activeJobs.map((j) => j.id),
+                        label: `Cancel all ${activeJobs.length} active/queued transfer(s)?`
+                      })
+                    }
+                  >
+                    Cancel all
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-danger"
+                    onClick={() =>
+                      setBulkConfirm({
+                        action: "remove",
+                        ids: activeJobs.map((j) => j.id),
+                        label: `Clear all ${activeJobs.length} transfer(s) from queue?`
+                      })
+                    }
+                  >
+                    Clear queue
+                  </button>
+                </div>
+              </div>
+              <table className="queue-table">
+                <thead>
+                  <tr>
+                    <th className="col-check">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all transfers"
+                        checked={activeJobs.length > 0 && activeJobs.every((j) => selectedTransferIds.has(j.id))}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedTransferIds(new Set(activeJobs.map((j) => j.id)));
+                          } else {
+                            setSelectedTransferIds(new Set());
+                          }
+                        }}
+                      />
+                    </th>
+                    <th>File</th>
                   <th className="col-dir">Direction</th>
                   <th className="col-status">Status</th>
                   <th className="num col-progress">Progress</th>
@@ -754,6 +860,21 @@ export function App({ api = defaultBackend }: AppProps) {
               <tbody>
                 {activeJobs.map((j) => (
                   <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
+                    <td className="col-check" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${j.originalName}`}
+                        checked={selectedTransferIds.has(j.id)}
+                        onChange={(e) => {
+                          setSelectedTransferIds((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(j.id);
+                            else next.delete(j.id);
+                            return next;
+                          });
+                        }}
+                      />
+                    </td>
                     <td className="cell-truncate" title={j.originalName}>{j.originalName}</td>
                     <td>{j.direction}</td>
                     <td>
@@ -785,6 +906,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 ))}
               </tbody>
             </table>
+            </>
           )}
         </section>
       )}
@@ -1156,6 +1278,36 @@ export function App({ api = defaultBackend }: AppProps) {
         </div>
       )}
 
+      {bulkConfirm && (
+        <div className="modal-backdrop" onClick={() => !bulkBusy && setBulkConfirm(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong>{bulkConfirm.action === "cancel" ? "Confirm Bulk Cancel" : "Confirm Bulk Remove"}</strong>
+              <button type="button" disabled={bulkBusy} onClick={() => setBulkConfirm(null)}>
+                Close
+              </button>
+            </div>
+            <p className="settings-note">{bulkConfirm.label}</p>
+            <div className="toolbar" style={{ marginTop: 12, marginBottom: 0 }}>
+              <button type="button" disabled={bulkBusy} onClick={() => setBulkConfirm(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={bulkConfirm.action === "remove" ? "btn-danger" : "btn-primary"}
+                disabled={bulkBusy}
+                onClick={() => void executeBulkAction()}
+              >
+                {bulkBusy
+                  ? "Working..."
+                  : bulkConfirm.action === "cancel"
+                    ? "Confirm Cancel"
+                    : "Confirm Remove"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {confirmClearData && (
         <div className="modal-backdrop" onClick={() => !clearingData && setConfirmClearData(false)}>
           <aside

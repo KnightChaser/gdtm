@@ -54,6 +54,8 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     resumeJob: vi.fn().mockResolvedValue(undefined),
     cancelJob: vi.fn().mockResolvedValue(undefined),
     removeJob: vi.fn().mockResolvedValue(undefined),
+    cancelJobs: vi.fn().mockResolvedValue(undefined),
+    removeJobs: vi.fn().mockResolvedValue(undefined),
     getPreferences: vi.fn().mockResolvedValue({
       unitSystem: "iec",
       speedUnit: "mib_s",
@@ -450,6 +452,73 @@ describe("App", () => {
     const secondCell = document.querySelector(".queue-cell.is-front")!;
     fireEvent.click(secondCell);
     await waitFor(() => expect(screen.getByLabelText("Active transfer")).toBeTruthy());
+  });
+
+  it("supports multi-select bulk remove and Cancel all in Transfers", async () => {
+    const cancelJobs = vi.fn().mockResolvedValue(undefined);
+    const removeJobs = vi.fn().mockResolvedValue(undefined);
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      cancelJobs,
+      removeJobs,
+      listJobs: vi.fn().mockResolvedValue([
+        {
+          id: "b1",
+          revision: 1,
+          direction: "upload",
+          originalName: "one.bin",
+          localPath: "D:\\one.bin",
+          state: "Transferring",
+          totalBytes: "100",
+          confirmedBytes: "50",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "50%",
+          percentValue: 50,
+          fractionText: "50 / 100 B",
+          speedText: "10 B/s",
+          etaText: "00:00:05",
+          chunkSizeText: "100 B",
+          chunksText: "0 / 1",
+          currentChunkText: "1",
+          checkpointText: "—",
+          retryCount: 0
+        },
+        {
+          id: "b2",
+          revision: 1,
+          direction: "upload",
+          originalName: "two.bin",
+          localPath: "D:\\two.bin",
+          state: "Queued",
+          totalBytes: "100",
+          confirmedBytes: "0",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "0%",
+          percentValue: 0,
+          fractionText: "0 / 100 B",
+          speedText: "—",
+          etaText: "—",
+          chunkSizeText: "100 B",
+          chunksText: "0 / 1",
+          currentChunkText: "1",
+          checkpointText: "—",
+          retryCount: 0
+        }
+      ])
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByLabelText("Select all transfers")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("Select all transfers"));
+    fireEvent.click(screen.getByText("Remove selected (2)"));
+    fireEvent.click(screen.getByText("Confirm Remove"));
+    await waitFor(() => expect(removeJobs).toHaveBeenCalledWith(["b1", "b2"]));
+
+    fireEvent.click(screen.getByText("Cancel all"));
+    fireEvent.click(screen.getByText("Confirm Cancel"));
+    await waitFor(() => expect(cancelJobs).toHaveBeenCalledWith(["b1", "b2"]));
   });
 
   it("includes subfolder in saved path when setting upload destination from folder context menu", async () => {
