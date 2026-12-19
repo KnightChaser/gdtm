@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AuthStatus, Preferences, UpdateCheckResult } from "./types";
 
 const KIB = 1024;
@@ -16,6 +16,12 @@ function SpeedLimitInput({
   const [unit, setUnit] = useState<"kib" | "mib">(() =>
     bps > 0 && bps < MIB && bps % KIB === 0 ? "kib" : "mib"
   );
+  const userPickedRef = useRef(false);
+  useEffect(() => {
+    if (!userPickedRef.current && bps > 0) {
+      setUnit(bps < MIB && bps % KIB === 0 ? "kib" : "mib");
+    }
+  }, [bps]);
   const factor = unit === "kib" ? KIB : MIB;
   const displayVal = bps > 0 ? String(Number((bps / factor).toFixed(3))) : "0";
 
@@ -38,6 +44,7 @@ function SpeedLimitInput({
           value={unit}
           onChange={(e) => {
             const nextUnit = e.target.value as "kib" | "mib";
+            userPickedRef.current = true;
             setUnit(nextUnit);
           }}
         >
