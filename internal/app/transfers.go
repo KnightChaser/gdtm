@@ -292,54 +292,112 @@ func (a *App) RemoveJob(id string) error {
 	return a.runCommand(id, a.removeJob)
 }
 
-// CancelJobs cancels multiple jobs, ordering non-active (Queued/Paused) jobs before
-// any currently running job so cancelling an active worker cannot start a queued sibling.
+// PauseAllJobs pauses all queued and active transfers in a single batch.
+func (a *App) PauseAllJobs() error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	ctx := context.Background()
+	return a.manager.PauseAll(ctx, func(ids []transfer.JobID) error {
+		return a.store.BatchUpdateJobState(ctx, ids, transfer.StatePaused)
+	})
+}
+
+// ResumeAllJobs resumes all paused transfers in a single batch.
+func (a *App) ResumeAllJobs() error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	ctx := context.Background()
+	all, err := a.store.ListJobs(ctx)
+	if err != nil {
+		return err
+	}
+	pausedIDs := make([]transfer.JobID, 0)
+	for _, j := range all {
+		if j.State == transfer.StatePaused {
+			pausedIDs = append(pausedIDs, j.ID)
+		}
+	}
+	return a.manager.ResumeAll(ctx, pausedIDs, func(ids []transfer.JobID) error {
+		return a.store.BatchUpdateJobState(ctx, ids, transfer.StateQueued)
+	})
+}
+
+// CancelJobs cancels multiple jobs in a single SQLite transaction. Requires all transfers to be paused first.
 func (a *App) CancelJobs(ids []string) error {
-	var errs error
-	for _, id := range a.orderForBulkStop(ids) {
-		if err := a.CancelJob(id); err != nil && !errors.Is(err, transfer.ErrInvalidTransition) {
-			errs = errors.Join(errs, err)
-		}
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
 	}
-	return errs
+	defer a.transfers.Done()
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	if a.manager.HasRunnable() {
+		return errors.New("pause all transfers before running bulk cancel or clear queue")
+	}
+	jobIDs := dedupeJobIDs(ids)
+	if len(jobIDs) == 0 {
+		return nil
+	}
+	ctx := context.Background()
+	a.cancelMu.Lock()
+	defer a.cancelMu.Unlock()
+	return a.manager.CancelBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
+		return a.store.BatchUpdateJobState(ctx, batch, transfer.StateCancelled)
+	})
 }
 
-// RemoveJobs cancels and removes multiple jobs, ordering non-active jobs before active ones.
+// RemoveJobs removes multiple jobs in a single SQLite transaction. Requires all transfers to be paused first.
 func (a *App) RemoveJobs(ids []string) error {
-	var errs error
-	for _, id := range a.orderForBulkStop(ids) {
-		if err := a.RemoveJob(id); err != nil && !errors.Is(err, transfer.ErrInvalidTransition) {
-			errs = errors.Join(errs, err)
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+	if a.manager == nil || a.store == nil {
+		return errors.New("transfer manager not initialized")
+	}
+	if a.manager.HasRunnable() {
+		return errors.New("pause all transfers before running bulk cancel or clear queue")
+	}
+	jobIDs := dedupeJobIDs(ids)
+	if len(jobIDs) == 0 {
+		return nil
+	}
+	ctx := context.Background()
+	a.cancelMu.Lock()
+	defer a.cancelMu.Unlock()
+	for _, id := range jobIDs {
+		if j, err := a.store.GetJob(ctx, id); err == nil {
+			if j.Direction == transfer.DirectionDownload && j.State != transfer.StateCompleted && j.PartPath != "" {
+				_ = os.Remove(j.PartPath)
+			}
 		}
 	}
-	return errs
+	return a.manager.RemoveBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
+		return a.store.BatchDeleteJobs(ctx, batch)
+	})
 }
 
-func (a *App) orderForBulkStop(ids []string) []string {
+func dedupeJobIDs(ids []string) []transfer.JobID {
 	seen := make(map[string]bool, len(ids))
-	nonActive := make([]string, 0, len(ids))
-	active := make([]string, 0, 1)
+	out := make([]transfer.JobID, 0, len(ids))
 	for _, id := range ids {
 		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
-		var isActive bool
-		if a.manager != nil {
-			if j, ok := a.manager.GetJob(transfer.JobID(id)); ok {
-				switch j.State {
-				case transfer.StateTransferring, transfer.StatePreparing, transfer.StateVerifying, transfer.StateRetryWaiting:
-					isActive = true
-				}
-			}
-		}
-		if isActive {
-			active = append(active, id)
-		} else {
-			nonActive = append(nonActive, id)
-		}
+		out = append(out, transfer.JobID(id))
 	}
-	return append(nonActive, active...)
+	return out
 }
 
 func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {

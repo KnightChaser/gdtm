@@ -371,6 +371,175 @@ func (m *Manager) GetJob(id JobID) (*Job, bool) {
 	return &cp, true
 }
 
+// HasRunnable reports whether any job is currently active or queued.
+func (m *Manager) HasRunnable() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.active != nil || len(m.queue) > 0
+}
+
+// PauseAll pauses all queued jobs in a single batch and cancels the active worker if running.
+func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) error {
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return ErrInvalidTransition
+	}
+	queuedSet := make(map[JobID]bool, len(m.queue))
+	queuedIDs := make([]JobID, 0, len(m.queue))
+	for _, qid := range m.queue {
+		if !queuedSet[qid] {
+			queuedSet[qid] = true
+			queuedIDs = append(queuedIDs, qid)
+		}
+	}
+	for id, j := range m.jobs {
+		if j.State == StateQueued && !queuedSet[id] {
+			queuedSet[id] = true
+			queuedIDs = append(queuedIDs, id)
+		}
+	}
+	m.queue = nil
+	if len(queuedIDs) > 0 && batchPause != nil {
+		if err := batchPause(queuedIDs); err != nil {
+			m.mu.Unlock()
+			return errors.Join(ErrRecoveryRequired, err)
+		}
+	}
+	for _, id := range queuedIDs {
+		if j, ok := m.jobs[id]; ok {
+			j.State = StatePaused
+			j.ErrorCategory = ""
+			j.SanitizedError = ""
+			m.snapshotLocked(j)
+		}
+	}
+	r := m.active
+	if r == nil {
+		m.unlockAndDeliver()
+		return nil
+	}
+	j, err := m.loadLocked(ctx, r.id)
+	if err != nil {
+		m.unlockAndDeliver()
+		return err
+	}
+	if j.State != StatePausing && CanTransition(j.State, StatePausing) {
+		if err := m.setLocked(ctx, j, StatePausing, "", ""); err != nil {
+			m.unlockAndDeliver()
+			return err
+		}
+	}
+	m.snapshotLocked(j)
+	m.unlockAndDeliver()
+	r.cancel()
+	select {
+	case <-r.done:
+		return r.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ResumeAll transitions paused jobs back to Queued in a single batch and wakes the worker.
+func (m *Manager) ResumeAll(ctx context.Context, pausedIDs []JobID, batchResume func([]JobID) error) error {
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return ErrInvalidTransition
+	}
+	validIDs := make([]JobID, 0, len(pausedIDs))
+	validJobs := make([]*Job, 0, len(pausedIDs))
+	acctChecked := false
+	for _, id := range pausedIDs {
+		j, err := m.loadLocked(ctx, id)
+		if err != nil || j.State != StatePaused {
+			continue
+		}
+		if m.validate != nil && !acctChecked {
+			if err := m.validate(ctx, j.AccountID); err != nil {
+				m.mu.Unlock()
+				return err
+			}
+			acctChecked = true
+		}
+		validIDs = append(validIDs, id)
+		validJobs = append(validJobs, j)
+	}
+	if len(validIDs) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	if batchResume != nil {
+		if err := batchResume(validIDs); err != nil {
+			m.mu.Unlock()
+			return errors.Join(ErrRecoveryRequired, err)
+		}
+	}
+	for _, j := range validJobs {
+		j.State = StateQueued
+		j.ErrorCategory = ""
+		j.SanitizedError = ""
+		m.jobs[j.ID] = j
+		m.queue = append(m.queue, j.ID)
+		m.snapshotLocked(j)
+	}
+	m.signal()
+	m.unlockAndDeliver()
+	return nil
+}
+
+// CancelBatch cancels multiple non-running jobs in one transaction. Requires no active/queued jobs.
+func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]JobID) error) error {
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return ErrInvalidTransition
+	}
+	if m.active != nil || len(m.queue) > 0 {
+		m.mu.Unlock()
+		return errors.New("pause all active transfers before bulk cancel")
+	}
+	if commit != nil {
+		if err := commit(ids); err != nil {
+			m.mu.Unlock()
+			return errors.Join(ErrRecoveryRequired, err)
+		}
+	}
+	for _, id := range ids {
+		if j, ok := m.jobs[id]; ok {
+			j.State = StateCancelled
+			m.snapshotLocked(j)
+		}
+	}
+	m.unlockAndDeliver()
+	return nil
+}
+
+// RemoveBatch removes multiple non-running jobs in one transaction. Requires no active/queued jobs.
+func (m *Manager) RemoveBatch(ctx context.Context, ids []JobID, commit func([]JobID) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return ErrInvalidTransition
+	}
+	if m.active != nil || len(m.queue) > 0 {
+		return errors.New("pause all active transfers before bulk remove")
+	}
+	if commit != nil {
+		if err := commit(ids); err != nil {
+			return errors.Join(ErrRecoveryRequired, err)
+		}
+	}
+	delSet := make(map[JobID]bool, len(ids))
+	for _, id := range ids {
+		delSet[id] = true
+		delete(m.jobs, id)
+	}
+	m.events = slices.DeleteFunc(m.events, func(s TelemetrySnapshot) bool { return delSet[s.JobID] })
+	return nil
+}
+
 func (m *Manager) Shutdown() {
 	m.shutdown.Do(func() {
 		m.mu.Lock()

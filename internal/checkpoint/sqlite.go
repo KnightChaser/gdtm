@@ -495,6 +495,51 @@ func (s *SQLiteStore) DeleteSecret(ctx context.Context, key string) error {
 	})
 }
 
+// BatchUpdateJobState transitions multiple jobs to target state in a single SQLite transaction.
+func (s *SQLiteStore) BatchUpdateJobState(ctx context.Context, ids []transfer.JobID, to transfer.State) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	now := time.Now().UTC().UnixNano()
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `
+			UPDATE jobs
+			SET state = ?, error_category = '', sanitized_error = '', updated_at = ?
+			WHERE id = ?;
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, id := range ids {
+			if _, err := stmt.ExecContext(ctx, string(to), now, string(id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// BatchDeleteJobs deletes multiple jobs in a single SQLite transaction.
+func (s *SQLiteStore) BatchDeleteJobs(ctx context.Context, ids []transfer.JobID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `DELETE FROM jobs WHERE id = ?;`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, id := range ids {
+			if _, err := stmt.ExecContext(ctx, string(id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
