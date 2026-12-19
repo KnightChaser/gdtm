@@ -23,7 +23,7 @@ type SpeedUnit string
 const (
 	SpeedBs   SpeedUnit = "b_s"
 	SpeedKiBs SpeedUnit = "kib_s"
-	SpeedMiBs UnitSpeed = "mib_s"
+	SpeedMiBs SpeedUnit = "mib_s"
 	SpeedGiBs SpeedUnit = "gib_s"
 	SpeedKBs  SpeedUnit = "kb_s"
 	SpeedMBs  SpeedUnit = "mb_s"
@@ -32,9 +32,6 @@ const (
 	SpeedMbps SpeedUnit = "mbps"
 	SpeedGbps SpeedUnit = "gbps"
 )
-
-// UnitSpeed is an alias for SpeedUnit.
-type UnitSpeed = SpeedUnit
 
 // SizeUnit selects automatic or fixed byte-size display units.
 type SizeUnit string
