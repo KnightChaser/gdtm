@@ -95,7 +95,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		speedText := "—"
 		etaText := "—"
 		if h.BytesPerSec > 0 {
-			speedText = metrics.FormatSpeed(h.BytesPerSec, p.SpeedUnit, p.SpeedPrecision)
+			speedText = metrics.FormatSpeedWithGrouping(h.BytesPerSec, p.SpeedUnit, p.SpeedPrecision, p.LocaleGrouping)
 			etaText = metrics.FormatETA(h.TotalBytes-h.ProcessedBytes, h.BytesPerSec, p.ETAFormat)
 		}
 		doneHash := h.TotalBytes > 0 && h.ProcessedBytes >= h.TotalBytes
@@ -105,7 +105,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 			TotalBytes:     fmt.Sprintf("%d", h.TotalBytes),
 			PercentText:    metrics.FormatPercent(h.ProcessedBytes, h.TotalBytes, doneHash, p.PercentPrecision),
 			PercentValue:   metrics.PercentValue(h.ProcessedBytes, h.TotalBytes, doneHash, p.PercentPrecision),
-			FractionText:   metrics.FormatFraction(h.ProcessedBytes, h.TotalBytes, p.UnitSystem, p.BytePrecision),
+			FractionText:   metrics.FormatFractionWithOptions(h.ProcessedBytes, h.TotalBytes, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping),
 			SpeedText:      speedText,
 			ETAText:        etaText,
 		}
@@ -179,9 +179,9 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		PercentText:         metrics.FormatPercent(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
 		PercentValue:        metrics.PercentValue(j.ConfirmedOffset, j.TotalBytes, completed, p.PercentPrecision),
 		InFlightBytes:       live.InFlightBytes,
-		ActivityText:        metrics.FormatSize(live.InFlightBytes, p.UnitSystem, p.BytePrecision),
+		ActivityText:        metrics.FormatSizeWithOptions(live.InFlightBytes, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping),
 		ChunkBytes:          chunkBytes,
-		ChunkTotalText:      metrics.FormatSize(chunkBytes, p.UnitSystem, p.BytePrecision),
+		ChunkTotalText:      metrics.FormatSizeWithOptions(chunkBytes, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping),
 		Hash:                hashView,
 		CanPause:            flags.Pause,
 		CanResume:           flags.Resume,
@@ -198,7 +198,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		ETASeconds:          etaSeconds,
 		ElapsedText:         elapsedText,
 		FinishAtText:        finishAtText,
-		ChunkSizeText:       metrics.FormatSize(j.ChunkSize, p.UnitSystem, 0),
+		ChunkSizeText:       metrics.FormatSizeWithOptions(j.ChunkSize, p.UnitSystem, metrics.SizeAuto, 0, p.LocaleGrouping),
 		ChunksText:          fmt.Sprintf("%d / %d", metrics.CompletedChunks(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize), metrics.TotalChunks(j.TotalBytes, j.ChunkSize)),
 		CurrentChunkText:    metrics.CurrentChunk(j.ConfirmedOffset, j.TotalBytes, j.ChunkSize, completed),
 		CheckpointText:      cpText,
