@@ -149,5 +149,8 @@ export interface Preferences {
   chunkSizeBytes: number;
   uploadLimitBps?: number;
   downloadLimitBps?: number;
+  uploadDestId?: string;
+  uploadDestPath?: string;
+  uploadDestBreadcrumbs?: Array<{ id: string; name: string }>;
   theme: "system" | "light" | "dark";
 }

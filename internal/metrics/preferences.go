@@ -50,20 +50,29 @@ const (
 	SizeGB   SizeUnit = "gb"
 )
 
+// Breadcrumb identifies a folder in the Drive navigation path.
+type Breadcrumb struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // Preferences stores user display and transfer configuration (§3.3).
 type Preferences struct {
-	UnitSystem       UnitSystem `json:"unitSystem"`
-	SizeUnit         SizeUnit   `json:"sizeUnit"`
-	SpeedUnit        SpeedUnit  `json:"speedUnit"`
-	PercentPrecision int        `json:"percentPrecision"` // 0..6, default 2
-	BytePrecision    int        `json:"bytePrecision"`    // 0..4, default 2
-	SpeedPrecision   int        `json:"speedPrecision"`   // 0..4, default 2
-	LocaleGrouping   bool       `json:"localeGrouping"`
-	ETAFormat        string     `json:"etaFormat"`      // "hhmmss" or "compact"
-	ChunkSizeBytes   int64      `json:"chunkSizeBytes"` // default 64 MiB
-	UploadLimitBPS   int64      `json:"uploadLimitBps,omitempty"`
-	DownloadLimitBPS int64      `json:"downloadLimitBps,omitempty"`
-	Theme            string     `json:"theme"`          // "system", "light", "dark"
+	UnitSystem            UnitSystem   `json:"unitSystem"`
+	SizeUnit              SizeUnit     `json:"sizeUnit"`
+	SpeedUnit             SpeedUnit    `json:"speedUnit"`
+	PercentPrecision      int          `json:"percentPrecision"` // 0..6, default 2
+	BytePrecision         int          `json:"bytePrecision"`    // 0..4, default 2
+	SpeedPrecision        int          `json:"speedPrecision"`   // 0..4, default 2
+	LocaleGrouping        bool         `json:"localeGrouping"`
+	ETAFormat             string       `json:"etaFormat"`      // "hhmmss" or "compact"
+	ChunkSizeBytes        int64        `json:"chunkSizeBytes"` // default 64 MiB
+	UploadLimitBPS        int64        `json:"uploadLimitBps,omitempty"`
+	DownloadLimitBPS      int64        `json:"downloadLimitBps,omitempty"`
+	UploadDestID          string       `json:"uploadDestId,omitempty"`
+	UploadDestPath        string       `json:"uploadDestPath,omitempty"`
+	UploadDestBreadcrumbs []Breadcrumb `json:"uploadDestBreadcrumbs,omitempty"`
+	Theme                 string       `json:"theme"` // "system", "light", "dark"
 }
 
 // DefaultPreferences returns the §3.3 default preferences.

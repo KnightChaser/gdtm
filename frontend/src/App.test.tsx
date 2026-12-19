@@ -235,4 +235,39 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByAltText("beta.jpg")).toBeNull());
   });
+
+  it("auto-navigates to saved upload destination on startup and falls back to root on failure", async () => {
+    const listDriveFolder = vi.fn().mockImplementation((folderID: string) => {
+      if (folderID === "folder-99") {
+        return Promise.reject(new Error("not found"));
+      }
+      return Promise.resolve({ entries: [], nextPageToken: "" });
+    });
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      getPreferences: vi.fn().mockResolvedValue({
+        unitSystem: "iec",
+        speedUnit: "mib_s",
+        percentPrecision: 2,
+        bytePrecision: 2,
+        speedPrecision: 2,
+        localeGrouping: true,
+        etaFormat: "hhmmss",
+        chunkSizeBytes: 64 * 1024 * 1024,
+        uploadDestId: "folder-99",
+        uploadDestPath: "My Drive / Projects",
+        uploadDestBreadcrumbs: [
+          { id: "root", name: "My Drive" },
+          { id: "folder-99", name: "Projects" }
+        ],
+        theme: "system"
+      }),
+      listDriveFolder
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(listDriveFolder).toHaveBeenCalledWith("folder-99", ""));
+    await waitFor(() => expect(listDriveFolder).toHaveBeenCalledWith("root", ""));
+    await waitFor(() => expect(screen.getByText("Destination: My Drive")).toBeTruthy());
+  });
 });

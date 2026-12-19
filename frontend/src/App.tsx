@@ -108,6 +108,24 @@ export function App({ api = defaultBackend }: AppProps) {
         setSavedPrefs(preferences);
         if (info?.version) setAppVersion(info.version);
         setLifetimeStats(stats);
+        if (preferences.uploadDestId && preferences.uploadDestId !== "root") {
+          const restoredCrumbs = preferences.uploadDestBreadcrumbs?.length
+            ? preferences.uploadDestBreadcrumbs
+            : [
+                { id: "root", name: "My Drive" },
+                { id: preferences.uploadDestId, name: preferences.uploadDestPath || "Saved folder" }
+              ];
+          const fullPath = preferences.uploadDestPath || restoredCrumbs.map((b) => b.name).join(" / ");
+          setBreadcrumbs(restoredCrumbs);
+          setDestFolder({
+            id: preferences.uploadDestId,
+            name: restoredCrumbs[restoredCrumbs.length - 1].name,
+            fullPath
+          });
+          if (status.connected) {
+            void loadDrive(preferences.uploadDestId, true);
+          }
+        }
       })
       .catch(() => {
         if (active) setLoadError("Could not load account or preferences.");
@@ -181,16 +199,29 @@ export function App({ api = defaultBackend }: AppProps) {
   };
 
   const loadDrive = useCallback(
-    async (folderID: string) => {
+    async (folderID: string, fallbackToRoot = false) => {
       try {
         const res = await api.listDriveFolder(folderID, "");
         setDriveEntries(res.entries);
         setLoadError(null);
       } catch {
+        if (fallbackToRoot && folderID !== "root") {
+          setDestFolder({ id: "root", name: "My Drive", fullPath: "My Drive" });
+          setBreadcrumbs([{ id: "root", name: "My Drive" }]);
+          showToast("Saved destination folder unavailable; reverted to My Drive.", "warn");
+          try {
+            const rootRes = await api.listDriveFolder("root", "");
+            setDriveEntries(rootRes.entries);
+            setLoadError(null);
+            return;
+          } catch {
+            // Fall through to actionError below.
+          }
+        }
         setActionError("Could not load this folder.");
       }
     },
-    [api]
+    [api, showToast]
   );
 
   const handleUploadFiles = async () => {
@@ -485,7 +516,7 @@ export function App({ api = defaultBackend }: AppProps) {
           className={tab === "drive" ? "active" : ""}
           onClick={() => {
             setTab("drive");
-            if (auth.connected) void loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
+            if (auth.connected) void loadDrive(breadcrumbs[breadcrumbs.length - 1].id, true);
           }}
         >
           Google Drive
@@ -540,7 +571,7 @@ export function App({ api = defaultBackend }: AppProps) {
               title={`Destination: ${destFolder.fullPath}`}
               onClick={() => {
                 setTab("drive");
-                if (auth.connected) void loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
+                if (auth.connected) void loadDrive(breadcrumbs[breadcrumbs.length - 1].id, true);
               }}
             >
               Destination: {destFolder.fullPath}
@@ -711,6 +742,17 @@ export function App({ api = defaultBackend }: AppProps) {
               id: cur.id,
               name: cur.name,
               fullPath
+            });
+            const nextPrefs: Preferences = {
+              ...savedPrefs,
+              uploadDestId: cur.id,
+              uploadDestPath: fullPath,
+              uploadDestBreadcrumbs: breadcrumbs
+            };
+            setSavedPrefs(nextPrefs);
+            setDraft((prev) => (prev ? { ...prev, uploadDestId: cur.id, uploadDestPath: fullPath, uploadDestBreadcrumbs: breadcrumbs } : null));
+            void api.savePreferences(nextPrefs).catch(() => {
+              setActionError("Could not persist upload destination.");
             });
             showToast(`Upload destination set to ${fullPath}`);
           }}
