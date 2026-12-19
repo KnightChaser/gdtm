@@ -43,3 +43,18 @@ func TestFinalizePartFileNoOverwrite(t *testing.T) {
 		t.Fatalf("FinalizePartFile(allowReplace=false) = %v, want ErrTargetExists", err)
 	}
 }
+
+func TestUniqueTargetPath(t *testing.T) {
+	dir := t.TempDir()
+	p, name, err := UniqueTargetPath(dir, "photo.jpeg")
+	if err != nil || name != "photo.jpeg" || p == "" {
+		t.Fatalf("expected unchanged photo.jpeg, got %q %q %v", p, name, err)
+	}
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	_, name2, err := UniqueTargetPath(dir, "photo.jpeg")
+	if err != nil || name2 != "photo (1).jpeg" {
+		t.Fatalf("expected photo (1).jpeg, got %q %v", name2, err)
+	}
+}

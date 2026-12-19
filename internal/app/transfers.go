@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
@@ -66,8 +68,42 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 	return a.toJobView(job), nil
 }
 
+// DownloadConflict describes whether a download target file already exists locally.
+type DownloadConflict struct {
+	Exists        bool   `json:"exists"`
+	TargetPath    string `json:"targetPath"`
+	SuggestedName string `json:"suggestedName,omitempty"`
+}
+
+// CheckDownloadConflict checks whether fileName already exists in destDir and suggests a unique name.
+func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict, error) {
+	targetPath, err := platform.SafeTargetPath(destDir, fileName)
+	if err != nil {
+		return DownloadConflict{}, err
+	}
+	if _, err := os.Stat(targetPath); errors.Is(err, os.ErrNotExist) {
+		return DownloadConflict{Exists: false, TargetPath: targetPath}, nil
+	} else if err != nil {
+		return DownloadConflict{}, err
+	}
+	_, suggested, err := platform.UniqueTargetPath(destDir, fileName)
+	if err != nil {
+		return DownloadConflict{}, err
+	}
+	return DownloadConflict{
+		Exists:        true,
+		TargetPath:    targetPath,
+		SuggestedName: suggested,
+	}, nil
+}
+
 // EnqueueDownload queues a remote Drive file for download into destDir.
 func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
+	return a.EnqueueDownloadWithPolicy(remoteFileID, destDir, "", "")
+}
+
+// EnqueueDownloadWithPolicy enqueues a download with an explicit conflict policy ("", "replace", or "rename").
+func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, customName string) (JobView, error) {
 	if !a.beginTransfer() {
 		return JobView{}, transfer.ErrInvalidTransition
 	}
@@ -87,9 +123,35 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 	if meta.UnsupportedReason != "" {
 		return JobView{}, errors.New(meta.UnsupportedReason)
 	}
-	targetPath, err := platform.SafeTargetPath(destDir, meta.Name)
-	if err != nil {
-		return JobView{}, err
+	finalName := meta.Name
+	var targetPath string
+	switch conflictPolicy {
+	case "rename":
+		trimmed := strings.TrimSpace(customName)
+		if trimmed != "" {
+			p, err := platform.SafeTargetPath(destDir, trimmed)
+			if err != nil {
+				return JobView{}, err
+			}
+			if _, err := os.Stat(p); err == nil {
+				return JobView{}, fmt.Errorf("%w: %s", platform.ErrTargetExists, trimmed)
+			}
+			targetPath = p
+			finalName = trimmed
+		} else {
+			p, unique, err := platform.UniqueTargetPath(destDir, meta.Name)
+			if err != nil {
+				return JobView{}, err
+			}
+			targetPath = p
+			finalName = unique
+		}
+	default:
+		p, err := platform.SafeTargetPath(destDir, meta.Name)
+		if err != nil {
+			return JobView{}, err
+		}
+		targetPath = p
 	}
 	if err := platform.CheckDestinationSpace(destDir, meta.Size); err != nil {
 		return JobView{}, err
@@ -100,6 +162,14 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 	a.mu.Unlock()
 
 	id := transfer.JobID(uuid.NewString())
+	if conflictPolicy == "replace" {
+		a.mu.Lock()
+		if a.replaceJobs == nil {
+			a.replaceJobs = make(map[transfer.JobID]bool)
+		}
+		a.replaceJobs[id] = true
+		a.mu.Unlock()
+	}
 	now := time.Now().UTC()
 	job := &transfer.Job{
 		ID:            id,
@@ -109,7 +179,7 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 		PartPath:      platform.PartFilePath(targetPath, string(id)),
 		RemoteFileID:  meta.ID,
 		RemoteVersion: meta.Version,
-		OriginalName:  meta.Name,
+		OriginalName:  finalName,
 		MimeType:      meta.MimeType,
 		TotalBytes:    meta.Size,
 		ChunkSize:     chunkSize,
@@ -290,7 +360,10 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 		return errors.Join(err, store.checkpointErr)
 	}
 	dl := transfer.NewDownloader(store, a.downloadClient)
-	return dl.RunDownload(ctx, job.ID, false)
+	a.mu.Lock()
+	allowReplace := a.replaceJobs[job.ID]
+	a.mu.Unlock()
+	return dl.RunDownload(ctx, job.ID, allowReplace)
 }
 
 func (s fileSource) Validate() error {

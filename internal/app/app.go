@@ -65,6 +65,7 @@ type App struct {
 	windowTitle      string
 	stats            persistedStats
 	countedCompleted map[transfer.JobID]bool
+	replaceJobs      map[transfer.JobID]bool
 	initErr          string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.

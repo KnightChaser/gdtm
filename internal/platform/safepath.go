@@ -75,6 +75,31 @@ func SafeTargetPath(destDir, remoteName string) (string, error) {
 	return target, nil
 }
 
+// UniqueTargetPath returns a non-conflicting target path and filename in destDir
+// by appending " (1)", " (2)", ... before the file extension when needed.
+func UniqueTargetPath(destDir, remoteName string) (string, string, error) {
+	target, err := SafeTargetPath(destDir, remoteName)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+		return target, remoteName, nil
+	}
+	ext := filepath.Ext(remoteName)
+	stem := strings.TrimSuffix(remoteName, ext)
+	for i := 1; i < 10000; i++ {
+		candidateName := fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		candidatePath, err := SafeTargetPath(destDir, candidateName)
+		if err != nil {
+			return "", "", err
+		}
+		if _, err := os.Stat(candidatePath); errors.Is(err, os.ErrNotExist) {
+			return candidatePath, candidateName, nil
+		}
+	}
+	return "", "", fmt.Errorf("%w: could not find unique filename for %q", ErrTargetExists, remoteName)
+}
+
 // PartFilePath returns a same-directory unique .part path for targetPath.
 func PartFilePath(targetPath, jobID string) string {
 	return fmt.Sprintf("%s.%s.part", targetPath, jobID)
