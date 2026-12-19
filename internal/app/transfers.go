@@ -292,6 +292,56 @@ func (a *App) RemoveJob(id string) error {
 	return a.runCommand(id, a.removeJob)
 }
 
+// CancelJobs cancels multiple jobs, ordering non-active (Queued/Paused) jobs before
+// any currently running job so cancelling an active worker cannot start a queued sibling.
+func (a *App) CancelJobs(ids []string) error {
+	var errs error
+	for _, id := range a.orderForBulkStop(ids) {
+		if err := a.CancelJob(id); err != nil && !errors.Is(err, transfer.ErrInvalidTransition) {
+			errs = errors.Join(errs, err)
+		}
+	}
+	return errs
+}
+
+// RemoveJobs cancels and removes multiple jobs, ordering non-active jobs before active ones.
+func (a *App) RemoveJobs(ids []string) error {
+	var errs error
+	for _, id := range a.orderForBulkStop(ids) {
+		if err := a.RemoveJob(id); err != nil && !errors.Is(err, transfer.ErrInvalidTransition) {
+			errs = errors.Join(errs, err)
+		}
+	}
+	return errs
+}
+
+func (a *App) orderForBulkStop(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	nonActive := make([]string, 0, len(ids))
+	active := make([]string, 0, 1)
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		var isActive bool
+		if a.manager != nil {
+			if j, ok := a.manager.GetJob(transfer.JobID(id)); ok {
+				switch j.State {
+				case transfer.StateTransferring, transfer.StatePreparing, transfer.StateVerifying, transfer.StateRetryWaiting:
+					isActive = true
+				}
+			}
+		}
+		if isActive {
+			active = append(active, id)
+		} else {
+			nonActive = append(nonActive, id)
+		}
+	}
+	return append(nonActive, active...)
+}
+
 func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {
 	a.cancelMu.Lock()
 	defer a.cancelMu.Unlock()
