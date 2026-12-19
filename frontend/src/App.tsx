@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DriveBrowser } from "./DriveBrowser";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
 import { SettingsPanel } from "./SettingsPanel";
+import { SpeedGraph, type SpeedSample } from "./SpeedGraph";
 import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
 import { AuthStatus, JobView, Preferences, RemoteEntry } from "./types";
 
-type Tab = "transfers" | "drive" | "history" | "settings";
+type Tab = "transfers" | "drive" | "history" | "speed" | "settings";
 
 interface AppProps {
   api?: BackendAPI;
@@ -50,7 +51,8 @@ export function App({ api = defaultBackend }: AppProps) {
   const [toast, setToast] = useState<{ message: string; kind: "info" | "warn" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const prevJobStatesRef = useRef<Record<string, string>>({});
-  const [speedHistory, setSpeedHistory] = useState<number[]>([]);
+  const [globalSpeedSamples, setGlobalSpeedSamples] = useState<SpeedSample[]>([]);
+  const activeJobsRef = useRef<JobView[]>([]);
 
   const showToast = useCallback((message: string, kind: "info" | "warn" = "info") => {
     setToast({ message, kind });
@@ -236,6 +238,25 @@ export function App({ api = defaultBackend }: AppProps) {
   }
 
   const activeJobs = jobs.filter((j) => j.state !== "Completed" && j.state !== "Cancelled");
+  activeJobsRef.current = activeJobs;
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      let up = 0;
+      let down = 0;
+      for (const j of activeJobsRef.current) {
+        if (j.state !== "Transferring") continue;
+        const bps = typeof j.speedBps === "number" ? j.speedBps : 0;
+        if (j.direction === "upload") up += bps;
+        else if (j.direction === "download") down += bps;
+      }
+      setGlobalSpeedSamples((prev) => {
+        const next = [...prev, { t: Date.now(), up, down }];
+        return next.length > 10800 ? next.slice(next.length - 10800) : next;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
   const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled").slice().reverse();
   const HISTORY_PAGE_SIZE = 20;
   const totalHistoryPages = Math.max(1, Math.ceil(historyJobs.length / HISTORY_PAGE_SIZE));
@@ -245,19 +266,6 @@ export function App({ api = defaultBackend }: AppProps) {
     safeHistoryPage * HISTORY_PAGE_SIZE
   );
   const primaryJob = primaryTransfer(activeJobs);
-  const primaryJobId = primaryJob?.id;
-  const primaryJobState = primaryJob?.state;
-  const primaryJobSpeedBps = primaryJob?.speedBps;
-
-  useEffect(() => {
-    if (!primaryJobId || primaryJobState !== "Transferring") {
-      setSpeedHistory([]);
-      return;
-    }
-    if (typeof primaryJobSpeedBps === "number" && primaryJobSpeedBps >= 0) {
-      setSpeedHistory((prev) => [...prev.slice(-39), primaryJobSpeedBps]);
-    }
-  }, [primaryJobId, primaryJobState, primaryJobSpeedBps]);
   const inspectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
 
   useEffect(() => {
@@ -351,6 +359,9 @@ export function App({ api = defaultBackend }: AppProps) {
         </button>
         <button type="button" className={tab === "history" ? "active" : ""} onClick={() => setTab("history")}>
           History {historyJobs.length > 0 && <span className="tab-count">{historyJobs.length}</span>}
+        </button>
+        <button type="button" className={tab === "speed" ? "active" : ""} onClick={() => setTab("speed")}>
+          Speed
         </button>
       </nav>
 
@@ -476,9 +487,6 @@ export function App({ api = defaultBackend }: AppProps) {
                   <div className="num">{primaryJob.checkpointText}</div>
                 </div>
               </div>
-              {primaryJob.state === "Transferring" && speedHistory.length >= 2 && (
-                <SpeedSparkline samples={speedHistory} />
-              )}
               {primaryJob.verificationResult && <p>Verification: {verificationText(primaryJob)}</p>}
               {primaryJob.sessionWarning && <div className="banner warn" role="alert">{primaryJob.sessionWarning}</div>}
               {primaryJob.sanitizedError && <p role="alert">{primaryJob.sanitizedError}</p>}
@@ -651,6 +659,14 @@ export function App({ api = defaultBackend }: AppProps) {
         </section>
       )}
 
+      {tab === "speed" && (
+        <SpeedGraph
+          samples={globalSpeedSamples}
+          speedUnit={prefs.speedUnit}
+          speedPrecision={prefs.speedPrecision}
+        />
+      )}
+
       {tab === "settings" && (
         <SettingsPanel
           auth={auth}
@@ -820,26 +836,6 @@ export function App({ api = defaultBackend }: AppProps) {
         </div>
       )}
     </main>
-  );
-}
-
-function SpeedSparkline({ samples }: { samples: number[] }) {
-  const max = Math.max(...samples, 1);
-  const w = 200;
-  const h = 32;
-  const points = samples
-    .map((v, i) => {
-      const x = (i / (samples.length - 1)) * w;
-      const y = h - 2 - (v / max) * (h - 4);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
-  return (
-    <div className="sparkline-wrap" aria-hidden="true">
-      <svg className="sparkline-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
-        <polyline fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" points={points} />
-      </svg>
-    </div>
   );
 }
 

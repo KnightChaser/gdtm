@@ -708,19 +708,64 @@ textarea {
   font-weight: 400;
 }
 
-.sparkline-wrap {
-  margin: 8px 0 2px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-2, rgba(255, 255, 255, 0.02));
-  color: var(--accent, #4f8bff);
+.speed-graph-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
-.sparkline-svg {
+.speed-legend {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.speed-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.legend-dot.up { background: #4f8bff; }
+.legend-dot.down { background: #22c55e; }
+
+.speed-period {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.speed-chart-box {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 8px;
+}
+
+.speed-chart-svg {
   display: block;
   width: 100%;
-  height: 28px;
+  height: 240px;
+}
+
+.speed-tooltip {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .sr-only {
