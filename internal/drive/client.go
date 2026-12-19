@@ -103,6 +103,8 @@ func (c *Client) GetAboutUser(ctx context.Context) (*auth.Account, error) {
 	return c.FetchUser(ctx, tok)
 }
 
+const driveFileFields = "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload)"
+
 type driveFileJSON struct {
 	Parents        []string `json:"parents"`
 	ID             string   `json:"id"`
@@ -136,7 +138,7 @@ func (c *Client) ListChildren(ctx context.Context, parentID string, pageToken st
 	params := url.Values{}
 	params.Set("q", q)
 	params.Set("pageSize", "100")
-	params.Set("fields", "nextPageToken,files(id,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload))")
+	params.Set("fields", "nextPageToken,files("+driveFileFields+")")
 	params.Set("orderBy", "folder,name")
 	if pageToken != "" {
 		params.Set("pageToken", pageToken)
@@ -179,7 +181,7 @@ func (c *Client) GetFileMetadata(ctx context.Context, fileID string) (*RemoteEnt
 	}
 
 	params := url.Values{}
-	params.Set("fields", "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload)")
+	params.Set("fields", driveFileFields)
 	u := strings.TrimRight(c.BaseURL, "/") + "/files/" + url.PathEscape(fileID) + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -257,7 +259,7 @@ func (c *Client) RenameFile(ctx context.Context, fileID, newName string) (*Remot
 		return nil, err
 	}
 	params := url.Values{}
-	params.Set("fields", "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload)")
+	params.Set("fields", driveFileFields)
 	u := strings.TrimRight(c.BaseURL, "/") + "/files/" + url.PathEscape(fileID) + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, u, bytes.NewReader(payload))
 	if err != nil {

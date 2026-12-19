@@ -1,11 +1,7 @@
 // Package drive provides Google Drive REST API v3 metadata and transfer adapters.
 package drive
 
-import (
-	"context"
-	"io"
-	"time"
-)
+import "time"
 
 const (
 	// FolderMimeType is the Google Drive MIME type for folders.
@@ -37,18 +33,4 @@ type RemoteEntry struct {
 	HasThumbnail      bool      `json:"hasThumbnail,omitempty"`
 	ThumbnailLink     string    `json:"-"`
 	UnsupportedReason string    `json:"unsupportedReason,omitempty"`
-}
-
-// MetadataClient browses My Drive folders, creates folders, and generates pre-allocated file IDs.
-type MetadataClient interface {
-	ListChildren(ctx context.Context, parentID string, pageToken string) ([]RemoteEntry, string, error)
-	GetFileMetadata(ctx context.Context, fileID string) (*RemoteEntry, error)
-	CreateFolder(ctx context.Context, parentID, name string) (*RemoteEntry, error)
-	GenerateID(ctx context.Context) (string, error)
-}
-
-// TransferClient executes resumable uploads and byte-range downloads (implemented in T04/T05).
-type TransferClient interface {
-	UploadChunk(ctx context.Context, sessionURI string, r io.Reader, offset, length, total int64) (int64, bool, error)
-	DownloadRange(ctx context.Context, fileID string, start, end int64, w io.Writer) (int64, error)
 }

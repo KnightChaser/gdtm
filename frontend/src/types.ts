@@ -45,14 +45,8 @@ export interface HashView {
   percentText: string;
   percentValue: number;
   fractionText: string;
-  remainingText?: string;
   speedText: string;
-  avgSpeedText?: string;
-  speedBps?: number;
   etaText: string;
-  etaSeconds?: number;
-  elapsedText?: string;
-  finishAtText?: string;
 }
 
 export interface JobView {
