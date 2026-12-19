@@ -112,7 +112,7 @@ func (a *App) GetLifetimeStats() LifetimeStats {
 		UploadedFiles:   s.UploadedFiles,
 		DownloadedFiles: s.DownloadedFiles,
 		TotalFiles:      s.UploadedFiles + s.DownloadedFiles,
-		UploadedText:    metrics.FormatSize(s.UploadedBytes, p.UnitSystem, p.BytePrecision),
-		DownloadedText:  metrics.FormatSize(s.DownloadedBytes, p.UnitSystem, p.BytePrecision),
+		UploadedText:    metrics.FormatSizeWithOptions(s.UploadedBytes, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping),
+		DownloadedText:  metrics.FormatSizeWithOptions(s.DownloadedBytes, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping),
 	}
 }

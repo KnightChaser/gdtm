@@ -126,11 +126,11 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 	rem := max(int64(0), j.TotalBytes-j.ConfirmedOffset)
 	var remainingText string
 	if !completed && j.TotalBytes > 0 {
-		remainingText = metrics.FormatSize(rem, p.UnitSystem, p.BytePrecision)
+		remainingText = metrics.FormatSizeWithOptions(rem, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping)
 	}
 	avgSpeedText := "—"
 	if live.UsefulBPS > 0 {
-		avgSpeedText = metrics.FormatSpeed(live.UsefulBPS, p.SpeedUnit, p.SpeedPrecision)
+		avgSpeedText = metrics.FormatSpeedWithGrouping(live.UsefulBPS, p.SpeedUnit, p.SpeedPrecision, p.LocaleGrouping)
 	}
 	var elapsedText string
 	if live.ElapsedSec > 0 {
@@ -180,9 +180,9 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		CanRetry:            flags.Retry,
 		CanRestart:          flags.Restart,
 		CanAcceptUnverified: flags.AcceptUnverified,
-		FractionText:        metrics.FormatFraction(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.BytePrecision),
+		FractionText:        metrics.FormatFractionWithOptions(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping),
 		RemainingText:       remainingText,
-		SpeedText:           metrics.FormatSpeed(live.LocalBPS, p.SpeedUnit, p.SpeedPrecision),
+		SpeedText:           metrics.FormatSpeedWithGrouping(live.LocalBPS, p.SpeedUnit, p.SpeedPrecision, p.LocaleGrouping),
 		AvgSpeedText:        avgSpeedText,
 		SpeedBPS:            live.LocalBPS,
 		ETAText:             etaText,

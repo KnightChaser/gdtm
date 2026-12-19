@@ -643,6 +643,7 @@ export function App({ api = defaultBackend }: AppProps) {
         <DriveBrowser
           breadcrumbs={breadcrumbs}
           entries={driveEntries}
+          prefs={prefs}
           onNavigate={(next, id) => {
             setBreadcrumbs(next);
             void loadDrive(id);

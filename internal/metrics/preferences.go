@@ -36,9 +36,24 @@ const (
 // UnitSpeed is an alias for SpeedUnit.
 type UnitSpeed = SpeedUnit
 
+// SizeUnit selects automatic or fixed byte-size display units.
+type SizeUnit string
+
+const (
+	SizeAuto SizeUnit = "auto"
+	SizeB    SizeUnit = "b"
+	SizeKiB  SizeUnit = "kib"
+	SizeMiB  SizeUnit = "mib"
+	SizeGiB  SizeUnit = "gib"
+	SizeKB   SizeUnit = "kb"
+	SizeMB   SizeUnit = "mb"
+	SizeGB   SizeUnit = "gb"
+)
+
 // Preferences stores user display and transfer configuration (§3.3).
 type Preferences struct {
 	UnitSystem       UnitSystem `json:"unitSystem"`
+	SizeUnit         SizeUnit   `json:"sizeUnit"`
 	SpeedUnit        SpeedUnit  `json:"speedUnit"`
 	PercentPrecision int        `json:"percentPrecision"` // 0..6, default 2
 	BytePrecision    int        `json:"bytePrecision"`    // 0..4, default 2
@@ -53,6 +68,7 @@ type Preferences struct {
 func DefaultPreferences() Preferences {
 	return Preferences{
 		UnitSystem:       UnitIEC,
+		SizeUnit:         SizeAuto,
 		SpeedUnit:        SpeedMiBs,
 		PercentPrecision: 2,
 		BytePrecision:    2,

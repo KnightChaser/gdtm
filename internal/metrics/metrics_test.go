@@ -75,3 +75,18 @@ func TestEdgeCasesZeroByteNear100MultiTiBAndEstimator(t *testing.T) {
 		t.Fatalf("BytesPerSecond after regression = %v, want 0", bps)
 	}
 }
+
+func TestSizeUnitAndLocaleGrouping(t *testing.T) {
+	if got := FormatSizeWithOptions(2048*1024, UnitIEC, SizeKiB, 0, true); got != "2,048 KiB" {
+		t.Fatalf("got %q, want 2,048 KiB", got)
+	}
+	if got := FormatSizeWithOptions(2048*1024, UnitIEC, SizeKiB, 0, false); got != "2048 KiB" {
+		t.Fatalf("got %q, want 2048 KiB", got)
+	}
+	if got := FormatFractionWithOptions(1000*1024, 2000*1024, UnitIEC, SizeKiB, 0, true); got != "1,000 / 2,000 KiB" {
+		t.Fatalf("got %q, want 1,000 / 2,000 KiB", got)
+	}
+	if got := FormatSpeedWithGrouping(2048*1024, SpeedKiBs, 0, true); got != "2,048 KiB/s" {
+		t.Fatalf("got %q, want 2,048 KiB/s", got)
+	}
+}

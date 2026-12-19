@@ -77,6 +77,26 @@ export function SettingsPanel({
             </select>
           </label>
           <label>
+            Size unit
+            <select
+              value={prefs.sizeUnit ?? "auto"}
+              onChange={(e) => onChangePrefs({ ...prefs, sizeUnit: e.target.value as Preferences["sizeUnit"] })}
+            >
+              <option value="auto">Auto</option>
+              <optgroup label="Binary (IEC)">
+                <option value="b">B</option>
+                <option value="kib">KiB</option>
+                <option value="mib">MiB</option>
+                <option value="gib">GiB</option>
+              </optgroup>
+              <optgroup label="Decimal (SI)">
+                <option value="kb">kB</option>
+                <option value="mb">MB</option>
+                <option value="gb">GB</option>
+              </optgroup>
+            </select>
+          </label>
+          <label>
             Speed unit
             <select
               value={prefs.speedUnit}
@@ -173,7 +193,7 @@ export function SettingsPanel({
               checked={prefs.localeGrouping}
               onChange={(e) => onChangePrefs({ ...prefs, localeGrouping: e.target.checked })}
             />
-            Digit grouping
+            Digit grouping (1,000 vs 1000)
           </label>
         </div>
         <button type="button" className="btn-primary" onClick={onSavePrefs}>

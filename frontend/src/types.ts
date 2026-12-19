@@ -132,6 +132,7 @@ export type SpeedUnit =
 
 export interface Preferences {
   unitSystem: "iec" | "si";
+  sizeUnit?: "auto" | "b" | "kib" | "mib" | "gib" | "kb" | "mb" | "gb";
   speedUnit: SpeedUnit;
   percentPrecision: number;
   bytePrecision: number;
