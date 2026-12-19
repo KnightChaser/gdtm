@@ -12,6 +12,16 @@ export interface UpdateCheckResult {
   checkedAt: string;
 }
 
+export interface LifetimeStats {
+  uploadedBytes: number;
+  downloadedBytes: number;
+  uploadedFiles: number;
+  downloadedFiles: number;
+  totalFiles: number;
+  uploadedText: string;
+  downloadedText: string;
+}
+
 export interface AuthStatus {
   connected: boolean;
   accountId?: string;

@@ -1,4 +1,4 @@
-import { AppInfo, AuthStatus, JobView, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
+import { AppInfo, AuthStatus, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
 
 export interface BackendAPI {
   subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
@@ -28,6 +28,7 @@ export interface BackendAPI {
   appInfo(): Promise<AppInfo>;
   checkForUpdates(): Promise<UpdateCheckResult>;
   openExternalURL(url: string): Promise<void>;
+  getLifetimeStats(): Promise<LifetimeStats>;
 }
 
 declare global {
@@ -126,6 +127,21 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) return;
     return app.OpenExternalURL(url);
+  },
+  async getLifetimeStats() {
+    const app = wailsApp();
+    if (!app) {
+      return {
+        uploadedBytes: 0,
+        downloadedBytes: 0,
+        uploadedFiles: 0,
+        downloadedFiles: 0,
+        totalFiles: 0,
+        uploadedText: "0 B",
+        downloadedText: "0 B"
+      };
+    }
+    return app.GetLifetimeStats();
   },
   async pickLocalFiles() {
     const app = wailsApp();

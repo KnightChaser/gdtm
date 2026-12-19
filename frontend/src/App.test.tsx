@@ -29,6 +29,15 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
       checkedAt: "2026-12-19 22:00:00"
     }),
     openExternalURL: vi.fn().mockResolvedValue(undefined),
+    getLifetimeStats: vi.fn().mockResolvedValue({
+      uploadedBytes: 0,
+      downloadedBytes: 0,
+      uploadedFiles: 0,
+      downloadedFiles: 0,
+      totalFiles: 0,
+      uploadedText: "0 B",
+      downloadedText: "0 B"
+    }),
     pickLocalFiles: vi.fn().mockResolvedValue([]),
     pickLocalDirectory: vi.fn().mockResolvedValue(""),
     enqueueUpload: vi.fn(),

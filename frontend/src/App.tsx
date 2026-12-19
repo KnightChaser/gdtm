@@ -11,7 +11,7 @@ import {
 } from "./historyFilter";
 import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
-import { AuthStatus, JobView, Preferences, RemoteEntry, UpdateCheckResult } from "./types";
+import { AuthStatus, JobView, LifetimeStats, Preferences, RemoteEntry, UpdateCheckResult } from "./types";
 
 type Tab = "transfers" | "drive" | "history" | "speed" | "settings";
 
@@ -59,6 +59,7 @@ export function App({ api = defaultBackend }: AppProps) {
   const [appVersion, setAppVersion] = useState("1.0.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
+  const [lifetimeStats, setLifetimeStats] = useState<LifetimeStats | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; kind: "info" | "warn" } | null>(null);
@@ -80,12 +81,13 @@ export function App({ api = defaultBackend }: AppProps) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.getAuthStatus(), api.getPreferences(), api.appInfo()])
-      .then(([status, preferences, info]) => {
+    Promise.all([api.getAuthStatus(), api.getPreferences(), api.appInfo(), api.getLifetimeStats()])
+      .then(([status, preferences, info, stats]) => {
         if (!active) return;
         setAuth(status);
         setSavedPrefs(preferences);
         if (info?.version) setAppVersion(info.version);
+        setLifetimeStats(stats);
       })
       .catch(() => {
         if (active) setLoadError("Could not load account or preferences.");
@@ -206,6 +208,7 @@ export function App({ api = defaultBackend }: AppProps) {
       setSavedPrefs(prefs);
       setDraft(current => current === prefs ? null : current);
       await refresh();
+      setLifetimeStats(await api.getLifetimeStats());
       showToast("Preferences saved.");
     } catch {
       setActionError("Could not save preferences.");
@@ -286,6 +289,10 @@ export function App({ api = defaultBackend }: AppProps) {
     return () => window.clearInterval(id);
   }, []);
   const historyJobs = jobs.filter((j) => j.state === "Completed" || j.state === "Cancelled").slice().reverse();
+  const completedHistoryCount = historyJobs.filter((j) => j.state === "Completed").length;
+  useEffect(() => {
+    void api.getLifetimeStats().then(setLifetimeStats).catch(() => undefined);
+  }, [api, completedHistoryCount]);
   const filteredHistoryJobs = useMemo(
     () =>
       filterAndSortHistory(historyJobs, {
@@ -606,6 +613,25 @@ export function App({ api = defaultBackend }: AppProps) {
 
       {tab === "history" && (
         <section className="panel">
+          {lifetimeStats && (
+            <div className="stats-strip" aria-label="Lifetime transfer statistics">
+              <div className="stat-card">
+                <span className="stat-label">Total Uploaded</span>
+                <strong className="stat-value num">{lifetimeStats.uploadedText}</strong>
+                <span className="stat-sub num">{lifetimeStats.uploadedFiles} file(s)</span>
+              </div>
+              <div className="stat-card">
+                <span className="stat-label">Total Downloaded</span>
+                <strong className="stat-value num">{lifetimeStats.downloadedText}</strong>
+                <span className="stat-sub num">{lifetimeStats.downloadedFiles} file(s)</span>
+              </div>
+              <div className="stat-card">
+                <span className="stat-label">Completed Transfers</span>
+                <strong className="stat-value num">{lifetimeStats.totalFiles}</strong>
+                <span className="stat-sub">Lifetime total</span>
+              </div>
+            </div>
+          )}
           {historyJobs.length > 0 ? (
             <>
               <div className="history-controls">
@@ -837,6 +863,7 @@ export function App({ api = defaultBackend }: AppProps) {
                     setSavedPrefs(await api.getPreferences());
                     setDraft(null);
                     await refresh();
+                    setLifetimeStats(await api.getLifetimeStats());
                     showToast("Local data cleared.");
                   } catch (err) {
                     setActionError(err instanceof Error ? err.message : "Could not clear local data.");
