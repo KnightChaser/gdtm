@@ -36,6 +36,10 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 	}
 	a.emit(a.ctx, "transfer:snapshot", event)
 	if event.Job != nil {
+		if event.Job.State == string(transfer.StateCompleted) {
+			total, _ := strconv.ParseInt(event.Job.TotalBytes, 10, 64)
+			a.recordCompletedJob(snap.JobID, transfer.Direction(event.Job.Direction), total)
+		}
 		if !testing.Testing() {
 			a.updateWindowChrome(event.Job)
 		}

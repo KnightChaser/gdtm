@@ -60,10 +60,12 @@ type App struct {
 	driveCli  *drive.Client
 	manager   *transfer.Manager
 	prefs          metrics.Preferences
-	dataDir        string
-	notifiedFailed map[transfer.JobID]bool
-	windowTitle    string
-	initErr        string
+	dataDir          string
+	notifiedFailed   map[transfer.JobID]bool
+	windowTitle      string
+	stats            persistedStats
+	countedCompleted map[transfer.JobID]bool
+	initErr          string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
 	downloadClient transfer.DownloadDriveClient
@@ -123,6 +125,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	}
 	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
 	a.mu.Unlock()
+	a.loadOrSeedStats(ctx, store)
 	return nil
 }
 
@@ -386,6 +389,8 @@ func (a *App) ClearLocalData() error {
 
 	a.mu.Lock()
 	a.prefs = metrics.DefaultPreferences()
+	a.stats = persistedStats{}
+	a.countedCompleted = nil
 	a.closing = false
 	a.store = nil
 	a.manager = nil
