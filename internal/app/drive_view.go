@@ -24,6 +24,7 @@ type DriveEntry struct {
 	IsFolder          bool     `json:"isFolder"`
 	IsGoogleNative    bool     `json:"isGoogleNative"`
 	IsShortcut        bool     `json:"isShortcut"`
+	HasThumbnail      bool     `json:"hasThumbnail,omitempty"`
 	UnsupportedReason string   `json:"unsupportedReason,omitempty"`
 }
 
@@ -45,6 +46,7 @@ func driveEntryView(entry drive.RemoteEntry) DriveEntry {
 		IsFolder:          entry.IsFolder,
 		IsGoogleNative:    entry.IsGoogleNative,
 		IsShortcut:        entry.IsShortcut,
+		HasThumbnail:      entry.HasThumbnail,
 		UnsupportedReason: entry.UnsupportedReason,
 	}
 }

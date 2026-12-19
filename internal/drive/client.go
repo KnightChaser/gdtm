@@ -3,12 +3,15 @@ package drive
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -111,6 +114,8 @@ type driveFileJSON struct {
 	HeadRevisionID string   `json:"headRevisionId"`
 	MD5Checksum    string   `json:"md5Checksum"`
 	SHA256Checksum string   `json:"sha256Checksum"`
+	HasThumbnail   bool     `json:"hasThumbnail"`
+	ThumbnailLink  string   `json:"thumbnailLink"`
 	Trashed        bool     `json:"trashed"`
 	Capabilities   struct {
 		CanDownload bool `json:"canDownload"`
@@ -131,7 +136,7 @@ func (c *Client) ListChildren(ctx context.Context, parentID string, pageToken st
 	params := url.Values{}
 	params.Set("q", q)
 	params.Set("pageSize", "100")
-	params.Set("fields", "nextPageToken,files(id,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,trashed,capabilities(canDownload))")
+	params.Set("fields", "nextPageToken,files(id,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload))")
 	params.Set("orderBy", "folder,name")
 	if pageToken != "" {
 		params.Set("pageToken", pageToken)
@@ -174,7 +179,7 @@ func (c *Client) GetFileMetadata(ctx context.Context, fileID string) (*RemoteEnt
 	}
 
 	params := url.Values{}
-	params.Set("fields", "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,trashed,capabilities(canDownload)")
+	params.Set("fields", "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload)")
 	u := strings.TrimRight(c.BaseURL, "/") + "/files/" + url.PathEscape(fileID) + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -334,6 +339,90 @@ func toRemoteEntry(f driveFileJSON) (RemoteEntry, error) {
 		IsFolder:          isFolder,
 		IsGoogleNative:    isGoogleNative,
 		IsShortcut:        isShortcut,
+		HasThumbnail:      !f.Trashed && !isFolder && !isShortcut && (f.HasThumbnail || f.ThumbnailLink != ""),
+		ThumbnailLink:     f.ThumbnailLink,
 		UnsupportedReason: unsupportedReason,
 	}, nil
+}
+
+const maxThumbnailBytes = 5 * 1024 * 1024
+
+var thumbSizeSuffixRe = regexp.MustCompile(`=s\d+$`)
+
+// ThumbnailResult holds a validated data-URL thumbnail fetched on demand.
+type ThumbnailResult struct {
+	DataURL  string `json:"dataUrl"`
+	MimeType string `json:"mimeType"`
+}
+
+// FetchThumbnail fetches a single file's thumbnail on demand via the authenticated client.
+func (c *Client) FetchThumbnail(ctx context.Context, fileID string) (ThumbnailResult, error) {
+	entry, err := c.GetFileMetadata(ctx, fileID)
+	if err != nil {
+		return ThumbnailResult{}, err
+	}
+	if !entry.HasThumbnail || entry.ThumbnailLink == "" {
+		return ThumbnailResult{}, errors.New("no thumbnail available for this file")
+	}
+	if err := validateThumbnailURL(entry.ThumbnailLink, c.BaseURL); err != nil {
+		return ThumbnailResult{}, err
+	}
+	target := thumbSizeSuffixRe.ReplaceAllString(entry.ThumbnailLink, "=s1024")
+	tok, err := c.TokenSource.AccessToken(ctx)
+	if err != nil {
+		return ThumbnailResult{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return ThumbnailResult{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+
+	hc := c.HTTPClient
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ThumbnailResult{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ThumbnailResult{}, fmt.Errorf("thumbnail request failed: HTTP %d", resp.StatusCode)
+	}
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || !strings.HasPrefix(mediaType, "image/") {
+		return ThumbnailResult{}, errors.New("thumbnail response is not an image")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxThumbnailBytes+1))
+	if err != nil {
+		return ThumbnailResult{}, err
+	}
+	if len(data) > maxThumbnailBytes {
+		return ThumbnailResult{}, errors.New("thumbnail exceeds size limit")
+	}
+	return ThumbnailResult{
+		DataURL:  "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data),
+		MimeType: mediaType,
+	}, nil
+}
+
+func validateThumbnailURL(rawURL, baseURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid thumbnail URL: %w", err)
+	}
+	host := strings.ToLower(u.Hostname())
+	if base, err := url.Parse(baseURL); err == nil && base.Hostname() != "" && strings.EqualFold(host, base.Hostname()) {
+		return nil
+	}
+	if u.Scheme != "https" {
+		return errors.New("thumbnail URL must use https")
+	}
+	for _, allowed := range []string{"googleusercontent.com", "googleapis.com", "drive.google.com"} {
+		if host == allowed || strings.HasSuffix(host, "."+allowed) {
+			return nil
+		}
+	}
+	return fmt.Errorf("disallowed thumbnail host: %s", host)
 }

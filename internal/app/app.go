@@ -264,6 +264,16 @@ func (a *App) CreateDriveFolder(parentID, name string) (*DriveEntry, error) {
 	return &view, nil
 }
 
+// GetDriveThumbnail fetches a single file's thumbnail on demand.
+func (a *App) GetDriveThumbnail(fileID string) (drive.ThumbnailResult, error) {
+	if a.driveCli == nil {
+		return drive.ThumbnailResult{}, errors.New("drive client not initialized")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return a.driveCli.FetchThumbnail(ctx, fileID)
+}
+
 // PickLocalFiles opens the native multi-file picker.
 func (a *App) PickLocalFiles() ([]string, error) {
 	if a.ctx == nil {

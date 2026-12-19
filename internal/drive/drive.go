@@ -34,6 +34,8 @@ type RemoteEntry struct {
 	IsFolder          bool      `json:"isFolder"`
 	IsGoogleNative    bool      `json:"isGoogleNative"`
 	IsShortcut        bool      `json:"isShortcut"`
+	HasThumbnail      bool      `json:"hasThumbnail,omitempty"`
+	ThumbnailLink     string    `json:"-"`
 	UnsupportedReason string    `json:"unsupportedReason,omitempty"`
 }
 
