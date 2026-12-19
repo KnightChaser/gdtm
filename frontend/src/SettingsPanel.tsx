@@ -228,6 +228,16 @@ export function SettingsPanel({
               Applies to new transfers only; paused jobs keep their original size.
             </span>
           </label>
+          <SpeedLimitInput
+            label="Upload speed limit"
+            bps={prefs.uploadLimitBps ?? 0}
+            onChange={(next) => onChangePrefs({ ...prefs, uploadLimitBps: next })}
+          />
+          <SpeedLimitInput
+            label="Download speed limit"
+            bps={prefs.downloadLimitBps ?? 0}
+            onChange={(next) => onChangePrefs({ ...prefs, downloadLimitBps: next })}
+          />
           <label>
             Theme
             <select
@@ -239,16 +249,6 @@ export function SettingsPanel({
               <option value="light">Light</option>
             </select>
           </label>
-          <SpeedLimitInput
-            label="Upload speed limit"
-            bps={prefs.uploadLimitBps ?? 0}
-            onChange={(next) => onChangePrefs({ ...prefs, uploadLimitBps: next })}
-          />
-          <SpeedLimitInput
-            label="Download speed limit"
-            bps={prefs.downloadLimitBps ?? 0}
-            onChange={(next) => onChangePrefs({ ...prefs, downloadLimitBps: next })}
-          />
           <label className="settings-checkbox">
             <input
               type="checkbox"
