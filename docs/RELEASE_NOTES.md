@@ -1,21 +1,19 @@
-# Release Notes — `gdtm v1.1.0`
+# Release Notes — `gdtm v1.2.0`
 
-**Date:** 2026-12-19  
+**Date:** 2026-12-20  
 **Target:** Windows 11 x64 (`windows/amd64`)
 
-`gdtm v1.1.0` builds on the `v1.0.0` foundation with release update checking, richer History search/filtering/sorting, cumulative lifetime statistics, pre-download filename conflict handling, and UI/UX telemetry improvements.
+`gdtm v1.2.0` introduces live global bandwidth throttling, an upgraded Google Drive Explorer with on-demand previews and right-click context actions, optional rolling number animations, and zero-vulnerability frontend dev tooling.
 
 ## Highlights
 
-- **About & GitHub Release Update Check:** Added an `About` card in `Settings` displaying the current version (`v1.1.0`), a manual `Check for updates` action against GitHub `releases/latest` (semver comparison, no auto-install), and safe external link opening to GitHub Releases.
-- **History Date Column, Search, Filters & Unicode Sort:** Added a `Date` (`MM-DD HH:MM`) column to `History`, keyword search (matching filename, local path, checksums, and sanitized error), Direction/Status filters, and full Unicode + natural numeric sorting (`Intl.Collator`).
-- **Cumulative Lifetime Statistics:** Persisted lifetime totals (uploaded bytes, downloaded bytes, completed file count) in `History`; automatically seeded from existing completed jobs, preserved across `RemoveJob`, and reset on `Clear local data`.
-- **Pre-Download Filename Conflict Resolution:** Detects existing target files before starting single-file downloads and prompts with `Rename & Download`, `Replace Existing`, or `Cancel` (batch downloads auto-rename).
-- **Telemetry, Display & Explorer-Style Drive Multi-Select:**
-  - 1-second live ETA countdown between confirmed chunk updates.
-  - Visible progress shimmer on the confirmed bar for large files.
-  - Configurable `Size unit` (`auto` / `B` / `KiB` / `MiB` / `GiB` / `KB` / `MB` / `GB`) with consistent `LocaleGrouping` (`1,000` vs `1000`).
-  - Explorer-style multi-select (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, drag marquee) with `Download selected (N)` in the `Google Drive` tab.
+- **Live Global Bandwidth Throttle:** Independently limit upload and download speeds (`KiB/s` or `MiB/s`, `0` = unlimited) in `Settings`. Changes apply immediately to active transfers without restarting, keep `Pause`/`Cancel` responsive, leave local hashing unthrottled, and display an active `Throttle` badge plus inline `(... max)` speed indicators.
+- **On-Demand Google Drive Preview & Explorer Enhancements:**
+  - **On-Demand Preview:** Click the eye icon on supported files (images, videos, PDFs, Docs) to fetch a single `=s1024` thumbnail via the authenticated backend (zero background API calls while browsing), with `←` / `→` / `Esc` keyboard navigation.
+  - **In-Folder Search & Sort:** Real-time filename search with bold substring highlighting, Unicode + natural numeric sorting (`Name`, `Size`, `Modified`), and a `Modified` timestamp column.
+  - **Right-Click Context Menu & Folder Management:** `+ New Folder` modal and Google Drive-style right-click menu (`New folder`, `Rename`, `Move to trash`, `Set as Upload Destination`, `Download`, `Preview`, `Open in Google Drive`), compact icon buttons, full-row click navigation/selection, and persistent upload destination across restarts (with automatic `My Drive` fallback).
+- **Optional Number Rolling Animation (`default: off`):** Enable `Animate numbers (rolling counter)` in `Settings` to animate numeric readouts across `Transfers`, `History`, and `Speed` via `@number-flow/react`.
+- **Codebase, Security & Documentation Hygiene:** Resolved all `npm audit` findings (`0 vulnerabilities` with Vite 8 / Vitest 5), unified Go/frontend metric formatters, fixed subfolder destination path & account toast bugs, and completed `README.md` plus a beginner-friendly Google Cloud OAuth walkthrough in `docs/USER_GUIDE.md`.
 
 ## Reproducible Build
 
