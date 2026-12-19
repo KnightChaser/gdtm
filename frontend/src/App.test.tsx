@@ -17,6 +17,8 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     disconnect: vi.fn().mockResolvedValue(undefined),
     listDriveFolder: vi.fn().mockResolvedValue({ entries: [], nextPageToken: "" }),
     createDriveFolder: vi.fn(),
+    renameDriveEntry: vi.fn(),
+    trashDriveEntry: vi.fn().mockResolvedValue(undefined),
     getDriveThumbnail: vi.fn().mockResolvedValue({ dataUrl: "data:image/png;base64,AA==", mimeType: "image/png" }),
     openDriveFile: vi.fn().mockResolvedValue(undefined),
     openDataFolder: vi.fn().mockResolvedValue(undefined),
@@ -330,6 +332,61 @@ describe("App", () => {
     fireEvent.change(screen.getByPlaceholderText("Folder name..."), { target: { value: "Reports" } });
     fireEvent.click(screen.getByText("Create"));
     await waitFor(() => expect(createDriveFolder).toHaveBeenCalledWith("root", "Reports"));
+  });
+
+  it("opens right-click context menu to rename and move Drive file to trash", async () => {
+    const renameDriveEntry = vi.fn().mockResolvedValue({
+      id: "f-1",
+      name: "renamed.txt",
+      mimeType: "text/plain",
+      size: 100,
+      modifiedTime: "2026-12-19T10:00:00Z",
+      canDownload: true,
+      isFolder: false,
+      isGoogleNative: false,
+      isShortcut: false
+    });
+    const trashDriveEntry = vi.fn().mockResolvedValue(undefined);
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      renameDriveEntry,
+      trashDriveEntry,
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            id: "f-1",
+            name: "draft.txt",
+            mimeType: "text/plain",
+            size: 100,
+            modifiedTime: "2026-12-19T10:00:00Z",
+            canDownload: true,
+            isFolder: false,
+            isGoogleNative: false,
+            isShortcut: false
+          }
+        ],
+        nextPageToken: ""
+      })
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    fireEvent.click(screen.getByText("Refresh"));
+    await waitFor(() => expect(screen.getByText("draft.txt")).toBeTruthy());
+
+    const row = document.querySelector("tbody tr")!;
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const input = screen.getByDisplayValue("draft.txt");
+    fireEvent.change(input, { target: { value: "renamed.txt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(renameDriveEntry).toHaveBeenCalledWith("f-1", "renamed.txt"));
+
+    fireEvent.contextMenu(document.querySelector("tbody tr")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to trash" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(trashDriveEntry).toHaveBeenCalledWith("f-1"));
   });
 
   it("toggles animateNumbers preference (default off) and renders animated metrics safely", async () => {

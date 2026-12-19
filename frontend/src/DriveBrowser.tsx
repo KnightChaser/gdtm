@@ -72,6 +72,8 @@ interface Props {
   onSetDestination: (folder: Breadcrumb) => void;
   onRefresh: (folderId: string) => void;
   onCreateFolder: (parentId: string, name: string) => Promise<void>;
+  onRenameEntry: (entry: RemoteEntry, newName: string) => Promise<void>;
+  onTrashEntries: (entries: RemoteEntry[]) => Promise<void>;
   onDownload: (entry: RemoteEntry) => void;
   onDownloadBatch: (entries: RemoteEntry[]) => void;
   onGetThumbnail: (fileId: string) => Promise<DriveThumbnail>;
@@ -128,6 +130,8 @@ export function DriveBrowser({
   onSetDestination,
   onRefresh,
   onCreateFolder,
+  onRenameEntry,
+  onTrashEntries,
   onDownload,
   onDownloadBatch,
   onGetThumbnail,
@@ -143,6 +147,13 @@ export function DriveBrowser({
   const [newFolderName, setNewFolderName] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderError, setNewFolderError] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: RemoteEntry | null } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<RemoteEntry | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [trashTargets, setTrashTargets] = useState<RemoteEntry[] | null>(null);
+  const [trashing, setTrashing] = useState(false);
   const [previewEntry, setPreviewEntry] = useState<RemoteEntry | null>(null);
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [thumbLoading, setThumbLoading] = useState(false);
@@ -157,7 +168,26 @@ export function DriveBrowser({
     setAnchorIdx(null);
     setSearchQuery("");
     setPreviewEntry(null);
+    setContextMenu(null);
   }, [entries]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -367,6 +397,14 @@ export function DriveBrowser({
         <div
           ref={wrapRef}
           className="drive-table-wrap"
+          onContextMenu={(ev) => {
+            ev.preventDefault();
+            setContextMenu({
+              x: Math.max(8, Math.min(ev.clientX, window.innerWidth - 220)),
+              y: Math.max(8, Math.min(ev.clientY, window.innerHeight - 260)),
+              entry: null
+            });
+          }}
           onMouseDown={(ev) => {
             if (ev.button !== 0) return;
             const target = ev.target as HTMLElement;
@@ -438,6 +476,19 @@ export function DriveBrowser({
                   }}
                   className={`row-clickable${selectedIds.has(e.id) ? " selected" : ""}`}
                   onClick={(ev) => handleRowClick(idx, e, ev)}
+                  onContextMenu={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    if (!e.isFolder && !selectedIds.has(e.id) && isSelectable(e)) {
+                      setSelectedIds(new Set([e.id]));
+                      setAnchorIdx(idx);
+                    }
+                    setContextMenu({
+                      x: Math.max(8, Math.min(ev.clientX, window.innerWidth - 220)),
+                      y: Math.max(8, Math.min(ev.clientY, window.innerHeight - 260)),
+                      entry: e
+                    });
+                  }}
                   onDoubleClick={() => {
                     if (!e.isFolder) onOpenInDrive(e);
                   }}
@@ -566,6 +617,277 @@ export function DriveBrowser({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {contextMenu && (
+        <div
+          className="context-menu"
+          role="menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.entry === null ? (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  setNewFolderName("");
+                  setNewFolderError(null);
+                  setNewFolderOpen(true);
+                }}
+              >
+                New folder
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onSetDestination(current);
+                }}
+              >
+                Set as Upload Destination
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onRefresh(current.id);
+                }}
+              >
+                Refresh
+              </button>
+            </>
+          ) : contextMenu.entry.isFolder ? (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  onNavigate([...breadcrumbs, { id: target.id, name: target.name }], target.id);
+                }}
+              >
+                Open folder
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  onSetDestination({ id: target.id, name: target.name });
+                }}
+              >
+                Set as Upload Destination
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  setRenameTarget(target);
+                  setRenameValue(target.name);
+                  setRenameError(null);
+                }}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                className="context-menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  setTrashTargets([target]);
+                }}
+              >
+                Move to trash
+              </button>
+            </>
+          ) : (
+            <>
+              {contextMenu.entry.hasThumbnail && (
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = contextMenu.entry!;
+                    setContextMenu(null);
+                    openPreview(target);
+                  }}
+                >
+                  Preview
+                </button>
+              )}
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                disabled={Boolean(contextMenu.entry.unsupportedReason) || !contextMenu.entry.canDownload}
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  if (selectedEntries.length > 1 && selectedIds.has(target.id)) {
+                    onDownloadBatch(selectedEntries);
+                  } else {
+                    onDownload(target);
+                  }
+                }}
+              >
+                {selectedEntries.length > 1 && selectedIds.has(contextMenu.entry.id)
+                  ? `Download selected (${selectedEntries.length})`
+                  : "Download"}
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  onOpenInDrive(target);
+                }}
+              >
+                Open in Google Drive
+              </button>
+              <div className="context-menu-sep" />
+              {!(selectedEntries.length > 1 && selectedIds.has(contextMenu.entry.id)) && (
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = contextMenu.entry!;
+                    setContextMenu(null);
+                    setRenameTarget(target);
+                    setRenameValue(target.name);
+                    setRenameError(null);
+                  }}
+                >
+                  Rename
+                </button>
+              )}
+              <button
+                type="button"
+                className="context-menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  if (selectedEntries.length > 1 && selectedIds.has(target.id)) {
+                    setTrashTargets(selectedEntries);
+                  } else {
+                    setTrashTargets([target]);
+                  }
+                }}
+              >
+                {selectedEntries.length > 1 && selectedIds.has(contextMenu.entry.id)
+                  ? `Move to trash (${selectedEntries.length})`
+                  : "Move to trash"}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {renameTarget && (
+        <div className="modal-backdrop" onClick={() => !renaming && setRenameTarget(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong>Rename</strong>
+              <button type="button" disabled={renaming} onClick={() => setRenameTarget(null)}>
+                Close
+              </button>
+            </div>
+            <form
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                const trimmed = renameValue.trim();
+                if (!trimmed || renaming) return;
+                setRenaming(true);
+                setRenameError(null);
+                onRenameEntry(renameTarget, trimmed)
+                  .then(() => {
+                    setRenameTarget(null);
+                  })
+                  .catch((err: unknown) => {
+                    setRenameError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setRenaming(false));
+              }}
+            >
+              <input
+                type="text"
+                autoFocus
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !renaming) setRenameTarget(null);
+                }}
+              />
+              {renameError && <p className="error-text">{renameError}</p>}
+              <div className="toolbar" style={{ marginTop: 12, marginBottom: 0 }}>
+                <button type="button" disabled={renaming} onClick={() => setRenameTarget(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary" disabled={renaming || !renameValue.trim()}>
+                  {renaming ? "Renaming..." : "Rename"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {trashTargets && (
+        <div className="modal-backdrop" onClick={() => !trashing && setTrashTargets(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong>Move to trash</strong>
+              <button type="button" disabled={trashing} onClick={() => setTrashTargets(null)}>
+                Close
+              </button>
+            </div>
+            <p className="settings-note">
+              {trashTargets.length === 1
+                ? `Move "${trashTargets[0].name}" to Google Drive Trash?`
+                : `Move ${trashTargets.length} selected items to Google Drive Trash?`}
+              {" "}You can restore items from Google Drive Trash later.
+            </p>
+            <div className="toolbar" style={{ marginTop: 12, marginBottom: 0 }}>
+              <button type="button" disabled={trashing} onClick={() => setTrashTargets(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={trashing}
+                onClick={() => {
+                  setTrashing(true);
+                  onTrashEntries(trashTargets)
+                    .then(() => {
+                      setTrashTargets(null);
+                    })
+                    .finally(() => setTrashing(false));
+                }}
+              >
+                {trashing ? "Moving..." : "Move to trash"}
+              </button>
+            </div>
           </div>
         </div>
       )}

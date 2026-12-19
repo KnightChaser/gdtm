@@ -9,6 +9,8 @@ export interface BackendAPI {
   disconnect(): Promise<void>;
   listDriveFolder(parentID: string, pageToken: string): Promise<{ entries: RemoteEntry[]; nextPageToken: string }>;
   createDriveFolder(parentID: string, name: string): Promise<RemoteEntry>;
+  renameDriveEntry(fileID: string, newName: string): Promise<RemoteEntry>;
+  trashDriveEntry(fileID: string): Promise<void>;
   getDriveThumbnail(fileID: string): Promise<DriveThumbnail>;
   openDriveFile(fileID: string, isFolder: boolean): Promise<void>;
   pickLocalFiles(): Promise<string[]>;
@@ -105,6 +107,16 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Wails backend unavailable");
     return app.CreateDriveFolder(parentID, name);
+  },
+  async renameDriveEntry(fileID: string, newName: string) {
+    const app = wailsApp();
+    if (!app?.RenameDriveEntry) throw new Error("Wails backend unavailable");
+    return app.RenameDriveEntry(fileID, newName);
+  },
+  async trashDriveEntry(fileID: string) {
+    const app = wailsApp();
+    if (!app?.TrashDriveEntry) throw new Error("Wails backend unavailable");
+    return app.TrashDriveEntry(fileID);
   },
   async getDriveThumbnail(fileID: string) {
     const app = wailsApp();

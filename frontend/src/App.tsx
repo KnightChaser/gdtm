@@ -794,6 +794,18 @@ export function App({ api = defaultBackend }: AppProps) {
             await loadDrive(parentId);
             showToast(`Created folder "${name}"`);
           }}
+          onRenameEntry={async (entry, newName) => {
+            await api.renameDriveEntry(entry.id, newName);
+            await loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
+            showToast(`Renamed to "${newName}"`);
+          }}
+          onTrashEntries={async (list) => {
+            for (const item of list) {
+              await api.trashDriveEntry(item.id);
+            }
+            await loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
+            showToast(list.length === 1 ? `Moved "${list[0].name}" to trash` : `Moved ${list.length} items to trash`);
+          }}
           onDownload={(e) => void handleDownloadEntry(e)}
           onDownloadBatch={(list) => void handleDownloadBatch(list)}
           onGetThumbnail={(id) => api.getDriveThumbnail(id)}
