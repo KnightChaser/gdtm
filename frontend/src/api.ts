@@ -122,7 +122,7 @@ export const defaultBackend: BackendAPI = {
   },
   async appInfo() {
     const app = wailsApp();
-    if (!app) return { name: "gdtm", version: "1.0.0", status: "ready" };
+    if (!app) return { name: "gdtm", version: "1.1.0", status: "ready" };
     return app.AppInfo();
   },
   async checkForUpdates() {

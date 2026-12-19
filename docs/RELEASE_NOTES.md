@@ -1,17 +1,21 @@
-# Release Notes — `gdtm v1.0.0`
+# Release Notes — `gdtm v1.1.0`
 
 **Date:** 2026-12-19  
 **Target:** Windows 11 x64 (`windows/amd64`)
 
-`gdtm v1.0.0` is the first stable release of **Google Drive Transfer Manager**, verified with a multi-reboot, multi-hour **273 GiB** real-world Google Drive upload and full SHA-256 verification.
+`gdtm v1.1.0` builds on the `v1.0.0` foundation with release update checking, richer History search/filtering/sorting, cumulative lifetime statistics, pre-download filename conflict handling, and UI/UX telemetry improvements.
 
 ## Highlights
 
-- **Resumable Large-File Transfers:** Streams uploads via `io.NewSectionReader` (no second local copy) and downloads into durable `.part` files (`File.Sync` before SQLite offset commit) with `int64` offsets supporting >4 GiB and multi-hundred-GiB files.
-- **Crash, Reboot & Network Recovery:** SQLite WAL + `synchronous=FULL` checkpoints at `%LOCALAPPDATA%\gdtm\gdtm.db` recover interrupted jobs to `Paused` on startup; uploads probe the server (`Content-Range: bytes */T`) and downloads truncate uncommitted `.part` tails. Includes `R10` retry/resume after auth/permission/quota resolution.
-- **Integrity & Telemetry:** Streaming SHA-256/MD5 verification with a 4 MiB read buffer, contradictory checksum detection (`R11`), hashing progress (`R12`), 120s chunk-commit ETA estimation, live buffered + confirmed dual progress bar, dynamic window title & tray tooltip, and a qBitTorrent-style global `Speed` graph (`1m` / `5m` / `30m` / `3h`).
-- **Desktop Integration & Safety:** Windows system tray hide-on-close, single-instance mutex guard, drag-and-drop file upload in `Transfers`, pre-download free disk space & FAT32 4 GiB checks, ~7-day upload session expiry warning, and Settings `Local Data` (`Open data folder` / confirmed `Clear local data`).
-- **Standalone UI:** Wails v2 + React/TypeScript UI with locally bundled Geist Mono font, `Transfers`, `Google Drive`, `History` (paginated with bulk delete & single-column copyable Details modal), `Speed`, and `Settings` tabs.
+- **About & GitHub Release Update Check:** Added an `About` card in `Settings` displaying the current version (`v1.1.0`), a manual `Check for updates` action against GitHub `releases/latest` (semver comparison, no auto-install), and safe external link opening to GitHub Releases.
+- **History Date Column, Search, Filters & Unicode Sort:** Added a `Date` (`MM-DD HH:MM`) column to `History`, keyword search (matching filename, local path, checksums, and sanitized error), Direction/Status filters, and full Unicode + natural numeric sorting (`Intl.Collator`).
+- **Cumulative Lifetime Statistics:** Persisted lifetime totals (uploaded bytes, downloaded bytes, completed file count) in `History`; automatically seeded from existing completed jobs, preserved across `RemoveJob`, and reset on `Clear local data`.
+- **Pre-Download Filename Conflict Resolution:** Detects existing target files before starting single-file downloads and prompts with `Rename & Download`, `Replace Existing`, or `Cancel` (batch downloads auto-rename).
+- **Telemetry, Display & Explorer-Style Drive Multi-Select:**
+  - 1-second live ETA countdown between confirmed chunk updates.
+  - Visible progress shimmer on the confirmed bar for large files.
+  - Configurable `Size unit` (`auto` / `B` / `KiB` / `MiB` / `GiB` / `KB` / `MB` / `GB`) with consistent `LocaleGrouping` (`1,000` vs `1000`).
+  - Explorer-style multi-select (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, drag marquee) with `Download selected (N)` in the `Google Drive` tab.
 
 ## Reproducible Build
 
