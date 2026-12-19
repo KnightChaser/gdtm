@@ -31,7 +31,8 @@ export function AnimatedMetricText({ text, enabled = false, grouping = true }: P
               <NumberFlow
                 key={idx}
                 value={val}
-                transformTiming={{ duration: 200, easing: "ease-out" }}
+                isolate
+                transformTiming={{ duration: 0 }}
                 spinTiming={{ duration: 200, easing: "ease-out" }}
                 opacityTiming={{ duration: 150, easing: "ease-out" }}
                 format={{
