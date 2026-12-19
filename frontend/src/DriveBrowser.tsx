@@ -1,6 +1,52 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DriveThumbnail, Preferences, RemoteEntry } from "./types";
 
+function EyeIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+  );
+}
+
+function renderHighlightedName(name: string, query: string) {
+  const q = query.trim();
+  if (!q) return name;
+  const lowerName = name.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const parts: Array<string | JSX.Element> = [];
+  let cursor = 0;
+  let key = 0;
+  while (cursor < name.length) {
+    const idx = lowerName.indexOf(lowerQ, cursor);
+    if (idx < 0) {
+      parts.push(name.slice(cursor));
+      break;
+    }
+    if (idx > cursor) {
+      parts.push(name.slice(cursor, idx));
+    }
+    parts.push(
+      <strong key={key++} className="search-match">
+        {name.slice(idx, idx + q.length)}
+      </strong>
+    );
+    cursor = idx + q.length;
+  }
+  return <>{parts}</>;
+}
+
 interface Breadcrumb {
   id: string;
   name: string;
@@ -159,6 +205,10 @@ export function DriveBrowser({
   }, [previewEntry, previewableEntries, openPreview]);
 
   const handleRowClick = (idx: number, entry: RemoteEntry, ev: React.MouseEvent) => {
+    if (entry.isFolder) {
+      onNavigate([...breadcrumbs, { id: entry.id, name: entry.name }], entry.id);
+      return;
+    }
     if (!isSelectable(entry)) return;
     if (ev.shiftKey && anchorIdx !== null) {
       const lo = Math.min(anchorIdx, idx);
@@ -320,27 +370,36 @@ export function DriveBrowser({
                   ref={(el) => {
                     rowRefs.current[e.id] = el;
                   }}
-                  className={selectedIds.has(e.id) ? "selected" : ""}
+                  className={`row-clickable${selectedIds.has(e.id) ? " selected" : ""}`}
                   onClick={(ev) => handleRowClick(idx, e, ev)}
+                  onDoubleClick={() => {
+                    if (!e.isFolder) onOpenInDrive(e);
+                  }}
                 >
-                  <td className="cell-truncate" title={e.name} onClick={(ev) => ev.stopPropagation()}>
+                  <td className="cell-truncate" title={e.name}>
                     {e.isFolder ? (
                       <button
                         type="button"
                         className="link-btn cell-truncate"
                         title={e.name}
-                        onClick={() => onNavigate([...breadcrumbs, { id: e.id, name: e.name }], e.id)}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          onNavigate([...breadcrumbs, { id: e.id, name: e.name }], e.id);
+                        }}
                       >
-                        📁 {e.name}
+                        📁 {renderHighlightedName(e.name, searchQuery)}
                       </button>
                     ) : (
                       <button
                         type="button"
                         className="link-btn cell-truncate"
                         title={`Open ${e.name} in Google Drive`}
-                        onClick={() => onOpenInDrive(e)}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          onOpenInDrive(e);
+                        }}
                       >
-                        {e.name}
+                        {renderHighlightedName(e.name, searchQuery)}
                       </button>
                     )}
                   </td>
@@ -354,17 +413,31 @@ export function DriveBrowser({
                     {!e.isFolder && (
                       <div className="actions-group">
                         {e.hasThumbnail && (
-                          <button type="button" onClick={() => openPreview(e)}>
-                            Preview
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label="Preview"
+                            title="Preview"
+                            onClick={() => openPreview(e)}
+                          >
+                            <EyeIcon />
                           </button>
                         )}
                         <button
                           type="button"
+                          className="icon-btn"
+                          aria-label="Download"
                           disabled={Boolean(e.unsupportedReason) || !e.canDownload}
-                          title={e.unsupportedReason || ""}
+                          title={
+                            e.unsupportedReason
+                              ? `Unsupported: ${e.unsupportedReason}`
+                              : !e.canDownload
+                                ? "Unsupported"
+                                : "Download"
+                          }
                           onClick={() => onDownload(e)}
                         >
-                          {e.unsupportedReason ? "Unsupported" : "Download"}
+                          <DownloadIcon />
                         </button>
                       </div>
                     )}
@@ -382,11 +455,11 @@ export function DriveBrowser({
       {previewEntry && (
         <div className="modal-backdrop" onClick={() => setPreviewEntry(null)}>
           <div className="modal-card preview-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <strong className="cell-truncate" title={previewEntry.name}>
+            <div className="modal-header preview-modal-header">
+              <strong className="preview-modal-title" title={previewEntry.name}>
                 {previewEntry.name}
               </strong>
-              <button type="button" onClick={() => setPreviewEntry(null)}>
+              <button type="button" className="modal-close-btn" onClick={() => setPreviewEntry(null)}>
                 Close
               </button>
             </div>

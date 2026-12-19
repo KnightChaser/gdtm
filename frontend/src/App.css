@@ -635,7 +635,25 @@ textarea {
 .col-type { width: 220px; }
 .col-actions { width: 184px; }
 .col-history-actions { width: 108px; }
-.col-drive-action { width: 170px; }
+.col-drive-action { width: 96px; }
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 7px;
+}
+
+.row-clickable {
+  cursor: pointer;
+}
+
+.search-match {
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .drive-search-bar {
   display: flex;
@@ -652,6 +670,28 @@ textarea {
 .preview-modal {
   max-width: 760px;
   width: 92vw;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.preview-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.preview-modal-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-close-btn {
+  flex-shrink: 0;
 }
 
 .preview-stage {

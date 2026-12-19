@@ -218,10 +218,11 @@ describe("App", () => {
     const searchInput = screen.getByPlaceholderText("Search in this folder...");
     fireEvent.change(searchInput, { target: { value: "beta" } });
     expect(screen.queryByText("alpha.png")).toBeNull();
-    expect(screen.getByText("beta.jpg")).toBeTruthy();
+    const highlighted = document.querySelector("strong.search-match");
+    expect(highlighted?.textContent).toBe("beta");
 
     fireEvent.change(searchInput, { target: { value: "" } });
-    const previewButtons = screen.getAllByText("Preview");
+    const previewButtons = screen.getAllByRole("button", { name: "Preview" });
     expect(previewButtons).toHaveLength(2);
 
     fireEvent.click(previewButtons[0]);
