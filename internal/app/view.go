@@ -60,6 +60,7 @@ type JobView struct {
 	CheckpointText     string    `json:"checkpointText"`
 	CreatedAtText      string    `json:"createdAtText"`
 	UpdatedAtText      string    `json:"updatedAtText"`
+	UpdatedAtUnix      int64     `json:"updatedAtUnix,omitempty"`
 	SourceChecksum     string    `json:"sourceChecksum,omitempty"`
 	RemoteChecksum     string    `json:"remoteChecksum,omitempty"`
 	RetryCount         int       `json:"retryCount"`
@@ -184,6 +185,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		CheckpointText:      cpText,
 		CreatedAtText:       j.CreatedAt.Local().Format("2006-01-02 15:04:05"),
 		UpdatedAtText:       j.UpdatedAt.Local().Format("2006-01-02 15:04:05"),
+		UpdatedAtUnix:       j.UpdatedAt.Unix(),
 		SourceChecksum:      j.SourceChecksum,
 		RemoteChecksum:      j.RemoteChecksum,
 		RetryCount:          j.RetryCount,
