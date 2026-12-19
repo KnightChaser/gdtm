@@ -116,7 +116,13 @@ export interface RemoteEntry {
   isFolder: boolean;
   isGoogleNative: boolean;
   isShortcut: boolean;
+  hasThumbnail?: boolean;
   unsupportedReason?: string;
+}
+
+export interface DriveThumbnail {
+  dataUrl: string;
+  mimeType: string;
 }
 
 export type SpeedUnit =

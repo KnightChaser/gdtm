@@ -717,6 +717,7 @@ export function App({ api = defaultBackend }: AppProps) {
           onRefresh={(id) => void loadDrive(id)}
           onDownload={(e) => void handleDownloadEntry(e)}
           onDownloadBatch={(list) => void handleDownloadBatch(list)}
+          onGetThumbnail={(id) => api.getDriveThumbnail(id)}
           onOpenInDrive={(e) => void api.openDriveFile(e.id, e.isFolder).catch((err) => setActionError(String(err)))}
         />
       )}

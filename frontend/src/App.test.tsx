@@ -17,6 +17,7 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     disconnect: vi.fn().mockResolvedValue(undefined),
     listDriveFolder: vi.fn().mockResolvedValue({ entries: [], nextPageToken: "" }),
     createDriveFolder: vi.fn(),
+    getDriveThumbnail: vi.fn().mockResolvedValue({ dataUrl: "data:image/png;base64,AA==", mimeType: "image/png" }),
     openDriveFile: vi.fn().mockResolvedValue(undefined),
     openDataFolder: vi.fn().mockResolvedValue(undefined),
     clearLocalData: vi.fn().mockResolvedValue(undefined),
@@ -160,5 +161,78 @@ describe("App", () => {
     render(<App api={api} />);
     await waitFor(() => expect(screen.getByText(/Throttle:/)).toBeTruthy());
     expect(screen.getAllByText(/\(4\.00 MiB\/s max\)/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("filters Drive folder by filename and navigates preview modal with keyboard", async () => {
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            id: "f1",
+            name: "alpha.png",
+            mimeType: "image/png",
+            size: 2048,
+            modifiedTime: "2026-12-19T10:00:00Z",
+            canDownload: true,
+            isFolder: false,
+            isGoogleNative: false,
+            isShortcut: false,
+            hasThumbnail: true
+          },
+          {
+            id: "f2",
+            name: "beta.jpg",
+            mimeType: "image/jpeg",
+            size: 4096,
+            modifiedTime: "2026-12-19T11:00:00Z",
+            canDownload: true,
+            isFolder: false,
+            isGoogleNative: false,
+            isShortcut: false,
+            hasThumbnail: true
+          },
+          {
+            id: "f3",
+            name: "archive.7z",
+            mimeType: "application/x-7z-compressed",
+            size: 8192,
+            modifiedTime: "2026-12-19T12:00:00Z",
+            canDownload: true,
+            isFolder: false,
+            isGoogleNative: false,
+            isShortcut: false,
+            hasThumbnail: false
+          }
+        ],
+        nextPageToken: ""
+      })
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    fireEvent.click(screen.getByText("Refresh"));
+    await waitFor(() => expect(screen.getByText("alpha.png")).toBeTruthy());
+
+    const searchInput = screen.getByPlaceholderText("Search in this folder...");
+    fireEvent.change(searchInput, { target: { value: "beta" } });
+    expect(screen.queryByText("alpha.png")).toBeNull();
+    expect(screen.getByText("beta.jpg")).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: "" } });
+    const previewButtons = screen.getAllByText("Preview");
+    expect(previewButtons).toHaveLength(2);
+
+    fireEvent.click(previewButtons[0]);
+    await waitFor(() => expect(api.getDriveThumbnail).toHaveBeenCalledWith("f1"));
+    await waitFor(() => expect(screen.getByAltText("alpha.png")).toBeTruthy());
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await waitFor(() => expect(api.getDriveThumbnail).toHaveBeenCalledWith("f2"));
+    await waitFor(() => expect(screen.getByAltText("beta.jpg")).toBeTruthy());
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByAltText("beta.jpg")).toBeNull());
   });
 });

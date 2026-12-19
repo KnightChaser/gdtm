@@ -1,4 +1,4 @@
-import { AppInfo, AuthStatus, DownloadConflict, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
+import { AppInfo, AuthStatus, DownloadConflict, DriveThumbnail, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
 
 export interface BackendAPI {
   subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
@@ -9,6 +9,7 @@ export interface BackendAPI {
   disconnect(): Promise<void>;
   listDriveFolder(parentID: string, pageToken: string): Promise<{ entries: RemoteEntry[]; nextPageToken: string }>;
   createDriveFolder(parentID: string, name: string): Promise<RemoteEntry>;
+  getDriveThumbnail(fileID: string): Promise<DriveThumbnail>;
   openDriveFile(fileID: string, isFolder: boolean): Promise<void>;
   pickLocalFiles(): Promise<string[]>;
   pickLocalDirectory(): Promise<string>;
@@ -104,6 +105,11 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Wails backend unavailable");
     return app.CreateDriveFolder(parentID, name);
+  },
+  async getDriveThumbnail(fileID: string) {
+    const app = wailsApp();
+    if (!app?.GetDriveThumbnail) throw new Error("Wails backend unavailable");
+    return app.GetDriveThumbnail(fileID);
   },
   async openDriveFile(fileID: string, isFolder: boolean) {
     const app = wailsApp();

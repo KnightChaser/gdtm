@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { Preferences, RemoteEntry } from "./types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DriveThumbnail, Preferences, RemoteEntry } from "./types";
 
 interface Breadcrumb {
   id: string;
@@ -15,6 +15,7 @@ interface Props {
   onRefresh: (folderId: string) => void;
   onDownload: (entry: RemoteEntry) => void;
   onDownloadBatch: (entries: RemoteEntry[]) => void;
+  onGetThumbnail: (fileId: string) => Promise<DriveThumbnail>;
   onOpenInDrive: (entry: RemoteEntry) => void;
 }
 
@@ -69,22 +70,93 @@ export function DriveBrowser({
   onRefresh,
   onDownload,
   onDownloadBatch,
+  onGetThumbnail,
   onOpenInDrive
 }: Props) {
   const current = breadcrumbs[breadcrumbs.length - 1];
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [anchorIdx, setAnchorIdx] = useState<number | null>(null);
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [previewEntry, setPreviewEntry] = useState<RemoteEntry | null>(null);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [thumbLoading, setThumbLoading] = useState(false);
+  const [thumbError, setThumbError] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const thumbCacheRef = useRef<Record<string, string>>({});
+  const previewReqRef = useRef(0);
 
   useEffect(() => {
     setSelectedIds(new Set());
     setAnchorIdx(null);
+    setSearchQuery("");
+    setPreviewEntry(null);
   }, [entries]);
 
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((e) => e.name.toLowerCase().includes(q));
+  }, [entries, searchQuery]);
+
   const isSelectable = (e: RemoteEntry) => !e.isFolder && !e.unsupportedReason && e.canDownload;
-  const selectedEntries = entries.filter((e) => selectedIds.has(e.id) && isSelectable(e));
+  const selectedEntries = filteredEntries.filter((e) => selectedIds.has(e.id) && isSelectable(e));
+  const previewableEntries = useMemo(
+    () => filteredEntries.filter((e) => !e.isFolder && e.hasThumbnail),
+    [filteredEntries]
+  );
+
+  const openPreview = useCallback(
+    (entry: RemoteEntry) => {
+      const reqId = ++previewReqRef.current;
+      setPreviewEntry(entry);
+      setThumbError(null);
+      const cached = thumbCacheRef.current[entry.id];
+      if (cached) {
+        setThumbUrl(cached);
+        setThumbLoading(false);
+        return;
+      }
+      setThumbUrl(null);
+      setThumbLoading(true);
+      onGetThumbnail(entry.id)
+        .then((res) => {
+          if (previewReqRef.current !== reqId) return;
+          thumbCacheRef.current[entry.id] = res.dataUrl;
+          setThumbUrl(res.dataUrl);
+          setThumbLoading(false);
+        })
+        .catch((err: unknown) => {
+          if (previewReqRef.current !== reqId) return;
+          setThumbError(err instanceof Error ? err.message : String(err));
+          setThumbLoading(false);
+        });
+    },
+    [onGetThumbnail]
+  );
+
+  useEffect(() => {
+    if (!previewEntry) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setPreviewEntry(null);
+        return;
+      }
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      const idx = previewableEntries.findIndex((e) => e.id === previewEntry.id);
+      if (idx < 0) return;
+      if (ev.key === "ArrowLeft" && idx > 0) {
+        ev.preventDefault();
+        openPreview(previewableEntries[idx - 1]);
+      } else if (ev.key === "ArrowRight" && idx < previewableEntries.length - 1) {
+        ev.preventDefault();
+        openPreview(previewableEntries[idx + 1]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewEntry, previewableEntries, openPreview]);
 
   const handleRowClick = (idx: number, entry: RemoteEntry, ev: React.MouseEvent) => {
     if (!isSelectable(entry)) return;
@@ -93,7 +165,7 @@ export function DriveBrowser({
       const hi = Math.max(anchorIdx, idx);
       const next = new Set(ev.ctrlKey || ev.metaKey ? selectedIds : []);
       for (let i = lo; i <= hi; i++) {
-        if (isSelectable(entries[i])) next.add(entries[i].id);
+        if (isSelectable(filteredEntries[i])) next.add(filteredEntries[i].id);
       }
       setSelectedIds(next);
       return;
@@ -117,9 +189,10 @@ export function DriveBrowser({
       className="panel"
       tabIndex={0}
       onKeyDown={(ev) => {
+        if ((ev.target as HTMLElement)?.tagName === "INPUT") return;
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "a") {
           ev.preventDefault();
-          setSelectedIds(new Set(entries.filter(isSelectable).map((e) => e.id)));
+          setSelectedIds(new Set(filteredEntries.filter(isSelectable).map((e) => e.id)));
         }
       }}
     >
@@ -157,7 +230,25 @@ export function DriveBrowser({
           </button>
         </div>
       </div>
-      {entries.length > 0 ? (
+      <div className="drive-search-bar">
+        <input
+          type="search"
+          placeholder="Search in this folder..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
+        {searchQuery && (
+          <button type="button" onClick={() => setSearchQuery("")}>
+            Clear
+          </button>
+        )}
+        {searchQuery && (
+          <span className="settings-note" style={{ margin: 0 }}>
+            {filteredEntries.length} / {entries.length}
+          </span>
+        )}
+      </div>
+      {filteredEntries.length > 0 ? (
         <div
           ref={wrapRef}
           className="drive-table-wrap"
@@ -182,7 +273,7 @@ export function DriveBrowser({
               const selTop = Math.min(me.clientY, ev.clientY);
               const selBottom = Math.max(me.clientY, ev.clientY);
               const next = new Set<string>();
-              for (const entry of entries) {
+              for (const entry of filteredEntries) {
                 if (!isSelectable(entry)) continue;
                 const rowEl = rowRefs.current[entry.id];
                 if (!rowEl) continue;
@@ -223,7 +314,7 @@ export function DriveBrowser({
               </tr>
             </thead>
             <tbody>
-              {entries.map((e, idx) => (
+              {filteredEntries.map((e, idx) => (
                 <tr
                   key={e.id}
                   ref={(el) => {
@@ -259,16 +350,23 @@ export function DriveBrowser({
                   <td className="num" title={e.isFolder ? "" : `${e.size} B`}>
                     {e.isFolder ? "—" : formatEntrySize(e.size, prefs)}
                   </td>
-                  <td onClick={(ev) => ev.stopPropagation()}>
+                  <td className="actions-cell" onClick={(ev) => ev.stopPropagation()}>
                     {!e.isFolder && (
-                      <button
-                        type="button"
-                        disabled={Boolean(e.unsupportedReason) || !e.canDownload}
-                        title={e.unsupportedReason || ""}
-                        onClick={() => onDownload(e)}
-                      >
-                        {e.unsupportedReason ? "Unsupported" : "Download"}
-                      </button>
+                      <div className="actions-group">
+                        {e.hasThumbnail && (
+                          <button type="button" onClick={() => openPreview(e)}>
+                            Preview
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={Boolean(e.unsupportedReason) || !e.canDownload}
+                          title={e.unsupportedReason || ""}
+                          onClick={() => onDownload(e)}
+                        >
+                          {e.unsupportedReason ? "Unsupported" : "Download"}
+                        </button>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -277,7 +375,79 @@ export function DriveBrowser({
           </table>
         </div>
       ) : (
-        <p className="empty-state">This folder is empty.</p>
+        <p className="empty-state">
+          {entries.length === 0 ? "This folder is empty." : "No matching files in this folder."}
+        </p>
+      )}
+      {previewEntry && (
+        <div className="modal-backdrop" onClick={() => setPreviewEntry(null)}>
+          <div className="modal-card preview-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong className="cell-truncate" title={previewEntry.name}>
+                {previewEntry.name}
+              </strong>
+              <button type="button" onClick={() => setPreviewEntry(null)}>
+                Close
+              </button>
+            </div>
+            <div className="preview-stage">
+              {thumbLoading && <span className="settings-note">Loading preview...</span>}
+              {!thumbLoading && thumbError && <span className="error-text">{thumbError}</span>}
+              {!thumbLoading && !thumbError && thumbUrl && (
+                <img className="preview-img" src={thumbUrl} alt={previewEntry.name} />
+              )}
+            </div>
+            <div className="preview-meta">
+              <span>{previewEntry.mimeType}</span>
+              <span className="num">{formatEntrySize(previewEntry.size, prefs)}</span>
+              {previewEntry.modifiedTime && (
+                <span className="num">{new Date(previewEntry.modifiedTime).toLocaleString()}</span>
+              )}
+            </div>
+            <div className="toolbar" style={{ marginBottom: 0 }}>
+              <div className="card-actions-group">
+                <button
+                  type="button"
+                  disabled={previewableEntries.findIndex((e) => e.id === previewEntry.id) <= 0}
+                  onClick={() => {
+                    const idx = previewableEntries.findIndex((e) => e.id === previewEntry.id);
+                    if (idx > 0) openPreview(previewableEntries[idx - 1]);
+                  }}
+                >
+                  ← Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={(() => {
+                    const idx = previewableEntries.findIndex((e) => e.id === previewEntry.id);
+                    return idx < 0 || idx >= previewableEntries.length - 1;
+                  })()}
+                  onClick={() => {
+                    const idx = previewableEntries.findIndex((e) => e.id === previewEntry.id);
+                    if (idx >= 0 && idx < previewableEntries.length - 1) {
+                      openPreview(previewableEntries[idx + 1]);
+                    }
+                  }}
+                >
+                  Next →
+                </button>
+              </div>
+              <div className="card-actions-group">
+                <button type="button" onClick={() => onOpenInDrive(previewEntry)}>
+                  Open in Drive
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={Boolean(previewEntry.unsupportedReason) || !previewEntry.canDownload}
+                  onClick={() => onDownload(previewEntry)}
+                >
+                  Download
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );
