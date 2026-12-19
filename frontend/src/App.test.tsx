@@ -20,6 +20,15 @@ function makeMockAPI(overrides: Partial<BackendAPI> = {}): BackendAPI {
     openDriveFile: vi.fn().mockResolvedValue(undefined),
     openDataFolder: vi.fn().mockResolvedValue(undefined),
     clearLocalData: vi.fn().mockResolvedValue(undefined),
+    appInfo: vi.fn().mockResolvedValue({ name: "gdtm", version: "1.0.0", status: "ready" }),
+    checkForUpdates: vi.fn().mockResolvedValue({
+      currentVersion: "1.0.0",
+      latestVersion: "1.0.0",
+      hasUpdate: false,
+      releaseUrl: "https://github.com/KnightChaser/gdtm/releases/latest",
+      checkedAt: "2026-12-19 22:00:00"
+    }),
+    openExternalURL: vi.fn().mockResolvedValue(undefined),
     pickLocalFiles: vi.fn().mockResolvedValue([]),
     pickLocalDirectory: vi.fn().mockResolvedValue(""),
     enqueueUpload: vi.fn(),

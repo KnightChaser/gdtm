@@ -1,4 +1,4 @@
-import { AuthStatus, JobView, Preferences, RemoteEntry, TransferSnapshot } from "./types";
+import { AppInfo, AuthStatus, JobView, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
 
 export interface BackendAPI {
   subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
@@ -25,6 +25,9 @@ export interface BackendAPI {
   savePreferences(p: Preferences): Promise<void>;
   openDataFolder(): Promise<void>;
   clearLocalData(): Promise<void>;
+  appInfo(): Promise<AppInfo>;
+  checkForUpdates(): Promise<UpdateCheckResult>;
+  openExternalURL(url: string): Promise<void>;
 }
 
 declare global {
@@ -108,6 +111,21 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Wails backend unavailable");
     return app.ClearLocalData();
+  },
+  async appInfo() {
+    const app = wailsApp();
+    if (!app) return { name: "gdtm", version: "1.0.0", status: "ready" };
+    return app.AppInfo();
+  },
+  async checkForUpdates() {
+    const app = wailsApp();
+    if (!app) throw new Error("Wails backend unavailable");
+    return app.CheckForUpdates();
+  },
+  async openExternalURL(url: string) {
+    const app = wailsApp();
+    if (!app) return;
+    return app.OpenExternalURL(url);
   },
   async pickLocalFiles() {
     const app = wailsApp();

@@ -5,7 +5,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import { SpeedGraph, type SpeedSample } from "./SpeedGraph";
 import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
-import { AuthStatus, JobView, Preferences, RemoteEntry } from "./types";
+import { AuthStatus, JobView, Preferences, RemoteEntry, UpdateCheckResult } from "./types";
 
 type Tab = "transfers" | "drive" | "history" | "speed" | "settings";
 
@@ -46,6 +46,9 @@ export function App({ api = defaultBackend }: AppProps) {
   const [oauthJson, setOauthJson] = useState("");
   const [confirmClearData, setConfirmClearData] = useState(false);
   const [clearingData, setClearingData] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.0.0");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; kind: "info" | "warn" } | null>(null);
@@ -67,11 +70,12 @@ export function App({ api = defaultBackend }: AppProps) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.getAuthStatus(), api.getPreferences()])
-      .then(([status, preferences]) => {
+    Promise.all([api.getAuthStatus(), api.getPreferences(), api.appInfo()])
+      .then(([status, preferences, info]) => {
         if (!active) return;
         setAuth(status);
         setSavedPrefs(preferences);
+        if (info?.version) setAppVersion(info.version);
       })
       .catch(() => {
         if (active) setLoadError("Could not load account or preferences.");
@@ -111,6 +115,20 @@ export function App({ api = defaultBackend }: AppProps) {
     }
     prevJobStatesRef.current = next;
   }, [jobs, showToast]);
+
+  const handleCheckUpdates = async () => {
+    setActionError(null);
+    setCheckingUpdate(true);
+    try {
+      const res = await api.checkForUpdates();
+      setUpdateStatus(res);
+      showToast(res.hasUpdate ? `Update available: v${res.latestVersion}` : "gdtm is up to date.");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not check for updates.");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const changeAccount = async () => {
     setActionError(null);
@@ -693,6 +711,13 @@ export function App({ api = defaultBackend }: AppProps) {
             void api.openDataFolder().catch(() => setActionError("Could not open local data folder."))
           }
           onRequestClearData={() => setConfirmClearData(true)}
+          appVersion={appVersion}
+          checkingUpdate={checkingUpdate}
+          updateStatus={updateStatus}
+          onCheckUpdates={() => void handleCheckUpdates()}
+          onOpenExternalURL={(url) =>
+            void api.openExternalURL(url).catch((err) => setActionError(String(err)))
+          }
         />
       )}
 

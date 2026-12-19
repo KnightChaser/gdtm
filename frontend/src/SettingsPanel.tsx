@@ -1,4 +1,4 @@
-import type { AuthStatus, Preferences } from "./types";
+import type { AuthStatus, Preferences, UpdateCheckResult } from "./types";
 
 interface Props {
   auth: AuthStatus;
@@ -13,6 +13,11 @@ interface Props {
   clearingData: boolean;
   onOpenDataFolder: () => void;
   onRequestClearData: () => void;
+  appVersion: string;
+  checkingUpdate: boolean;
+  updateStatus: UpdateCheckResult | null;
+  onCheckUpdates: () => void;
+  onOpenExternalURL: (url: string) => void;
 }
 
 export function SettingsPanel({
@@ -27,7 +32,12 @@ export function SettingsPanel({
   hasActiveTransfer,
   clearingData,
   onOpenDataFolder,
-  onRequestClearData
+  onRequestClearData,
+  appVersion,
+  checkingUpdate,
+  updateStatus,
+  onCheckUpdates,
+  onOpenExternalURL
 }: Props) {
   return (
     <section className="panel settings-panel">
@@ -192,6 +202,45 @@ export function SettingsPanel({
             {clearingData ? "Clearing..." : "Clear local data"}
           </button>
         </div>
+      </div>
+
+      <div className="settings-card">
+        <h2>About</h2>
+        <p className="settings-note">
+          <strong>gdtm — Google Drive Transfer Manager</strong> · Version <span className="num">v{appVersion}</span>
+        </p>
+        <div className="toolbar" style={{ marginTop: 10, marginBottom: 0 }}>
+          <button type="button" disabled={checkingUpdate} onClick={onCheckUpdates}>
+            {checkingUpdate ? "Checking..." : "Check for updates"}
+          </button>
+          <button type="button" onClick={() => onOpenExternalURL("https://github.com/KnightChaser/gdtm")}>
+            GitHub Repository
+          </button>
+        </div>
+        {updateStatus && (
+          <div className="toolbar" style={{ marginTop: 10, marginBottom: 0 }}>
+            {updateStatus.hasUpdate ? (
+              <>
+                <span className="settings-note" style={{ margin: 0 }}>
+                  Update available: <strong className="num">v{updateStatus.latestVersion}</strong> (checked{" "}
+                  {updateStatus.checkedAt})
+                </span>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => onOpenExternalURL(updateStatus.releaseUrl)}
+                >
+                  Open Release Page
+                </button>
+              </>
+            ) : (
+              <span className="settings-note" style={{ margin: 0 }}>
+                You are up to date (<span className="num">v{updateStatus.currentVersion}</span> · checked{" "}
+                {updateStatus.checkedAt}).
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

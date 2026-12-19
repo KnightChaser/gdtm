@@ -1,3 +1,17 @@
+export interface AppInfo {
+  name: string;
+  version: string;
+  status: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  checkedAt: string;
+}
+
 export interface AuthStatus {
   connected: boolean;
   accountId?: string;
