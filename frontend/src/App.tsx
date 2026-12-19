@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatedMetricText } from "./AnimatedMetricText";
 import { HashProgressPanel, LocalActivity } from "./AppModals";
 import { DriveBrowser } from "./DriveBrowser";
+import { PaginationBar } from "./PaginationBar";
 import { QueueOverview } from "./QueueOverview";
 import { formatSpeed } from "./format";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
@@ -470,6 +471,15 @@ export function App({ api = defaultBackend }: AppProps) {
     safeHistoryPage * HISTORY_PAGE_SIZE
   );
 
+  const [transfersPage, setTransfersPage] = useState(1);
+  const TRANSFERS_PAGE_SIZE = 20;
+  const totalTransfersPages = Math.max(1, Math.ceil(activeJobs.length / TRANSFERS_PAGE_SIZE));
+  const safeTransfersPage = Math.min(transfersPage, totalTransfersPages);
+  const pagedActiveJobs = activeJobs.slice(
+    (safeTransfersPage - 1) * TRANSFERS_PAGE_SIZE,
+    safeTransfersPage * TRANSFERS_PAGE_SIZE
+  );
+
   useEffect(() => {
     setHistoryPage(1);
   }, [historyQuery, historyDir, historyStatus, historySort]);
@@ -902,7 +912,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 </tr>
               </thead>
               <tbody>
-                {activeJobs.map((j) => (
+                {pagedActiveJobs.map((j) => (
                   <tr key={j.id} className={selectedJobId === j.id ? "selected" : ""} onClick={() => setSelectedJobId(j.id)}>
                     <td className="col-check" onClick={(e) => e.stopPropagation()}>
                       <input
@@ -950,6 +960,13 @@ export function App({ api = defaultBackend }: AppProps) {
                 ))}
               </tbody>
             </table>
+            <PaginationBar
+              page={safeTransfersPage}
+              totalPages={totalTransfersPages}
+              totalItems={activeJobs.length}
+              pageSize={TRANSFERS_PAGE_SIZE}
+              onPageChange={setTransfersPage}
+            />
             </>
           )}
         </section>
@@ -1172,27 +1189,13 @@ export function App({ api = defaultBackend }: AppProps) {
                   ))}
                 </tbody>
               </table>
-              {totalHistoryPages > 1 && (
-                <div className="pagination-bar">
-                  <button
-                    type="button"
-                    disabled={safeHistoryPage <= 1}
-                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-                  >
-                    Previous
-                  </button>
-                  <span className="settings-note" style={{ margin: 0 }}>
-                    Page {safeHistoryPage} / {totalHistoryPages} · {historyJobs.length} items
-                  </span>
-                  <button
-                    type="button"
-                    disabled={safeHistoryPage >= totalHistoryPages}
-                    onClick={() => setHistoryPage((p) => Math.min(totalHistoryPages, p + 1))}
-                  >
-                    Next
-                  </button>
-                </div>
-              )}
+              <PaginationBar
+                page={safeHistoryPage}
+                totalPages={totalHistoryPages}
+                totalItems={filteredHistoryJobs.length}
+                pageSize={HISTORY_PAGE_SIZE}
+                onPageChange={setHistoryPage}
+              />
             </>
           ) : (
             <p className="empty-state">No completed or cancelled transfers yet.</p>

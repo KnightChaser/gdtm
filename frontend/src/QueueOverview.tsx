@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AnimatedMetricText } from "./AnimatedMetricText";
+import { PaginationBar } from "./PaginationBar";
 import { formatSize } from "./format";
 import type { JobView, Preferences } from "./types";
 
@@ -334,19 +335,6 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
               All (<AnimatedMetricText text={String(jobs.length)} enabled={animate} grouping={grouping} />)
             </button>
           </div>
-          {totalPages > 1 && (
-            <div className="queue-pagination">
-              <button type="button" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>
-                Prev
-              </button>
-              <span className="num">
-                {safePage} / {totalPages}
-              </span>
-              <button type="button" disabled={safePage >= totalPages} onClick={() => setPage(safePage + 1)}>
-                Next
-              </button>
-            </div>
-          )}
         </div>
         <div className="queue-order-list">
           {pageItems.length > 0 ? (
@@ -373,6 +361,13 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
             </p>
           )}
         </div>
+        <PaginationBar
+          page={safePage}
+          totalPages={totalPages}
+          totalItems={filteredList.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </div>
     </section>
   );

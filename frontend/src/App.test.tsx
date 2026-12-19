@@ -626,4 +626,47 @@ describe("App", () => {
       expect(api.savePreferences).toHaveBeenCalledWith(expect.objectContaining({ animateNumbers: true }))
     );
   });
+
+  it("paginates Transfers at 20 items per page and supports direct page jump", async () => {
+    const jobs = Array.from({ length: 25 }, (_, i) => ({
+      id: `t-${i + 1}`,
+      revision: 1,
+      direction: "upload" as const,
+      originalName: `item-${String(i + 1).padStart(2, "0")}.bin`,
+      localPath: `D:\\item-${i + 1}.bin`,
+      state: "Queued" as const,
+      totalBytes: "1048576",
+      confirmedBytes: "0",
+      inFlightBytes: 0,
+      activityText: "0 B",
+      percentText: "0.00%",
+      percentValue: 0,
+      fractionText: "0 / 1.00 MiB",
+      speedText: "—",
+      etaText: "—",
+      chunkSizeText: "4 MiB",
+      chunksText: "0 / 1",
+      currentChunkText: "1",
+      checkpointText: "—",
+      retryCount: 0
+    }));
+
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listJobs: vi.fn().mockResolvedValue(jobs)
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText("Showing 1–20 of 25")).toBeTruthy());
+    expect(screen.getByText("item-20.bin")).toBeTruthy();
+    expect(screen.queryByText("item-21.bin")).toBeNull();
+
+    const pageInput = screen.getByLabelText("Page number") as HTMLInputElement;
+    fireEvent.change(pageInput, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+
+    await waitFor(() => expect(screen.getByText("Showing 21–25 of 25")).toBeTruthy());
+    expect(screen.getByText("item-21.bin")).toBeTruthy();
+    expect(screen.queryByText("item-20.bin")).toBeNull();
+  });
 });

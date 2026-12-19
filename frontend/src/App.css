@@ -1389,8 +1389,34 @@ textarea {
 
 .pagination-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-top: 12px;
+}
+
+.pagination-info {
+  font-size: 0.85rem;
+}
+
+.pagination-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pagination-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px;
+}
+
+.pagination-jump input {
+  width: 56px;
+  padding: 4px 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
