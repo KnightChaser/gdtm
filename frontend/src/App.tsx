@@ -73,6 +73,8 @@ export function App({ api = defaultBackend }: AppProps) {
   const prevJobStatesRef = useRef<Record<string, string>>({});
   const [globalSpeedSamples, setGlobalSpeedSamples] = useState<SpeedSample[]>([]);
   const activeJobsRef = useRef<JobView[]>([]);
+  const etaAnchorRef = useRef<{ id: string; rev: number; baseSec: number; atMs: number } | null>(null);
+  const [etaTick, setEtaTick] = useState(0);
 
   const showToast = useCallback((message: string, kind: "info" | "warn" = "info") => {
     setToast({ message, kind });
@@ -331,6 +333,39 @@ export function App({ api = defaultBackend }: AppProps) {
     setHistoryPage(1);
   }, [historyQuery, historyDir, historyStatus, historySort]);
   const primaryJob = primaryTransfer(activeJobs);
+  const primaryJobId = primaryJob?.id;
+  const primaryJobRev = primaryJob?.revision;
+  const primaryJobState = primaryJob?.state;
+  const primaryJobEtaSec = primaryJob?.etaSeconds;
+
+  useEffect(() => {
+    if (!primaryJobId || primaryJobState !== "Transferring" || !primaryJobEtaSec || primaryJobEtaSec <= 0) {
+      etaAnchorRef.current = null;
+      return;
+    }
+    const prev = etaAnchorRef.current;
+    if (!prev || prev.id !== primaryJobId || prev.rev !== primaryJobRev || prev.baseSec !== primaryJobEtaSec) {
+      etaAnchorRef.current = { id: primaryJobId, rev: primaryJobRev ?? 0, baseSec: primaryJobEtaSec, atMs: Date.now() };
+    }
+    const id = window.setInterval(() => setEtaTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [primaryJobId, primaryJobRev, primaryJobState, primaryJobEtaSec]);
+
+  void etaTick;
+  const livePrimaryEtaText = useMemo(() => {
+    if (!primaryJob) return "—";
+    const anchor = etaAnchorRef.current;
+    if (
+      primaryJob.state === "Transferring" &&
+      anchor &&
+      anchor.id === primaryJob.id &&
+      (primaryJob.etaSeconds ?? 0) > 0
+    ) {
+      const elapsed = Math.floor((Date.now() - anchor.atMs) / 1000);
+      return formatETASeconds(Math.max(0, anchor.baseSec - elapsed), prefs.etaFormat);
+    }
+    return primaryJob.etaText;
+  }, [primaryJob, prefs.etaFormat, etaTick]);
   const inspectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
 
   useEffect(() => {
@@ -523,7 +558,7 @@ export function App({ api = defaultBackend }: AppProps) {
                 <div>
                   <label>ETA from confirmed progress</label>
                   <div className="num">
-                    {primaryJob.etaText}
+                    {livePrimaryEtaText}
                     {primaryJob.finishAtText ? ` (≈ ${primaryJob.finishAtText})` : ""}
                   </div>
                 </div>
@@ -592,7 +627,7 @@ export function App({ api = defaultBackend }: AppProps) {
                       return <td className="num" title={lp.title}>{lp.label}</td>;
                     })()}
                     <td className="num">{j.speedText}</td>
-                    <td className="num">{j.etaText}</td>
+                    <td className="num">{j.id === primaryJob?.id ? livePrimaryEtaText : j.etaText}</td>
                     <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
                       <div className="actions-group">{jobActions(j, "queue")}</div>
                     </td>
@@ -1051,6 +1086,19 @@ export function App({ api = defaultBackend }: AppProps) {
       )}
     </main>
   );
+}
+
+function formatETASeconds(totalSeconds: number, format: "hhmmss" | "compact") {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (format === "compact") {
+    if (h > 0) return `${h}h ${m}m ${sec}s`;
+    if (m > 0) return `${m}m ${sec}s`;
+    return `${sec}s`;
+  }
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
 function compactDate(text?: string) {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/KnightChaser/gdtm/internal/integrity"
@@ -52,6 +53,7 @@ type JobView struct {
 	AvgSpeedText       string    `json:"avgSpeedText,omitempty"`
 	SpeedBPS           float64   `json:"speedBps,omitempty"`
 	ETAText            string    `json:"etaText"`
+	ETASeconds         int64     `json:"etaSeconds,omitempty"`
 	ElapsedText        string    `json:"elapsedText,omitempty"`
 	FinishAtText       string    `json:"finishAtText,omitempty"`
 	ChunkSizeText      string    `json:"chunkSizeText"`
@@ -138,6 +140,13 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		elapsedText = fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 	}
 	etaText := metrics.FormatETA(rem, live.UsefulBPS, p.ETAFormat)
+	var etaSeconds int64
+	if rem > 0 && live.UsefulBPS > 0 && !math.IsNaN(live.UsefulBPS) && !math.IsInf(live.UsefulBPS, 0) {
+		secs := math.Round(float64(rem) / live.UsefulBPS)
+		if secs <= float64(math.MaxInt64/int64(time.Second)) {
+			etaSeconds = max(1, int64(secs))
+		}
+	}
 	var finishAtText string
 	if j.State == transfer.StateTransferring && rem > 0 {
 		rate := live.UsefulBPS
@@ -177,6 +186,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		AvgSpeedText:        avgSpeedText,
 		SpeedBPS:            live.LocalBPS,
 		ETAText:             etaText,
+		ETASeconds:          etaSeconds,
 		ElapsedText:         elapsedText,
 		FinishAtText:        finishAtText,
 		ChunkSizeText:       metrics.FormatSize(j.ChunkSize, p.UnitSystem, 0),

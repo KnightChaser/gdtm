@@ -50,6 +50,7 @@ export interface HashView {
   avgSpeedText?: string;
   speedBps?: number;
   etaText: string;
+  etaSeconds?: number;
   elapsedText?: string;
   finishAtText?: string;
 }
@@ -85,6 +86,7 @@ export interface JobView {
   avgSpeedText?: string;
   speedBps?: number;
   etaText: string;
+  etaSeconds?: number;
   elapsedText?: string;
   finishAtText?: string;
   chunkSizeText: string;
