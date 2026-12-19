@@ -61,42 +61,25 @@ All `v1.1.0` workstreams (plus pre-download filename conflict resolution) are co
 
 ---
 
-## `v1.2.0` — Bandwidth Control, Previews, Drive Explorer & Polish
+## `v1.2.0` — Bandwidth Control, Previews, Drive Explorer & Polish (Ready for Release)
 
-### 1. Upload / Download Speed Throttle
-- Add `UploadLimitBPS` and `DownloadLimitBPS` (`0` = unlimited) to `metrics.Preferences` and `SettingsPanel.tsx`.
-- Implement a context-aware dynamic token-bucket `io.Reader` / `io.Writer` wrapper applied **only to network I/O** (never hashing), so `Pause`/`Cancel` remain immediately responsive.
-- Support live limit updates from `Settings` without restarting active transfers, and ensure `LocalBPS`, `UsefulBPS`, `ETA`, and the global `Speed` graph reflect throttled rates accurately (with an optional active-limit badge).
+All `v1.2.0` items (1–4, 6–7) are complete:
+1. **Upload / Download Speed Throttle** (live global `BandwidthLimiter`, `Throttle` badge, `(max)` indicator).
+2. **On-Demand Google Drive File Preview** (`FetchThumbnail`, `←`/`→`/`Esc` modal navigation, in-folder search with bold match highlight).
+3. **Optional Number Rolling Animation** (`AnimateNumbers`, `default: off`, `@number-flow/react` across Transfers, History, and Speed).
+4. **Google Drive Explorer Enhancements** (Unicode/natural sorting, `Modified` column, `+ New Folder`, right-click context menu for Rename / Move to trash / Set as Upload Destination, persistent upload destination with root fallback).
+5. **`devDependencies` Security Hygiene** (`npm audit` 0 vulnerabilities, `go mod tidy`).
+6. **Documentation Completion** (`README.md`, beginner-friendly `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`).
 
-### 2. On-Demand Google Drive File Preview
-- Include `thumbnailLink` in `files.list` metadata fields (zero extra API calls during browsing).
-- Add an authenticated `GetDriveThumbnail(fileID)` Wails binding with size cap and MIME allowlist validation.
-- Add a `Preview` button on previewable rows in `Google Drive`; clicking opens a modal with the image, file metadata, `Download` / `Open in Drive` actions, and in-session caching.
+---
 
-### 3. Optional Number Rolling Animation (`default: off`)
-- Add `AnimateNumbers bool` (`default: false`) to `metrics.Preferences` and `SettingsPanel.tsx`.
-- Render numeric counters (ETA, speed, size, progress percent) with `@number-flow/react` using a ~180–200ms transition tuned for 4 Hz updates and `prefers-reduced-motion` support, with zero overhead when disabled.
+## `v1.3.0` — Queue & Batch Transfer Management (Planned)
 
-### 4. Google Drive Explorer Enhancements
-- Add in-folder search/filter input and sort selector (Name with Unicode/natural order, Size, Modified time) in `DriveBrowser.tsx`.
-- Add a `New Folder` creation button (`CreateDriveFolder` backend API + UI modal).
-
-### 5. Batch Download Conflict Policy & Queue Reordering
-- Add configurable conflict policy for batch downloads (`Auto-rename` / `Skip` / `Replace`).
-- Add queue reordering controls (`Move Up` / `Move Down`) for `Queued` jobs in `Transfers`.
-
-### 6. `devDependencies` Security Hygiene
-- Upgrade `vite` / `vitest` dev dependencies to resolve the 5 `npm audit` findings and sync `frontend/package-lock.json`, keeping all frontend tests and production builds green.
-
-### 7. Documentation Completion (`README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`)
-- Bring `README.md` to release-grade completeness (features, overview, quickstart, build/test instructions, documentation links).
-- Sync `docs/USER_GUIDE.md` and `docs/ARCHITECTURE.md` with all `v1.1.0` and `v1.2.0` features.
-
-### Suggested `v1.2.0` Implementation Order
-1. Upload / Download Speed Throttle
-2. On-Demand Google Drive File Preview
-3. Optional Number Rolling Animation (`default: off`)
-4. Google Drive Explorer Enhancements
-5. Batch Download Conflict Policy & Queue Reordering
-6. `devDependencies` Security Hygiene
-7. Documentation Completion (`README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`)
+1. **Task Queue Summary & Pipeline Visualization:**
+   - Live queue summary bar showing total queued/active file count, upload/download breakdown, and remaining bytes.
+   - Lightweight CSS queue pipeline strip visualizing active and upcoming jobs.
+2. **Bulk Queue Controls:**
+   - Multi-select checkboxes in `Transfers` with `Cancel selected`, `Remove selected`, `Cancel all`, and `Clear queue` (with confirmation modal and safe active-last cancellation order).
+3. **Queue Reordering & Batch Download Conflict Policy:**
+   - `Move Up` / `Move Down` controls for `Queued` jobs.
+   - Configurable conflict policy for batch downloads (`Auto-rename` / `Skip` / `Replace`).

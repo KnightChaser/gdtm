@@ -1,76 +1,109 @@
-# gdtm (Google Drive Transfer Manager)
+# gdtm — Google Drive Transfer Manager
 
-Desktop application for transferring large ordinary binary files between a local Windows filesystem and Google Drive, built with Go, Wails v2, React, TypeScript, and Vite.
+`gdtm` is a standalone Windows 11 x64 desktop application for **reliable, resumable, checksum-verified large-file transfers** between a local Windows filesystem and Google Drive. Built with **Go**, **Wails v2**, **React**, **TypeScript**, **Vite**, and **SQLite (WAL)**.
 
-See [SPECIFICATION.md](SPECIFICATION.md) for the authoritative software specification.
+Verified in real-world usage with multi-day, multi-reboot **273+ GiB** Google Drive uploads and full streaming SHA-256 verification.
 
-## Prerequisites (Windows 11 x64)
+---
 
-- **Go**: 1.21+ (`go version`)
-- **Node.js & npm**: Node 22+ (`node -v`, `npm -v`)
-- **Wails v2 CLI**: `go install github.com/wailsapp/wails/v2/cmd/wails@latest` (`wails version`)
-- **Microsoft Edge WebView2 Runtime**: Pre-installed on Windows 11
+## Key Features
+
+- **Resumable Large-File Transfers:**
+  - Streams uploads directly via `io.NewSectionReader` without creating a second local copy.
+  - Downloads into durable `.part` files (`File.Sync` before SQLite offset commit) using `int64` offsets for >4 GiB and multi-hundred-GiB files.
+  - Survives network drops, pauses, and OS reboots: SQLite WAL (`synchronous=FULL`) checkpoints at `%LOCALAPPDATA%\gdtm\gdtm.db` recover interrupted jobs to `Paused` on startup.
+- **End-to-End Integrity & Telemetry:**
+  - Streaming SHA-256 / MD5 verification with a 4 MiB read buffer, contradictory checksum detection, and live hashing progress.
+  - Dual progress bar (server-confirmed + live buffered local I/O), 1-second live ETA countdown, 120s chunk-commit average speed, and dynamic window title / tray tooltip.
+  - qBitTorrent-style global **Speed** graph (`1 min`, `5 min`, `30 min`, `3 hours`).
+  - Optional `@number-flow/react` rolling number animation (`Settings → Animate numbers`, default off).
+- **Live Global Bandwidth Throttle:**
+  - Independently cap upload and download speeds (`KiB/s` or `MiB/s`, `0` = unlimited) in `Settings`.
+  - Applies immediately to active transfers without restarting, while keeping `Pause`/`Cancel` responsive and hashing unthrottled.
+- **Built-in Google Drive Explorer:**
+  - In-folder filename search with bold match highlighting, Unicode + natural numeric sorting, and `Modified` timestamps.
+  - Explorer-style multi-select (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, drag marquee) and batch download.
+  - **On-demand file preview** (`←` / `→` / `Esc` keyboard navigation, zero background traffic when browsing).
+  - Right-click context menu (`New folder`, `Rename`, `Move to trash`, `Set as Upload Destination`, `Download`, `Preview`, `Open in Google Drive`).
+  - Persists your chosen upload destination across restarts (with automatic fallback to `My Drive` if removed).
+- **History, Lifetime Stats & Desktop Safety:**
+  - Paginated `History` tab with keyword search, Direction/Status filters, Unicode sorting, copyable `Details` modal, and persistent **Lifetime Statistics**.
+  - Windows system tray hide-on-close (`X` minimizes to tray; `Quit` in tray exits), single-instance guard, DPAPI-encrypted OAuth tokens, pre-download free space & FAT32 4 GiB checks, filename conflict modal (`Rename` / `Replace` / `Cancel`), and manual GitHub Release update check.
+
+---
+
+## Quick Start
+
+1. Download `gdtm.exe` (and `SHA256SUMS.txt` to verify) from [GitHub Releases](https://github.com/KnightChaser/gdtm/releases).
+2. Follow the step-by-step **Google Cloud OAuth Setup** in [docs/USER_GUIDE.md](docs/USER_GUIDE.md) to create your personal Desktop OAuth JSON (free, no billing required).
+3. Launch `gdtm.exe`, open **Settings → Account & OAuth**, paste your JSON, click **Import OAuth JSON**, and click **Sign in with Google**.
+4. Drag and drop files onto the **Transfers** tab (or click **↑ Upload files**), or browse **Google Drive** to download.
+
+---
 
 ## Repository Layout
 
 ```text
 /
-  main.go              # Wails v2 desktop entrypoint
-  app.go               # Wails-bound application shell
+  main.go                # Wails v2 desktop entrypoint & single-instance guard
+  wails.json             # Wails build configuration
   internal/
-    auth/              # Desktop OAuth 2.0 (PKCE) & token store (T03)
-    drive/             # Google Drive REST API v3 adapters (T03-T05)
-    transfer/          # Job state machine, queue & transfer engine (T02, T04-T07)
-    checkpoint/        # SQLite repository & migrations (T02)
-    metrics/           # Speed, ETA & progress formatting (T07)
-    integrity/         # Streaming checksums & identity checks (T06)
-    platform/          # Windows DPAPI, paths & single-instance guard (T02)
-  frontend/            # React + TypeScript + Vite UI
-  scripts/             # Build and test PowerShell scripts
-  testdata/            # Test fixtures
-  docs/                # Project documentation
+    app/                 # Wails-bound App shell, JobView formatting, stats, update check
+    auth/                # Desktop OAuth 2.0 (PKCE) & DPAPI token management
+    checkpoint/          # Pure-Go SQLite repository, migrations & crash recovery
+    drive/               # Google Drive REST API v3 client (transfers, metadata, thumbnails)
+    e2e/                 # End-to-end integration tests
+    integrity/           # Streaming SHA-256/MD5 hashing & secret redaction
+    metrics/             # Speed estimator, preferences & unit/ETA formatters
+    platform/            # Windows DPAPI, tray, disk space/FAT32 checks & safe paths
+    transfer/            # FIFO Manager, state machine, Uploader, Downloader & BandwidthLimiter
+  frontend/
+    src/                 # React 18 + TypeScript + Vite UI (local Geist Mono font)
+  scripts/               # Build, test, and packaging PowerShell scripts
+  docs/                  # User guide, architecture, roadmap, security & release notes
 ```
 
-## Build & Test
+---
 
-### Run all tests
+## Build, Test & Packaging (Windows 11 x64)
+
+### Prerequisites
+- **Go:** 1.26+ (`go version`)
+- **Node.js & npm:** Node 22+ (`node -v`, `npm -v`)
+- **Wails v2 CLI:** `go install github.com/wailsapp/wails/v2/cmd/wails@latest`
+- **Microsoft Edge WebView2 Runtime:** Pre-installed on Windows 11
+
+### Run Tests
 ```powershell
 ./scripts/test.ps1
 ```
 Or individually:
 ```powershell
-go test ./...
 go vet ./...
+go test -count=1 ./...
 npm --prefix frontend test
 ```
 
-### Build desktop application
-```powershell
-./scripts/build.ps1
-```
-This builds `frontend/dist/` and compiles `build/bin/gdtm.exe` via `wails build`.
-
-### Development mode
-```powershell
-wails dev
-```
-
-### Package for Windows x64
+### Build & Package
 ```powershell
 ./scripts/package.ps1
 ```
-This runs `npm ci && npm run build`, builds `build/bin/gdtm.exe` via `wails build -clean -platform windows/amd64 -ldflags "-s -w"`, and writes `build/bin/SHA256SUMS.txt`. Pass `-Installer` if NSIS (`makensis`) is installed.
+Runs `npm ci && npm run build`, compiles `build/bin/gdtm.exe` via `wails build -clean -platform windows/amd64 -ldflags "-s -w"`, and generates `build/bin/SHA256SUMS.txt`.
+
+---
 
 ## Local Data & Uninstalling
 
-`gdtm` runs as a standalone executable and stores all local state (SQLite checkpoint database `gdtm.db` / WAL files and DPAPI-encrypted OAuth tokens) strictly under `%LOCALAPPDATA%\gdtm\`, plus temporary `.part` files in your chosen download directory for in-progress downloads. Deleting `gdtm.exe` and `%LOCALAPPDATA%\gdtm\` cleanly removes the application and its local data.
+`gdtm` runs as a standalone executable and stores all local state (SQLite checkpoint database `gdtm.db` / WAL files, preferences, and DPAPI-encrypted OAuth credentials) strictly under `%LOCALAPPDATA%\gdtm\`, plus temporary `.part` files in your chosen download directory for in-progress downloads. You can open or wipe this folder from **Settings → Local Data**, or delete `gdtm.exe` and `%LOCALAPPDATA%\gdtm\` to uninstall cleanly.
+
+---
 
 ## Documentation
 
+- [User Guide (with Step-by-Step Google OAuth Setup)](docs/USER_GUIDE.md)
+- [OAuth Setup Quick Reference](docs/OAUTH_SETUP.md)
 - [Architecture](docs/ARCHITECTURE.md)
-- [Roadmap (v1.1.0 / v1.2.0)](docs/ROADMAP.md)
-- [OAuth Setup Guide](docs/OAUTH_SETUP.md)
-- [User Guide](docs/USER_GUIDE.md)
+- [Roadmap](docs/ROADMAP.md)
 - [Security Model](docs/SECURITY.md)
-- [Third-Party Licenses](docs/THIRD_PARTY_LICENSES.md)
 - [Release Notes](docs/RELEASE_NOTES.md)
+- [Third-Party Licenses](docs/THIRD_PARTY_LICENSES.md)

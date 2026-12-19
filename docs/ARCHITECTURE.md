@@ -4,16 +4,16 @@
 
 ## Package Structure
 
-- `main.go`: Thin Wails v2 entrypoint embedding `frontend/dist` and exposing `App`.
-- `internal/app`: Wails-bound application facade (`App`), `workerStore` adapter, `JobView`/`HashView` formatting, and monotonic `revision` assignment.
-- `internal/transfer`: Single-worker FIFO `Manager`, state machine (`state.go`), `Uploader` (`uploader.go`, `upload_session.go`), `Downloader` (`downloader.go`), `verification.go`, `retry.go`, and transient `activity.go` / `snapshot.go`.
-- `internal/drive`: Google Drive REST API v3 client (metadata, resumable upload, byte-range download, idle-I/O timeouts, cross-host redirect refusal).
+- `main.go`: Thin Wails v2 entrypoint embedding `frontend/dist`, enforcing the single-instance mutex, and wiring the Windows system tray.
+- `internal/app`: Wails-bound application facade (`App`), `workerStore` adapter, `JobView`/`HashView` formatting, lifetime statistics (`stats.go`), GitHub release update check (`update.go`), and monotonic `revision` assignment.
+- `internal/transfer`: Single-worker FIFO `Manager`, state machine (`state.go`), `Uploader` (`uploader.go`, `upload_session.go`), `Downloader` (`downloader.go`), `BandwidthLimiter` (`throttle.go`), `verification.go`, `retry.go`, and transient `activity.go` / `snapshot.go`.
+- `internal/drive`: Google Drive REST API v3 client (metadata, resumable upload, byte-range download, on-demand `FetchThumbnail`, `RenameFile`, `TrashFile`, idle-I/O timeouts, cross-host redirect refusal).
 - `internal/checkpoint`: Pure-Go SQLite (`modernc.org/sqlite`) persistence with WAL, `synchronous=FULL`, migrations, and crash recovery.
 - `internal/auth`: Desktop OAuth 2.0 PKCE S256 (`127.0.0.1` loopback), coordinated token refresh, and account binding (`permissionId`).
-- `internal/integrity`: Single-pass streaming SHA-256/MD5 hashing, verification, and secret redaction.
-- `internal/metrics`: Rolling-window `SpeedEstimator`, `Preferences`, and numeric formatting.
-- `internal/platform`: Windows DPAPI (`CryptProtectData`), single-instance mutex, safe filenames, and non-replacing `MoveFile`.
-- `frontend/src`: React UI (`App.tsx`, `useTransferJobs.ts`, `JobActions.tsx`, `api.ts`).
+- `internal/integrity`: Single-pass streaming SHA-256/MD5 hashing (4 MiB read buffer), verification, and secret redaction.
+- `internal/metrics`: Rolling-window `SpeedEstimator`, `Preferences` (including bandwidth limits, `SizeUnit`, `AnimateNumbers`, and persistent upload destination), and numeric formatting.
+- `internal/platform`: Windows DPAPI (`CryptProtectData`), system tray (`tray_windows.go`), disk space & FAT32 checks (`disk_windows.go`), single-instance mutex, safe filenames, and non-replacing `MoveFile`.
+- `frontend/src`: React 18 UI (`App.tsx`, `AppModals.tsx`, `DriveBrowser.tsx`, `SettingsPanel.tsx`, `SpeedGraph.tsx`, `AnimatedMetricText.tsx`, `format.ts`, `historyFilter.ts`, `useTransferJobs.ts`, `JobActions.tsx`, `api.ts`).
 
 ## 7-Stage Event & Telemetry Path
 
