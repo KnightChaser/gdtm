@@ -52,6 +52,18 @@ interface Breadcrumb {
   name: string;
 }
 
+type DriveSort = "name_asc" | "name_desc" | "size_desc" | "size_asc" | "modified_desc" | "modified_asc";
+
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function formatShortDate(iso: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 interface Props {
   breadcrumbs: Breadcrumb[];
   entries: RemoteEntry[];
@@ -59,6 +71,7 @@ interface Props {
   onNavigate: (nextBreadcrumbs: Breadcrumb[], folderId: string) => void;
   onSetDestination: (folder: Breadcrumb) => void;
   onRefresh: (folderId: string) => void;
+  onCreateFolder: (parentId: string, name: string) => Promise<void>;
   onDownload: (entry: RemoteEntry) => void;
   onDownloadBatch: (entries: RemoteEntry[]) => void;
   onGetThumbnail: (fileId: string) => Promise<DriveThumbnail>;
@@ -114,6 +127,7 @@ export function DriveBrowser({
   onNavigate,
   onSetDestination,
   onRefresh,
+  onCreateFolder,
   onDownload,
   onDownloadBatch,
   onGetThumbnail,
@@ -124,6 +138,11 @@ export function DriveBrowser({
   const [anchorIdx, setAnchorIdx] = useState<number | null>(null);
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<DriveSort>("name_asc");
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderError, setNewFolderError] = useState<string | null>(null);
   const [previewEntry, setPreviewEntry] = useState<RemoteEntry | null>(null);
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [thumbLoading, setThumbLoading] = useState(false);
@@ -142,9 +161,33 @@ export function DriveBrowser({
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((e) => e.name.toLowerCase().includes(q));
-  }, [entries, searchQuery]);
+    const list = q ? entries.filter((e) => e.name.toLowerCase().includes(q)) : [...entries];
+    list.sort((a, b) => {
+      if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
+      switch (sortBy) {
+        case "name_desc":
+          return nameCollator.compare(b.name, a.name);
+        case "size_desc":
+          return b.size - a.size || nameCollator.compare(a.name, b.name);
+        case "size_asc":
+          return a.size - b.size || nameCollator.compare(a.name, b.name);
+        case "modified_desc": {
+          const ta = Date.parse(a.modifiedTime) || 0;
+          const tb = Date.parse(b.modifiedTime) || 0;
+          return tb - ta || nameCollator.compare(a.name, b.name);
+        }
+        case "modified_asc": {
+          const ta = Date.parse(a.modifiedTime) || 0;
+          const tb = Date.parse(b.modifiedTime) || 0;
+          return ta - tb || nameCollator.compare(a.name, b.name);
+        }
+        case "name_asc":
+        default:
+          return nameCollator.compare(a.name, b.name);
+      }
+    });
+    return list;
+  }, [entries, searchQuery, sortBy]);
 
   const isSelectable = (e: RemoteEntry) => !e.isFolder && !e.unsupportedReason && e.canDownload;
   const selectedEntries = filteredEntries.filter((e) => selectedIds.has(e.id) && isSelectable(e));
@@ -275,6 +318,16 @@ export function DriveBrowser({
           <button type="button" className="btn-primary" onClick={() => onSetDestination(current)}>
             Set as Upload Destination
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setNewFolderName("");
+              setNewFolderError(null);
+              setNewFolderOpen(true);
+            }}
+          >
+            + New Folder
+          </button>
           <button type="button" onClick={() => onRefresh(current.id)}>
             Refresh
           </button>
@@ -297,6 +350,18 @@ export function DriveBrowser({
             {filteredEntries.length} / {entries.length}
           </span>
         )}
+        <select
+          aria-label="Sort Drive items"
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as DriveSort)}
+        >
+          <option value="name_asc">Name (A–Z)</option>
+          <option value="name_desc">Name (Z–A)</option>
+          <option value="size_desc">Largest</option>
+          <option value="size_asc">Smallest</option>
+          <option value="modified_desc">Newest modified</option>
+          <option value="modified_asc">Oldest modified</option>
+        </select>
       </div>
       {filteredEntries.length > 0 ? (
         <div
@@ -360,6 +425,7 @@ export function DriveBrowser({
                 <th>Name</th>
                 <th className="col-type">Type</th>
                 <th className="num col-size">Size</th>
+                <th className="col-drive-date">Modified</th>
                 <th className="col-drive-action">Action</th>
               </tr>
             </thead>
@@ -409,6 +475,7 @@ export function DriveBrowser({
                   <td className="num" title={e.isFolder ? "" : `${e.size} B`}>
                     {e.isFolder ? "—" : formatEntrySize(e.size, prefs)}
                   </td>
+                  <td className="num">{formatShortDate(e.modifiedTime)}</td>
                   <td className="actions-cell" onClick={(ev) => ev.stopPropagation()}>
                     {!e.isFolder && (
                       <div className="actions-group">
@@ -451,6 +518,56 @@ export function DriveBrowser({
         <p className="empty-state">
           {entries.length === 0 ? "This folder is empty." : "No matching files in this folder."}
         </p>
+      )}
+      {newFolderOpen && (
+        <div className="modal-backdrop" onClick={() => !creatingFolder && setNewFolderOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong>New Folder</strong>
+              <button type="button" disabled={creatingFolder} onClick={() => setNewFolderOpen(false)}>
+                Close
+              </button>
+            </div>
+            <form
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                const trimmed = newFolderName.trim();
+                if (!trimmed || creatingFolder) return;
+                setCreatingFolder(true);
+                setNewFolderError(null);
+                onCreateFolder(current.id, trimmed)
+                  .then(() => {
+                    setNewFolderOpen(false);
+                    setNewFolderName("");
+                  })
+                  .catch((err: unknown) => {
+                    setNewFolderError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setCreatingFolder(false));
+              }}
+            >
+              <input
+                type="text"
+                autoFocus
+                placeholder="Folder name..."
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !creatingFolder) setNewFolderOpen(false);
+                }}
+              />
+              {newFolderError && <p className="error-text">{newFolderError}</p>}
+              <div className="toolbar" style={{ marginTop: 12, marginBottom: 0 }}>
+                <button type="button" disabled={creatingFolder} onClick={() => setNewFolderOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary" disabled={creatingFolder || !newFolderName.trim()}>
+                  {creatingFolder ? "Creating..." : "Create"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
       {previewEntry && (
         <div className="modal-backdrop" onClick={() => setPreviewEntry(null)}>

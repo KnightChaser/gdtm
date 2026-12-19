@@ -272,6 +272,66 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByText("Destination: My Drive")).toBeTruthy());
   });
 
+  it("sorts Drive entries and creates a new folder", async () => {
+    const createDriveFolder = vi.fn().mockResolvedValue({
+      id: "new-1",
+      name: "Reports",
+      mimeType: "application/vnd.google-apps.folder",
+      size: 0,
+      modifiedTime: "2026-12-20T00:00:00Z",
+      canDownload: false,
+      isFolder: true,
+      isGoogleNative: false,
+      isShortcut: false
+    });
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      createDriveFolder,
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            id: "f-small",
+            name: "a-small.txt",
+            mimeType: "text/plain",
+            size: 100,
+            modifiedTime: "2026-12-19T10:00:00Z",
+            canDownload: true,
+            isFolder: false,
+            isGoogleNative: false,
+            isShortcut: false
+          },
+          {
+            id: "f-large",
+            name: "z-large.bin",
+            mimeType: "application/octet-stream",
+            size: 50000,
+            modifiedTime: "2026-12-19T11:00:00Z",
+            canDownload: true,
+            isFolder: false,
+            isGoogleNative: false,
+            isShortcut: false
+          }
+        ],
+        nextPageToken: ""
+      })
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    fireEvent.click(screen.getByText("Refresh"));
+    await waitFor(() => expect(screen.getByText("a-small.txt")).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText("Sort Drive items"), { target: { value: "size_desc" } });
+    const rows = Array.from(document.querySelectorAll("tbody tr"));
+    expect(rows[0].textContent).toContain("z-large.bin");
+
+    fireEvent.click(screen.getByText("+ New Folder"));
+    fireEvent.change(screen.getByPlaceholderText("Folder name..."), { target: { value: "Reports" } });
+    fireEvent.click(screen.getByText("Create"));
+    await waitFor(() => expect(createDriveFolder).toHaveBeenCalledWith("root", "Reports"));
+  });
+
   it("toggles animateNumbers preference (default off) and renders animated metrics safely", async () => {
     const api = makeMockAPI({
       getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),

@@ -635,6 +635,7 @@ textarea {
 .col-type { width: 220px; }
 .col-actions { width: 184px; }
 .col-history-actions { width: 108px; }
+.col-drive-date { width: 136px; }
 .col-drive-action { width: 96px; }
 
 .icon-btn {
@@ -665,6 +666,11 @@ textarea {
 .drive-search-bar input {
   flex: 1;
   max-width: 340px;
+}
+
+.drive-search-bar select {
+  width: auto;
+  margin-left: auto;
 }
 
 .preview-modal {

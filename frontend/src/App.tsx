@@ -789,6 +789,11 @@ export function App({ api = defaultBackend }: AppProps) {
             showToast(`Upload destination set to ${fullPath}`);
           }}
           onRefresh={(id) => void loadDrive(id)}
+          onCreateFolder={async (parentId, name) => {
+            await api.createDriveFolder(parentId, name);
+            await loadDrive(parentId);
+            showToast(`Created folder "${name}"`);
+          }}
           onDownload={(e) => void handleDownloadEntry(e)}
           onDownloadBatch={(list) => void handleDownloadBatch(list)}
           onGetThumbnail={(id) => api.getDriveThumbnail(id)}
