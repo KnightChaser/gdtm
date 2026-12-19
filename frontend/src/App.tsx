@@ -73,7 +73,7 @@ export function App({ api = defaultBackend }: AppProps) {
   const prevJobStatesRef = useRef<Record<string, string>>({});
   const [globalSpeedSamples, setGlobalSpeedSamples] = useState<SpeedSample[]>([]);
   const activeJobsRef = useRef<JobView[]>([]);
-  const etaAnchorRef = useRef<{ id: string; rev: number; baseSec: number; atMs: number } | null>(null);
+  const etaAnchorRef = useRef<{ id: string; baseSec: number; atMs: number } | null>(null);
   const [etaTick, setEtaTick] = useState(0);
 
   const showToast = useCallback((message: string, kind: "info" | "warn" = "info") => {
@@ -356,7 +356,6 @@ export function App({ api = defaultBackend }: AppProps) {
   }, [historyQuery, historyDir, historyStatus, historySort]);
   const primaryJob = primaryTransfer(activeJobs);
   const primaryJobId = primaryJob?.id;
-  const primaryJobRev = primaryJob?.revision;
   const primaryJobState = primaryJob?.state;
   const primaryJobEtaSec = primaryJob?.etaSeconds;
 
@@ -366,12 +365,12 @@ export function App({ api = defaultBackend }: AppProps) {
       return;
     }
     const prev = etaAnchorRef.current;
-    if (!prev || prev.id !== primaryJobId || prev.rev !== primaryJobRev || prev.baseSec !== primaryJobEtaSec) {
-      etaAnchorRef.current = { id: primaryJobId, rev: primaryJobRev ?? 0, baseSec: primaryJobEtaSec, atMs: Date.now() };
+    if (!prev || prev.id !== primaryJobId || prev.baseSec !== primaryJobEtaSec) {
+      etaAnchorRef.current = { id: primaryJobId, baseSec: primaryJobEtaSec, atMs: Date.now() };
     }
     const id = window.setInterval(() => setEtaTick((t) => t + 1), 1000);
     return () => window.clearInterval(id);
-  }, [primaryJobId, primaryJobRev, primaryJobState, primaryJobEtaSec]);
+  }, [primaryJobId, primaryJobState, primaryJobEtaSec]);
 
   void etaTick;
   const livePrimaryEtaText = useMemo(() => {
