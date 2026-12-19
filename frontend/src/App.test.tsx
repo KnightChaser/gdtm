@@ -389,6 +389,65 @@ describe("App", () => {
     await waitFor(() => expect(trashDriveEntry).toHaveBeenCalledWith("f-1"));
   });
 
+  it("renders Task Queue summary and FIFO pipeline chips and selects queued job on click", async () => {
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listJobs: vi.fn().mockResolvedValue([
+        {
+          id: "q1",
+          revision: 1,
+          direction: "upload",
+          originalName: "first.bin",
+          localPath: "D:\\first.bin",
+          state: "Transferring",
+          totalBytes: "10485760",
+          confirmedBytes: "5242880",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "50.00%",
+          percentValue: 50,
+          fractionText: "5.00 / 10.00 MiB",
+          speedText: "5.00 MiB/s",
+          etaText: "00:00:01",
+          chunkSizeText: "4 MiB",
+          chunksText: "1 / 3",
+          currentChunkText: "2",
+          checkpointText: "12:00:00",
+          retryCount: 0
+        },
+        {
+          id: "q2",
+          revision: 1,
+          direction: "download",
+          originalName: "second.zip",
+          localPath: "D:\\second.zip",
+          state: "Queued",
+          totalBytes: "20971520",
+          confirmedBytes: "0",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "0.00%",
+          percentValue: 0,
+          fractionText: "0.00 / 20.00 MiB",
+          speedText: "—",
+          etaText: "—",
+          chunkSizeText: "4 MiB",
+          chunksText: "0 / 5",
+          currentChunkText: "1",
+          checkpointText: "—",
+          retryCount: 0
+        }
+      ])
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByLabelText("Task queue overview")).toBeTruthy());
+    expect(screen.getByText(/2\s+files/)).toBeTruthy();
+    const secondChip = screen.getByText(/#2 · ↓ second\.zip/).closest("button")!;
+    fireEvent.click(secondChip);
+    expect(secondChip.className).toContain("is-selected");
+  });
+
   it("includes subfolder in saved path when setting upload destination from folder context menu", async () => {
     const savePreferences = vi.fn().mockResolvedValue(undefined);
     const api = makeMockAPI({

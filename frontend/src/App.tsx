@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatedMetricText } from "./AnimatedMetricText";
 import { HashProgressPanel, LocalActivity } from "./AppModals";
 import { DriveBrowser } from "./DriveBrowser";
+import { QueueOverview } from "./QueueOverview";
 import { formatSpeed } from "./format";
 import { JobActions, displayState, primaryTransfer, type JobCommand } from "./JobActions";
 import { SettingsPanel } from "./SettingsPanel";
@@ -583,6 +584,15 @@ export function App({ api = defaultBackend }: AppProps) {
               Destination: {destFolder.fullPath}
             </button>
           </div>
+
+          {activeJobs.length > 0 && (
+            <QueueOverview
+              jobs={activeJobs}
+              selectedJobId={selectedJobId}
+              prefs={savedPrefs}
+              onSelectJob={setSelectedJobId}
+            />
+          )}
 
           {primaryJob ? (
             <article className="transfer-card" aria-label="Active transfer">
