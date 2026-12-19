@@ -69,16 +69,20 @@ type App struct {
 	initErr          string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
-	downloadClient transfer.DownloadDriveClient
+	downloadClient  transfer.DownloadDriveClient
+	uploadLimiter   *transfer.BandwidthLimiter
+	downloadLimiter *transfer.BandwidthLimiter
 }
 
 // NewApp creates a new App instance.
 func NewApp() *App {
 	return &App{
-		emit:        wailsRuntime.EventsEmit,
-		protector:   platform.NewDPAPIProtector(),
-		prefs:       metrics.DefaultPreferences(),
-		windowTitle: "gdtm — Google Drive Transfer Manager",
+		emit:            wailsRuntime.EventsEmit,
+		protector:       platform.NewDPAPIProtector(),
+		prefs:           metrics.DefaultPreferences(),
+		windowTitle:     "gdtm — Google Drive Transfer Manager",
+		uploadLimiter:   transfer.NewBandwidthLimiter(0),
+		downloadLimiter: transfer.NewBandwidthLimiter(0),
 	}
 }
 
@@ -126,6 +130,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	}
 	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
 	a.mu.Unlock()
+	a.applyBandwidthLimits(a.prefs)
 	a.loadOrSeedStats(ctx, store)
 	return nil
 }
@@ -303,7 +308,17 @@ func (a *App) SavePreferences(p metrics.Preferences) error {
 	a.mu.Lock()
 	a.prefs = p
 	a.mu.Unlock()
+	a.applyBandwidthLimits(p)
 	return nil
+}
+
+func (a *App) applyBandwidthLimits(p metrics.Preferences) {
+	if a.uploadLimiter != nil {
+		a.uploadLimiter.SetLimit(p.UploadLimitBPS)
+	}
+	if a.downloadLimiter != nil {
+		a.downloadLimiter.SetLimit(p.DownloadLimitBPS)
+	}
 }
 
 

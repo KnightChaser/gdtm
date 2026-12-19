@@ -80,6 +80,9 @@ func (r *uploadRun) resolve(ctx context.Context, phase State, result drive.Chunk
 
 func (r *uploadRun) put(ctx context.Context, src UploadSource, offset, length int64) (drive.ChunkResult, error) {
 	var reader io.Reader = io.NewSectionReader(src, offset, length)
+	if r.limiter != nil {
+		reader = newThrottledReader(ctx, reader, r.limiter)
+	}
 	if activity := beginAttempt(ctx, offset, length); activity != nil {
 		defer activity.finished.Store(true)
 		reader = bodyReader{Reader: reader, attempt: activity}

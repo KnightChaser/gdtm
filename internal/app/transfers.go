@@ -356,10 +356,12 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 			return err
 		}
 		up := transfer.NewUploader(store, a.driveCli, a.protector)
+		up.SetBandwidthLimiter(a.uploadLimiter)
 		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size(), initial: info, queued: job.LocalFileIdentity})
 		return errors.Join(err, store.checkpointErr)
 	}
 	dl := transfer.NewDownloader(store, a.downloadClient)
+	dl.SetBandwidthLimiter(a.downloadLimiter)
 	a.mu.Lock()
 	allowReplace := a.replaceJobs[job.ID]
 	a.mu.Unlock()

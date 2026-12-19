@@ -50,6 +50,7 @@ type JobView struct {
 	FractionText       string    `json:"fractionText"`
 	RemainingText      string    `json:"remainingText,omitempty"`
 	SpeedText          string    `json:"speedText"`
+	SpeedLimitText     string    `json:"speedLimitText,omitempty"`
 	AvgSpeedText       string    `json:"avgSpeedText,omitempty"`
 	SpeedBPS           float64   `json:"speedBps,omitempty"`
 	ETAText            string    `json:"etaText"`
@@ -158,6 +159,13 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		}
 	}
 
+	var speedLimitText string
+	if j.Direction == transfer.DirectionUpload && p.UploadLimitBPS > 0 {
+		speedLimitText = metrics.FormatSpeedWithGrouping(float64(p.UploadLimitBPS), p.SpeedUnit, p.SpeedPrecision, p.LocaleGrouping)
+	} else if j.Direction == transfer.DirectionDownload && p.DownloadLimitBPS > 0 {
+		speedLimitText = metrics.FormatSpeedWithGrouping(float64(p.DownloadLimitBPS), p.SpeedUnit, p.SpeedPrecision, p.LocaleGrouping)
+	}
+
 	return JobView{
 		ID:                  string(j.ID),
 		Direction:           string(j.Direction),
@@ -183,6 +191,7 @@ func (a *App) formatJob(j *transfer.Job, live transfer.Activity) JobView {
 		FractionText:        metrics.FormatFractionWithOptions(j.ConfirmedOffset, j.TotalBytes, p.UnitSystem, p.SizeUnit, p.BytePrecision, p.LocaleGrouping),
 		RemainingText:       remainingText,
 		SpeedText:           metrics.FormatSpeedWithGrouping(live.LocalBPS, p.SpeedUnit, p.SpeedPrecision, p.LocaleGrouping),
+		SpeedLimitText:      speedLimitText,
 		AvgSpeedText:        avgSpeedText,
 		SpeedBPS:            live.LocalBPS,
 		ETAText:             etaText,

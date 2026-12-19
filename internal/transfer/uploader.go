@@ -45,11 +45,15 @@ type Uploader struct {
 	store         UploadStore
 	drive         UploadDriveClient
 	protector     platform.SecretProtector
+	limiter       *BandwidthLimiter
 	maxNoProgress int
 	now           func() time.Time
 }
 
-// NewUploader creates an Uploader wired to store, drive client, and secret protector.
+// SetBandwidthLimiter attaches a dynamic rate limiter to network chunk uploads.
+func (u *Uploader) SetBandwidthLimiter(l *BandwidthLimiter) {
+	u.limiter = l
+}
 func NewUploader(store UploadStore, driveClient UploadDriveClient, protector platform.SecretProtector) *Uploader {
 	return &Uploader{
 		store:         store,

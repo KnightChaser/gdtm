@@ -61,6 +61,8 @@ type Preferences struct {
 	LocaleGrouping   bool       `json:"localeGrouping"`
 	ETAFormat        string     `json:"etaFormat"`      // "hhmmss" or "compact"
 	ChunkSizeBytes   int64      `json:"chunkSizeBytes"` // default 64 MiB
+	UploadLimitBPS   int64      `json:"uploadLimitBps,omitempty"`
+	DownloadLimitBPS int64      `json:"downloadLimitBps,omitempty"`
 	Theme            string     `json:"theme"`          // "system", "light", "dark"
 }
 
@@ -93,6 +95,9 @@ func (p Preferences) Validate() error {
 	}
 	if p.ChunkSizeBytes < MinChunkSizeBytes || p.ChunkSizeBytes > MaxChunkSizeBytes || p.ChunkSizeBytes%ChunkAlignmentBytes != 0 {
 		return errors.New("chunkSizeBytes must be between 4 MiB and 256 MiB and divisible by 256 KiB")
+	}
+	if p.UploadLimitBPS < 0 || p.DownloadLimitBPS < 0 {
+		return errors.New("bandwidth limits must be >= 0")
 	}
 	return nil
 }

@@ -28,9 +28,15 @@ type DownloadDriveClient interface {
 
 // Downloader executes the §5.3 resumable download protocol for a single job.
 type Downloader struct {
-	store DownloadStore
-	drive DownloadDriveClient
-	now   func() time.Time
+	store   DownloadStore
+	drive   DownloadDriveClient
+	limiter *BandwidthLimiter
+	now     func() time.Time
+}
+
+// SetBandwidthLimiter attaches a dynamic rate limiter to network range downloads.
+func (d *Downloader) SetBandwidthLimiter(l *BandwidthLimiter) {
+	d.limiter = l
 }
 
 // NewDownloader creates a Downloader wired to store and driveClient.
@@ -211,6 +217,9 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 			activity := beginAttempt(ctx, offset, end-offset+1)
 			if activity != nil {
 				destination = fileWriter{Writer: f, attempt: activity}
+			}
+			if d.limiter != nil {
+				destination = newThrottledWriter(ctx, destination, d.limiter)
 			}
 			n, err := d.drive.DownloadRange(ctx, job.RemoteFileID, offset, end, job.TotalBytes, destination)
 			if activity != nil {
