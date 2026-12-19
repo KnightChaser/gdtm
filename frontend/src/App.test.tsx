@@ -441,11 +441,15 @@ describe("App", () => {
     });
 
     render(<App api={api} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Queue/ }));
     await waitFor(() => expect(screen.getByLabelText("Task queue overview")).toBeTruthy());
-    expect(screen.getByText(/2\s+files/)).toBeTruthy();
-    const secondChip = screen.getByText(/#2 · ↓ second\.zip/).closest("button")!;
-    fireEvent.click(secondChip);
-    expect(secondChip.className).toContain("is-selected");
+    expect(screen.getByText("Front / Head")).toBeTruthy();
+    expect(screen.getByText("Back / Tail")).toBeTruthy();
+    expect(screen.getAllByText("Dequeue").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Enqueue")).toBeTruthy();
+    const secondCell = document.querySelector(".queue-cell.is-front")!;
+    fireEvent.click(secondCell);
+    await waitFor(() => expect(screen.getByLabelText("Active transfer")).toBeTruthy());
   });
 
   it("includes subfolder in saved path when setting upload destination from folder context menu", async () => {

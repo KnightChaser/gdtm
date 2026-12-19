@@ -17,7 +17,7 @@ import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
 import { AuthStatus, JobView, LifetimeStats, Preferences, RemoteEntry, UpdateCheckResult } from "./types";
 
-type Tab = "transfers" | "drive" | "history" | "speed" | "settings";
+type Tab = "transfers" | "queue" | "drive" | "history" | "speed" | "settings";
 
 interface AppProps {
   api?: BackendAPI;
@@ -75,6 +75,8 @@ export function App({ api = defaultBackend }: AppProps) {
   const [toast, setToast] = useState<{ message: string; kind: "info" | "warn" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const prevJobStatesRef = useRef<Record<string, string>>({});
+  const [queueBatch, setQueueBatch] = useState({ completedFiles: 0, completedBytes: 0 });
+  const batchRunningRef = useRef(false);
   const [globalSpeedSamples, setGlobalSpeedSamples] = useState<SpeedSample[]>([]);
   const activeJobsRef = useRef<JobView[]>([]);
   const etaAnchorRef = useRef<{ id: string; baseSec: number; atMs: number } | null>(null);
@@ -149,11 +151,33 @@ export function App({ api = defaultBackend }: AppProps) {
   useEffect(() => {
     const prev = prevJobStatesRef.current;
     const next: Record<string, string> = {};
+    const runnableStates = new Set(["Transferring", "Preparing", "Verifying", "RetryWaiting", "Queued"]);
+    let runnableNow = 0;
+    let addedFiles = 0;
+    let addedBytes = 0;
+
     for (const j of jobs) {
       next[j.id] = j.state;
+      if (runnableStates.has(j.state)) runnableNow++;
+      if (j.state === "Completed" && prev[j.id] && runnableStates.has(prev[j.id])) {
+        addedFiles++;
+        addedBytes += Number(j.totalBytes) || 0;
+      }
       if (j.state === "FailedRecoverable" && prev[j.id] !== "FailedRecoverable") {
         showToast(`${j.originalName} paused due to a connection issue. Reconnect and click Resume.`, "warn");
       }
+    }
+    if (runnableNow > 0 && !batchRunningRef.current) {
+      batchRunningRef.current = true;
+      setQueueBatch({ completedFiles: 0, completedBytes: 0 });
+    } else if (addedFiles > 0) {
+      setQueueBatch((b) => ({
+        completedFiles: b.completedFiles + addedFiles,
+        completedBytes: b.completedBytes + addedBytes
+      }));
+    }
+    if (runnableNow === 0) {
+      batchRunningRef.current = false;
     }
     prevJobStatesRef.current = next;
   }, [jobs, showToast]);
@@ -518,6 +542,9 @@ export function App({ api = defaultBackend }: AppProps) {
         <button type="button" className={tab === "transfers" ? "active" : ""} onClick={() => setTab("transfers")}>
           Transfers {activeJobs.length > 0 && <span className="tab-count">{activeJobs.length}</span>}
         </button>
+        <button type="button" className={tab === "queue" ? "active" : ""} onClick={() => setTab("queue")}>
+          Queue {activeJobs.length > 0 && <span className="tab-count">{activeJobs.length}</span>}
+        </button>
         <button
           type="button"
           className={tab === "drive" ? "active" : ""}
@@ -584,15 +611,6 @@ export function App({ api = defaultBackend }: AppProps) {
               Destination: {destFolder.fullPath}
             </button>
           </div>
-
-          {activeJobs.length > 0 && (
-            <QueueOverview
-              jobs={activeJobs}
-              selectedJobId={selectedJobId}
-              prefs={savedPrefs}
-              onSelectJob={setSelectedJobId}
-            />
-          )}
 
           {primaryJob ? (
             <article className="transfer-card" aria-label="Active transfer">
@@ -769,6 +787,20 @@ export function App({ api = defaultBackend }: AppProps) {
             </table>
           )}
         </section>
+      )}
+
+      {tab === "queue" && (
+        <QueueOverview
+          jobs={activeJobs}
+          lastCompleted={historyJobs.find((j) => j.state === "Completed") ?? null}
+          sessionCompleted={queueBatch}
+          selectedJobId={selectedJobId}
+          prefs={savedPrefs}
+          onSelectJob={(id) => {
+            setSelectedJobId(id);
+            setTab("transfers");
+          }}
+        />
       )}
 
       {tab === "drive" && (
