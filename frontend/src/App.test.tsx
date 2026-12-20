@@ -1171,4 +1171,87 @@ describe("App", () => {
       )
     );
   });
+
+  it("renders multiple active jobs and combined slot/queue counts in QueueOverview", async () => {
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listJobs: vi.fn().mockResolvedValue([
+        {
+          id: "a1",
+          revision: 1,
+          direction: "upload",
+          originalName: "up-1.jpg",
+          localPath: "D:\\up-1.jpg",
+          state: "Transferring",
+          totalBytes: "1048576",
+          confirmedBytes: "524288",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "50.00%",
+          percentValue: 50,
+          fractionText: "0.50 / 1.00 MiB",
+          speedText: "2.00 MiB/s",
+          speedBps: 2 * 1024 * 1024,
+          etaText: "00:00:01",
+          chunkSizeText: "4 MiB",
+          chunksText: "1 / 2",
+          currentChunkText: "2",
+          checkpointText: "12:00:00",
+          retryCount: 0
+        },
+        {
+          id: "a2",
+          revision: 1,
+          direction: "download",
+          originalName: "down-2.jpg",
+          localPath: "D:\\down-2.jpg",
+          state: "Transferring",
+          totalBytes: "1048576",
+          confirmedBytes: "262144",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "25.00%",
+          percentValue: 25,
+          fractionText: "0.25 / 1.00 MiB",
+          speedText: "1.00 MiB/s",
+          speedBps: 1024 * 1024,
+          etaText: "00:00:01",
+          chunkSizeText: "4 MiB",
+          chunksText: "0 / 1",
+          currentChunkText: "1",
+          checkpointText: "12:00:00",
+          retryCount: 0
+        },
+        {
+          id: "q3",
+          revision: 1,
+          direction: "upload",
+          originalName: "wait-3.jpg",
+          localPath: "D:\\wait-3.jpg",
+          state: "Queued",
+          totalBytes: "1048576",
+          confirmedBytes: "0",
+          inFlightBytes: 0,
+          activityText: "0 B",
+          percentText: "0.00%",
+          percentValue: 0,
+          fractionText: "0 / 1.00 MiB",
+          speedText: "—",
+          etaText: "—",
+          chunkSizeText: "4 MiB",
+          chunksText: "0 / 1",
+          currentChunkText: "1",
+          checkpointText: "—",
+          retryCount: 0
+        }
+      ])
+    });
+
+    render(<App api={api} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Queue/ }));
+    await waitFor(() => expect(screen.getByText("Processing (2 / 4)")).toBeTruthy());
+    expect(screen.getByText(/2\/4 active/)).toBeTruthy();
+    expect(screen.getByText(/1 queued/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Runnable (3)" })).toBeTruthy();
+  });
 });

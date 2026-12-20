@@ -178,11 +178,23 @@ export function App({ api = defaultBackend }: AppProps) {
               return;
             }
           }
-          for (const p of paths) {
-            await api.enqueueUpload(p, destFolder.id);
+          if (api.enqueueUploadBatch) {
+            const res = await api.enqueueUploadBatch(paths, destFolder.id);
+            await refresh();
+            const count = res.jobs?.length ?? 0;
+            if (count > 0) {
+              showToast(`Added ${count} file(s) to upload queue`);
+            }
+            if (res.errors && res.errors.length > 0) {
+              setActionError(`Skipped ${res.errors.length} item(s): ${res.errors[0].error}`);
+            }
+          } else {
+            for (const p of paths) {
+              await api.enqueueUpload(p, destFolder.id);
+            }
+            await refresh();
+            showToast(`Added ${paths.length} file(s) to upload queue`);
           }
-          await refresh();
-          showToast(`Added ${paths.length} file(s) to upload queue`);
         } catch (err) {
           setActionError(err instanceof Error ? err.message : "Could not enqueue dropped files.");
         }
@@ -371,11 +383,23 @@ export function App({ api = defaultBackend }: AppProps) {
       }
       const files = await api.pickLocalFiles();
       if (!files || files.length === 0) return;
-      for (const f of files) {
-        await api.enqueueUpload(f, destFolder.id);
+      if (api.enqueueUploadBatch) {
+        const res = await api.enqueueUploadBatch(files, destFolder.id);
+        await refresh();
+        const count = res.jobs?.length ?? 0;
+        if (count > 0) {
+          showToast(`Added ${count} file(s) to upload queue`);
+        }
+        if (res.errors && res.errors.length > 0) {
+          setActionError(`Skipped ${res.errors.length} item(s): ${res.errors[0].error}`);
+        }
+      } else {
+        for (const f of files) {
+          await api.enqueueUpload(f, destFolder.id);
+        }
+        await refresh();
+        showToast(`Added ${files.length} file(s) to upload queue`);
       }
-      await refresh();
-      showToast(`Added ${files.length} file(s) to upload queue`);
     } catch {
       setActionError("Could not enqueue the upload.");
     }

@@ -2,12 +2,18 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/KnightChaser/gdtm/internal/auth"
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
@@ -157,5 +163,70 @@ func TestQueueCompleteNotificationHook(t *testing.T) {
 	a.publishTransfer(transfer.TelemetrySnapshot{JobID: j2.ID, State: transfer.StateCompleted})
 	if calls != 1 {
 		t.Fatalf("onQueueComplete calls after disabling = %d, want 1", calls)
+	}
+}
+
+func TestEnqueueUploadBatch1400FilesValidatesFolderOnce(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "batch1400.db")
+	srcDir := filepath.Join(dir, "photos")
+	subDir := filepath.Join(srcDir, "nested-dir")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	paths := make([]string, 0, 1401)
+	for i := 0; i < 1400; i++ {
+		p := filepath.Join(srcDir, fmt.Sprintf("img-%04d.jpg", i))
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+	paths = append(paths, subDir)
+
+	var folderCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/files/folder" {
+			folderCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":"folder","name":"Target","mimeType":"application/vnd.google-apps.folder","trashed":false}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	a := NewApp()
+	a.ctx = ctx
+	a.emit = func(context.Context, string, ...any) {}
+	a.protector = testSecrets{}
+	if err := a.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath() = %v", err)
+	}
+	defer Shutdown(a, ctx)
+
+	acctJSON, _ := json.Marshal(&auth.Account{ID: "acct-1", DisplayEmail: "user@example.com"})
+	tokJSON, _ := json.Marshal(&auth.Token{AccessToken: "tok", RefreshToken: "ref", Expiry: time.Now().Add(time.Hour)})
+	_ = a.store.SaveSecret(ctx, "oauth_account", acctJSON)
+	_ = a.store.SaveSecret(ctx, "oauth_token", tokJSON)
+	a.driveCli.BaseURL = srv.URL
+
+	// Pause queue first so 1,400 jobs stay queued without hitting fake Drive for uploads.
+	_ = a.PauseAllJobs()
+	a.manager.SetConcurrency(1, 4<<20)
+
+	res, err := a.EnqueueUploadBatch(paths, "folder")
+	if err != nil {
+		t.Fatalf("EnqueueUploadBatch() = %v", err)
+	}
+	if folderCalls.Load() != 1 {
+		t.Fatalf("ValidateFolder HTTP calls = %d, want 1", folderCalls.Load())
+	}
+	if len(res.Jobs) != 1400 || len(res.Errors) != 1 {
+		t.Fatalf("len(Jobs)=%d len(Errors)=%d, want 1400 and 1", len(res.Jobs), len(res.Errors))
+	}
+	if res.Jobs[0].OriginalName != "img-0000.jpg" || res.Jobs[1399].OriginalName != "img-1399.jpg" {
+		t.Fatalf("order not preserved: first=%s last=%s", res.Jobs[0].OriginalName, res.Jobs[1399].OriginalName)
 	}
 }

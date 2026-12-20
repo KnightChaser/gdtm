@@ -79,6 +79,90 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 	return a.toJobView(job), nil
 }
 
+// BatchEnqueueItemError describes a per-file failure during EnqueueUploadBatch.
+type BatchEnqueueItemError struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+// BatchEnqueueResult returns successfully queued jobs and per-item errors.
+type BatchEnqueueResult struct {
+	Jobs   []JobView               `json:"jobs"`
+	Errors []BatchEnqueueItemError `json:"errors,omitempty"`
+}
+
+// EnqueueUploadBatch queues multiple local files to remoteParentID, validating the destination folder once.
+func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (BatchEnqueueResult, error) {
+	if !a.beginTransfer() {
+		return BatchEnqueueResult{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+
+	if a.store == nil || a.manager == nil {
+		return BatchEnqueueResult{}, errors.New("transfer manager not initialized")
+	}
+	ctx := context.Background()
+	acct, err := a.authSvc.CurrentAccount(ctx)
+	if err != nil {
+		return BatchEnqueueResult{}, err
+	}
+	if remoteParentID == "" {
+		remoteParentID = "root"
+	}
+	if a.driveCli != nil && remoteParentID != "root" {
+		if _, err := a.driveCli.ValidateFolder(ctx, remoteParentID); err != nil {
+			return BatchEnqueueResult{}, err
+		}
+	}
+
+	a.mu.Lock()
+	chunkSize := a.prefs.ChunkSizeBytes
+	a.mu.Unlock()
+
+	res := BatchEnqueueResult{Jobs: make([]JobView, 0, len(localPaths))}
+	for _, localPath := range localPaths {
+		info, err := os.Stat(localPath)
+		if err != nil {
+			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
+			continue
+		}
+		if info.IsDir() {
+			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: "directory upload is not supported in MVP; select files"})
+			continue
+		}
+		jobID := transfer.JobID(uuid.NewString())
+		if err := a.paths.ReserveUpload(jobID, localPath); err != nil {
+			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
+			continue
+		}
+		now := time.Now().UTC()
+		job := &transfer.Job{
+			ID:                jobID,
+			Direction:         transfer.DirectionUpload,
+			AccountID:         acct.ID,
+			LocalPath:         localPath,
+			LocalFileIdentity: info.ModTime().UTC().Format(time.RFC3339Nano),
+			RemoteParentID:    remoteParentID,
+			OriginalName:      filepath.Base(localPath),
+			MimeType:          "application/octet-stream",
+			TotalBytes:        info.Size(),
+			ChunkSize:         chunkSize,
+			State:             transfer.StateQueued,
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
+		if err := a.manager.EnqueueWithCommit(job, func() error {
+			return a.store.CreateJob(ctx, job)
+		}); err != nil {
+			a.paths.Release(job.ID)
+			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
+			continue
+		}
+		res.Jobs = append(res.Jobs, a.toJobView(job))
+	}
+	return res, nil
+}
+
 // DownloadConflict describes whether a download target file already exists locally.
 type DownloadConflict struct {
 	Exists        bool   `json:"exists"`

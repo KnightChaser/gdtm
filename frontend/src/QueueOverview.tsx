@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AnimatedMetricText } from "./AnimatedMetricText";
 import { PaginationBar } from "./PaginationBar";
-import { formatSize } from "./format";
+import { formatSize, formatSpeed } from "./format";
 import type { JobView, Preferences } from "./types";
 
 interface Props {
@@ -23,13 +23,14 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
   const [listFilter, setListFilter] = useState<"auto" | "runnable" | "hold" | "all">("auto");
   const [page, setPage] = useState(1);
 
-  const activeJob = jobs.find((j) => ACTIVE_STATES.has(j.state)) ?? null;
+  const activeJobs = jobs.filter((j) => ACTIVE_STATES.has(j.state));
+  const activeJob = activeJobs[0] ?? null;
   const queuedJobs = jobs.filter((j) => j.state === "Queued");
   const pausedJobs = jobs.filter((j) => j.state === "Paused");
   const queuedIndexMap = new Map(queuedJobs.map((j, idx) => [j.id, idx]));
   const pausedIndexMap = new Map(pausedJobs.map((j, idx) => [j.id, idx]));
   const onHoldJobs = jobs.filter((j) => !ACTIVE_STATES.has(j.state) && j.state !== "Queued");
-  const runnableJobs = activeJob ? [activeJob, ...queuedJobs] : queuedJobs;
+  const runnableJobs = [...activeJobs, ...queuedJobs];
 
   let uploadCount = 0;
   let downloadCount = 0;
@@ -62,8 +63,25 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
 
   const progressNumer = hasBatch ? sessBytes + runnableStats.done : holdStats.done;
   const progressDenom = hasBatch ? sessBytes + runnableStats.total : holdStats.total;
-  const overallPct = progressDenom > 0 ? Math.min(100, (progressNumer / progressDenom) * 100) : 0;
+  const totalCount = sessFiles + runnableJobs.length;
+  const overallPct =
+    progressDenom > 0
+      ? Math.min(100, (progressNumer / progressDenom) * 100)
+      : hasBatch && totalCount > 0
+        ? Math.min(100, (sessFiles / totalCount) * 100)
+        : 0;
   const pctText = `${overallPct.toFixed(prefs.percentPrecision)}%`;
+
+  const maxSlots = prefs.maxConcurrentFiles ?? 4;
+  let aggUpBps = 0;
+  let aggDownBps = 0;
+  for (const j of activeJobs) {
+    const spd = j.speedBps ?? 0;
+    if (spd > 0) {
+      if (j.direction === "upload") aggUpBps += spd;
+      else aggDownBps += spd;
+    }
+  }
 
   const displayRemaining = runnableJobs.length > 0 ? runnableStats.remaining : holdStats.remaining;
   const displayDone = runnableJobs.length > 0 ? runnableStats.done : holdStats.done;
@@ -111,7 +129,7 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
   const pageItems = filteredList.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const stateParts: string[] = [];
-  if (activeJob) stateParts.push("1 active");
+  if (activeJobs.length > 0) stateParts.push(`${activeJobs.length}/${maxSlots} active`);
   if (queuedJobs.length > 0) stateParts.push(`${queuedJobs.length} queued`);
   if (onHoldJobs.length > 0) stateParts.push(`${onHoldJobs.length} paused`);
 
@@ -165,6 +183,13 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
               />
             </span>
           )}
+          {(aggUpBps > 0 || aggDownBps > 0) && (
+            <span className="stat-sub num">
+              {aggUpBps > 0 ? `↑ ${formatSpeed(aggUpBps, prefs)}` : ""}
+              {aggUpBps > 0 && aggDownBps > 0 ? " · " : ""}
+              {aggDownBps > 0 ? `↓ ${formatSpeed(aggDownBps, prefs)}` : ""}
+            </span>
+          )}
         </div>
       </div>
 
@@ -172,7 +197,26 @@ export function QueueOverview({ jobs, lastCompleted, sessionCompleted, selectedJ
         <div className="queue-stage-grid">
           {/* Col 1: Active / Processing */}
           <div className="queue-side-col">
-            {activeJob ? (
+            {activeJobs.length > 1 ? (
+              <div className="queue-side-box is-working">
+                <span className="queue-side-tag">
+                  <span className="queue-live-dot" aria-hidden="true" />
+                  Processing ({activeJobs.length} / {maxSlots})
+                </span>
+                {activeJobs.map((aj) => (
+                  <button
+                    key={aj.id}
+                    type="button"
+                    className={`link-btn cell-truncate${selectedJobId === aj.id ? " is-selected" : ""}`}
+                    style={{ textAlign: "left", width: "100%", fontSize: "0.78rem" }}
+                    title={`${aj.originalName} (${aj.state})`}
+                    onClick={() => onSelectJob(aj.id)}
+                  >
+                    {aj.direction === "upload" ? "↑" : "↓"} {aj.originalName} ({aj.percentText})
+                  </button>
+                ))}
+              </div>
+            ) : activeJob ? (
               <button
                 type="button"
                 className={`queue-side-box is-working${selectedJobId === activeJob.id ? " is-selected" : ""}`}

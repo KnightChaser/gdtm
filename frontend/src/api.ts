@@ -17,6 +17,10 @@ export interface BackendAPI {
   pickLocalFiles(): Promise<string[]>;
   pickLocalDirectory(): Promise<string>;
   enqueueUpload(localPath: string, remoteParentID: string): Promise<JobView>;
+  enqueueUploadBatch?(
+    localPaths: string[],
+    remoteParentID: string
+  ): Promise<{ jobs: JobView[]; errors?: Array<{ path: string; error: string }> }>;
   enqueueDownload(remoteFileID: string, destDir: string): Promise<JobView>;
   checkDownloadConflict(destDir: string, fileName: string): Promise<DownloadConflict>;
   enqueueDownloadWithPolicy(
@@ -193,6 +197,18 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Wails backend unavailable");
     return app.EnqueueUpload(localPath, remoteParentID);
+  },
+  async enqueueUploadBatch(localPaths: string[], remoteParentID: string) {
+    const app = wailsApp();
+    if (!app) throw new Error("Wails backend unavailable");
+    if (app.EnqueueUploadBatch) {
+      return app.EnqueueUploadBatch(localPaths, remoteParentID);
+    }
+    const jobs: JobView[] = [];
+    for (const p of localPaths) {
+      jobs.push(await app.EnqueueUpload(p, remoteParentID));
+    }
+    return { jobs };
   },
   async enqueueDownload(remoteFileID: string, destDir: string) {
     const app = wailsApp();
