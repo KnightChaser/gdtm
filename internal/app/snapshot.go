@@ -43,6 +43,30 @@ func (a *App) publishTransfer(snap transfer.TelemetrySnapshot) {
 		if !testing.Testing() {
 			a.updateWindowChrome(event.Job)
 		}
+		if event.Job.State == string(transfer.StateCompleted) && a.manager != nil && !a.manager.HasRunnable() {
+			a.mu.Lock()
+			notify := a.prefs.NotifyOnQueueComplete
+			playSound := a.prefs.PlaySoundOnQueueComplete
+			title := a.windowTitle
+			hook := a.onQueueComplete
+			a.mu.Unlock()
+			if title == "" {
+				title = "gdtm — Google Drive Transfer Manager"
+			}
+			if notify {
+				if hook != nil {
+					hook(title, playSound)
+				} else if !testing.Testing() {
+					platform.SetTrayTooltip("gdtm — All transfers completed")
+					go func() {
+						platform.FlashWindowByTitle(title)
+						if playSound {
+							platform.PlayNotificationSound()
+						}
+					}()
+				}
+			}
+		}
 		a.mu.Lock()
 		if a.notifiedFailed == nil {
 			a.notifiedFailed = make(map[transfer.JobID]bool)

@@ -806,4 +806,50 @@ describe("App", () => {
     await waitFor(() => expect(enqueueDownload).toHaveBeenCalledWith("d2", "D:\\Downloads"));
     expect(enqueueDownloadWithPolicy).not.toHaveBeenCalled();
   });
+
+  it("shows completion toast when the last running transfer finishes", async () => {
+    let listener: ((event: any) => void) | null = null;
+    const runningJob = {
+      id: "done-1",
+      revision: 1,
+      direction: "upload" as const,
+      originalName: "final.bin",
+      localPath: "D:\\final.bin",
+      state: "Transferring" as const,
+      totalBytes: "1048576",
+      confirmedBytes: "524288",
+      inFlightBytes: 0,
+      activityText: "0 B",
+      percentText: "50.00%",
+      percentValue: 50,
+      fractionText: "0.50 / 1.00 MiB",
+      speedText: "1.00 MiB/s",
+      etaText: "00:00:01",
+      chunkSizeText: "4 MiB",
+      chunksText: "1 / 2",
+      currentChunkText: "2",
+      checkpointText: "12:00:00",
+      retryCount: 0
+    };
+    const api = makeMockAPI({
+      subscribeTransfers: vi.fn((cb) => {
+        listener = cb;
+        return () => {};
+      }),
+      listJobs: vi.fn().mockResolvedValue([runningJob])
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText("final.bin")).toBeTruthy());
+
+    (listener as ((event: any) => void) | null)?.({
+      jobId: "done-1",
+      state: "Completed",
+      confirmedBytes: 1048576,
+      totalBytes: 1048576,
+      job: { ...runningJob, revision: 2, state: "Completed", confirmedBytes: "1048576", percentText: "100.00%", percentValue: 100 }
+    });
+
+    await waitFor(() => expect(screen.getByText("All 1 transfer(s) in queue completed.")).toBeTruthy());
+  });
 });

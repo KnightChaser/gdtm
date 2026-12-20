@@ -288,6 +288,22 @@ export function SettingsPanel({
             />
             Animate numbers (rolling counter)
           </label>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={prefs.notifyOnQueueComplete ?? true}
+              onChange={(e) => onChangePrefs({ ...prefs, notifyOnQueueComplete: e.target.checked })}
+            />
+            Notify when queue completes (flash taskbar &amp; toast)
+          </label>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={Boolean(prefs.playSoundOnQueueComplete)}
+              onChange={(e) => onChangePrefs({ ...prefs, playSoundOnQueueComplete: e.target.checked })}
+            />
+            Play system sound when queue completes
+          </label>
         </div>
         <button type="button" className="btn-primary" onClick={onSavePrefs}>
           Save Preferences

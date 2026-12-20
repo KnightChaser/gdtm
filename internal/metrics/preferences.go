@@ -71,6 +71,8 @@ type Preferences struct {
 	UploadDestBreadcrumbs []Breadcrumb `json:"uploadDestBreadcrumbs,omitempty"`
 	AnimateNumbers        bool         `json:"animateNumbers,omitempty"`
 	BatchDownloadConflictPolicy string `json:"batchDownloadConflictPolicy,omitempty"`
+	NotifyOnQueueComplete    bool `json:"notifyOnQueueComplete"`
+	PlaySoundOnQueueComplete bool `json:"playSoundOnQueueComplete,omitempty"`
 	Theme                 string       `json:"theme"` // "system", "light", "dark"
 }
 
@@ -87,6 +89,8 @@ func DefaultPreferences() Preferences {
 		ETAFormat:        "hhmmss",
 		ChunkSizeBytes:   DefaultChunkSizeBytes,
 		BatchDownloadConflictPolicy: "rename",
+		NotifyOnQueueComplete:       true,
+		PlaySoundOnQueueComplete:    false,
 		Theme:            "system",
 	}
 }

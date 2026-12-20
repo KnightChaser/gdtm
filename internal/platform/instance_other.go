@@ -19,3 +19,6 @@ func OpenFolder(dir string) error { return nil }
 
 // FlashWindowByTitle is a no-op on non-Windows platforms.
 func FlashWindowByTitle(title string) {}
+
+// PlayNotificationSound is a no-op on non-Windows platforms.
+func PlayNotificationSound() {}

@@ -81,6 +81,7 @@ export function App({ api = defaultBackend }: AppProps) {
   const prevJobStatesRef = useRef<Record<string, string>>({});
   const [queueBatch, setQueueBatch] = useState({ completedFiles: 0, completedBytes: 0 });
   const batchRunningRef = useRef(false);
+  const batchCompletedFilesRef = useRef(0);
   const [globalSpeedSamples, setGlobalSpeedSamples] = useState<SpeedSample[]>([]);
   const activeJobsRef = useRef<JobView[]>([]);
   const etaAnchorRef = useRef<{ id: string; baseSec: number; atMs: number } | null>(null);
@@ -173,18 +174,24 @@ export function App({ api = defaultBackend }: AppProps) {
     }
     if (runnableNow > 0 && !batchRunningRef.current) {
       batchRunningRef.current = true;
+      batchCompletedFilesRef.current = 0;
       setQueueBatch({ completedFiles: 0, completedBytes: 0 });
     } else if (addedFiles > 0) {
+      batchCompletedFilesRef.current += addedFiles;
       setQueueBatch((b) => ({
         completedFiles: b.completedFiles + addedFiles,
         completedBytes: b.completedBytes + addedBytes
       }));
     }
-    if (runnableNow === 0) {
+    if (runnableNow === 0 && batchRunningRef.current) {
       batchRunningRef.current = false;
+      if (batchCompletedFilesRef.current > 0 && savedPrefs.notifyOnQueueComplete !== false) {
+        showToast(`All ${batchCompletedFilesRef.current} transfer(s) in queue completed.`);
+      }
+      batchCompletedFilesRef.current = 0;
     }
     prevJobStatesRef.current = next;
-  }, [jobs, showToast]);
+  }, [jobs, savedPrefs.notifyOnQueueComplete, showToast]);
 
   const executeBulkAction = async () => {
     if (!bulkConfirm || bulkBusy) return;

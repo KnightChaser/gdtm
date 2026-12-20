@@ -95,3 +95,10 @@ func FlashWindowByTitle(title string) {
 	}
 	_, _, _ = flashWindowEx.Call(uintptr(unsafe.Pointer(&info)))
 }
+
+// PlayNotificationSound plays the Windows system notification chime (MB_ICONASTERISK).
+func PlayNotificationSound() {
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	messageBeep := user32.NewProc("MessageBeep")
+	_, _, _ = messageBeep.Call(0x00000040)
+}

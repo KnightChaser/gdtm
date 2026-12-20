@@ -111,3 +111,51 @@ func TestMoveJobReordersPausedAndRejectsActive(t *testing.T) {
 		t.Fatalf("MoveJob(active) = %v, want ErrInvalidTransition", err)
 	}
 }
+
+func TestQueueCompleteNotificationHook(t *testing.T) {
+	ctx := context.Background()
+	a := NewApp()
+	a.ctx = ctx
+	a.emit = func(context.Context, string, ...any) {}
+	if err := a.initWithDBPath(ctx, filepath.Join(t.TempDir(), "gdtm.db")); err != nil {
+		t.Fatalf("initWithDBPath() error = %v", err)
+	}
+	defer Shutdown(a, ctx)
+
+	var calls int
+	a.onQueueComplete = func(_ string, _ bool) {
+		calls++
+	}
+
+	now := time.Now().UTC()
+	j1 := &transfer.Job{
+		ID: "c1", Direction: transfer.DirectionUpload, AccountID: "acct-1",
+		OriginalName: "one.bin", TotalBytes: 100, ChunkSize: 100,
+		State: transfer.StateCompleted, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := a.store.CreateJob(ctx, j1); err != nil {
+		t.Fatalf("CreateJob(c1) = %v", err)
+	}
+	a.publishTransfer(transfer.TelemetrySnapshot{JobID: j1.ID, State: transfer.StateCompleted})
+	if calls != 1 {
+		t.Fatalf("onQueueComplete calls = %d, want 1", calls)
+	}
+
+	prefs := a.GetPreferences()
+	prefs.NotifyOnQueueComplete = false
+	if err := a.SavePreferences(prefs); err != nil {
+		t.Fatalf("SavePreferences() = %v", err)
+	}
+	j2 := &transfer.Job{
+		ID: "c2", Direction: transfer.DirectionUpload, AccountID: "acct-1",
+		OriginalName: "two.bin", TotalBytes: 100, ChunkSize: 100,
+		State: transfer.StateCompleted, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := a.store.CreateJob(ctx, j2); err != nil {
+		t.Fatalf("CreateJob(c2) = %v", err)
+	}
+	a.publishTransfer(transfer.TelemetrySnapshot{JobID: j2.ID, State: transfer.StateCompleted})
+	if calls != 1 {
+		t.Fatalf("onQueueComplete calls after disabling = %d, want 1", calls)
+	}
+}

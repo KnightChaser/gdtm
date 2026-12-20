@@ -58,6 +58,7 @@ type App struct {
 	protector platform.SecretProtector
 	authSvc   *auth.Service
 	driveCli  *drive.Client
+	onQueueComplete func(title string, playSound bool)
 	manager   *transfer.Manager
 	prefs          metrics.Preferences
 	dataDir          string
@@ -123,7 +124,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.driveCli = drive.NewClient(a.authSvc)
 	a.downloadClient = a.driveCli
 	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {
-		var loaded metrics.Preferences
+		loaded := metrics.DefaultPreferences()
 		if json.Unmarshal([]byte(raw), &loaded) == nil && loaded.Validate() == nil {
 			a.prefs = loaded
 		}

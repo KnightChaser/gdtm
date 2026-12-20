@@ -148,5 +148,7 @@ export interface Preferences {
   uploadDestBreadcrumbs?: Array<{ id: string; name: string }>;
   animateNumbers?: boolean;
   batchDownloadConflictPolicy?: "rename" | "skip" | "replace";
+  notifyOnQueueComplete?: boolean;
+  playSoundOnQueueComplete?: boolean;
   theme: "system" | "light" | "dark";
 }
