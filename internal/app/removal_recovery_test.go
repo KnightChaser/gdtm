@@ -22,97 +22,157 @@ import (
 
 func TestRemoveBatchConcurrentResume(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "race_remove.db")
-	dlDir := filepath.Join(dir, "downloads")
-	if err := os.MkdirAll(dlDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 
-	target := filepath.Join(dlDir, "file.bin")
-	part := platform.PartFilePath(target, "dl-race")
-	payload := []byte("partial-download-bytes")
-	if err := os.WriteFile(part, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	partID, err := platform.StablePathIdentity(part)
-	if err != nil {
-		t.Fatalf("StablePathIdentity(part) = %v", err)
-	}
-
-	a := NewApp()
-	a.ctx = ctx
-	a.emit = func(context.Context, string, ...any) {}
-	a.protector = testSecrets{}
-	if err := a.initWithDBPath(ctx, dbPath); err != nil {
-		t.Fatalf("initWithDBPath() = %v", err)
-	}
-	defer Shutdown(a, ctx)
-
-	acctJSON, _ := json.Marshal(&auth.Account{ID: "acct-1", DisplayEmail: "user@example.com"})
-	tokJSON, _ := json.Marshal(&auth.Token{AccessToken: "tok", RefreshToken: "ref", Expiry: time.Now().Add(time.Hour)})
-	_ = a.store.SaveSecret(ctx, "oauth_account", acctJSON)
-	_ = a.store.SaveSecret(ctx, "oauth_token", tokJSON)
-
-	// Block any resumed download in drive client so we can inspect safely.
-	hold := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-hold:
-		case <-r.Context().Done():
+	setup := func(t *testing.T, name string) (*App, string, string, []byte, func()) {
+		t.Helper()
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, name+".db")
+		dlDir := filepath.Join(dir, "downloads")
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
 		}
-		http.Error(w, "stopped", http.StatusServiceUnavailable)
-	}))
-	defer func() {
-		close(hold)
-		srv.Close()
-	}()
-	a.driveCli.BaseURL = srv.URL
+		target := filepath.Join(dlDir, "file.bin")
+		part := platform.PartFilePath(target, "dl-race")
+		payload := []byte("partial-download-bytes")
+		if err := os.WriteFile(part, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		partID, err := platform.StablePathIdentity(part)
+		if err != nil {
+			t.Fatalf("StablePathIdentity(part) = %v", err)
+		}
 
-	now := time.Now().UTC()
-	job := &transfer.Job{
-		ID: "dl-race", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
-		AccountID: "acct-1", LocalPath: target, PartPath: part, LocalFileIdentity: partID, RemoteFileID: "rf-1",
-		OriginalName: "file.bin", TotalBytes: 100, ConfirmedOffset: int64(len(payload)), ChunkSize: 50,
-		CreatedAt: now, UpdatedAt: now,
-	}
-	if err := a.store.CreateJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	_ = a.paths.ReserveDownload(job.ID, target, part)
+		a := NewApp()
+		a.ctx = ctx
+		a.emit = func(context.Context, string, ...any) {}
+		a.protector = testSecrets{}
+		if err := a.initWithDBPath(ctx, dbPath); err != nil {
+			t.Fatalf("initWithDBPath() = %v", err)
+		}
 
-	var wg sync.WaitGroup
-	var remErr, resErr error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		remErr = a.RemoveJobs([]string{"dl-race"})
-	}()
-	go func() {
-		defer wg.Done()
-		resErr = a.ResumeJob("dl-race")
-	}()
-	wg.Wait()
+		acctJSON, _ := json.Marshal(&auth.Account{ID: "acct-1", DisplayEmail: "user@example.com"})
+		tokJSON, _ := json.Marshal(&auth.Token{AccessToken: "tok", RefreshToken: "ref", Expiry: time.Now().Add(time.Hour)})
+		_ = a.store.SaveSecret(ctx, "oauth_account", acctJSON)
+		_ = a.store.SaveSecret(ctx, "oauth_token", tokJSON)
 
-	if remErr == nil && resErr == nil {
-		t.Fatal("both RemoveJobs and ResumeJob succeeded concurrently")
+		hold := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+			}
+			http.Error(w, "stopped", http.StatusServiceUnavailable)
+		}))
+		a.driveCli.BaseURL = srv.URL
+
+		now := time.Now().UTC()
+		job := &transfer.Job{
+			ID: "dl-race", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
+			AccountID: "acct-1", LocalPath: target, PartPath: part, LocalFileIdentity: partID, RemoteFileID: "rf-1",
+			OriginalName: "file.bin", TotalBytes: 100, ConfirmedOffset: int64(len(payload)), ChunkSize: 50,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if err := a.store.CreateJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		_ = a.paths.ReserveDownload(job.ID, target, part)
+
+		cleanup := func() {
+			close(hold)
+			srv.Close()
+			Shutdown(a, ctx)
+		}
+		return a, part, dbPath, payload, cleanup
 	}
-	if resErr == nil {
-		// Resume won: part file must remain completely untouched.
+
+	// 1. Deterministic ordering: Resume wins before RemoveJobs commits.
+	t.Run("ResumeWins", func(t *testing.T) {
+		a, part, _, payload, cleanup := setup(t, "resume_wins")
+		defer cleanup()
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		a.onBeforeRemoveCommit = func() {
+			close(entered)
+			<-release
+		}
+
+		remDone := make(chan error, 1)
+		go func() {
+			remDone <- a.RemoveJobs([]string{"dl-race"})
+		}()
+		<-entered
+
+		if err := a.ResumeJob("dl-race"); err != nil {
+			close(release)
+			t.Fatalf("ResumeJob() = %v, want nil", err)
+		}
+		close(release)
+
+		if err := <-remDone; err == nil {
+			t.Fatal("RemoveJobs() = nil after ResumeJob won, want error")
+		}
+		wantSum := sha256.Sum256(payload)
 		got, err := os.ReadFile(part)
-		if err != nil || string(got) != string(payload) {
-			t.Fatalf("resume won but part file was altered: err=%v data=%q", err, got)
+		if err != nil {
+			t.Fatalf("part file missing after Resume won: %v", err)
+		}
+		gotSum := sha256.Sum256(got)
+		if hex.EncodeToString(gotSum[:]) != hex.EncodeToString(wantSum[:]) {
+			t.Fatalf("part file digest changed after Resume won")
 		}
 		_ = a.PauseAllJobs()
-	} else {
-		// Removal won: DB row gone and part file removed.
+	})
+
+	// 2. Deterministic ordering: Removal wins before ResumeJob runs.
+	t.Run("RemovalWins", func(t *testing.T) {
+		a, part, _, _, cleanup := setup(t, "removal_wins")
+		defer cleanup()
+
+		if err := a.RemoveJobs([]string{"dl-race"}); err != nil {
+			t.Fatalf("RemoveJobs() = %v, want nil", err)
+		}
+		if err := a.ResumeJob("dl-race"); err == nil {
+			t.Fatal("ResumeJob() = nil after RemoveJobs won, want error")
+		}
 		if _, err := a.store.GetJob(ctx, "dl-race"); err == nil {
-			t.Fatal("removal won but DB row still exists")
+			t.Fatal("DB row still exists after RemovalWins")
 		}
 		if _, err := os.Stat(part); !os.IsNotExist(err) {
-			t.Fatalf("removal won but part file still exists: err=%v", err)
+			t.Fatalf("part file still exists after RemovalWins: err=%v", err)
 		}
-	}
+		if intents, err := a.store.ListCleanupIntents(ctx); err != nil || len(intents) != 0 {
+			t.Fatalf("pending intents after RemovalWins = %+v (err=%v), want 0", intents, err)
+		}
+	})
+
+	// 3. Competing single RemoveJob and bulk RemoveJobs on the same job cannot double-clean.
+	t.Run("SingleAndBulkRace", func(t *testing.T) {
+		a, part, _, _, cleanup := setup(t, "single_bulk")
+		defer cleanup()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = a.RemoveJob("dl-race")
+		}()
+		go func() {
+			defer wg.Done()
+			_ = a.RemoveJobs([]string{"dl-race"})
+		}()
+		wg.Wait()
+
+		if _, err := a.store.GetJob(ctx, "dl-race"); err == nil {
+			t.Fatal("DB row still exists after concurrent single+bulk remove")
+		}
+		if _, err := os.Stat(part); !os.IsNotExist(err) {
+			t.Fatalf("part file still exists after concurrent single+bulk remove: err=%v", err)
+		}
+		if intents, err := a.store.ListCleanupIntents(ctx); err != nil || len(intents) != 0 {
+			t.Fatalf("pending intents after concurrent single+bulk remove = %+v (err=%v), want 0", intents, err)
+		}
+	})
 }
 
 func TestRemoveBatchCommitFailure(t *testing.T) {

@@ -630,6 +630,9 @@ func (a *App) RemoveJobs(ids []string) error {
 	ctx := context.Background()
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
+	if a.onBeforeRemoveCommit != nil {
+		a.onBeforeRemoveCommit()
+	}
 
 	var (
 		intents     []checkpoint.CleanupIntent
