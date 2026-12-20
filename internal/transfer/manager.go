@@ -43,10 +43,11 @@ type execution struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	done      chan struct{}
-	id        JobID
-	gen       uint64
-	exclusive bool
-	sizeBytes int64
+	id         JobID
+	gen        uint64
+	exclusive  bool
+	finalizing bool
+	sizeBytes  int64
 	result    State
 	lastEmit time.Time
 	timer    *time.Timer
@@ -218,6 +219,50 @@ func (m *Manager) isCurrentActiveLocked(r *execution) bool {
 	return cur != nil && cur == r && cur.gen == r.gen
 }
 
+// BeginFinalization marks the cancellation cutoff for id. Before this cutoff,
+// Pause/Cancel/Shutdown abort before publication; after it, finalization completes
+// and commits through a manager-owned bounded context.
+func (m *Manager) BeginFinalization(ctx context.Context, id JobID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.active[id]
+	if m.stopped || r == nil || r.ctx != ctx || ctx.Err() != nil {
+		return context.Canceled
+	}
+	if r.err != nil {
+		return r.err
+	}
+	j := m.jobs[id]
+	if j == nil || j.State == StatePausing || j.State == StateCancelling {
+		return context.Canceled
+	}
+	r.finalizing = true
+	return nil
+}
+
+// CompleteFinalization persists StateCompleted using a bounded context owned by Manager
+// so a concurrent Shutdown or late Cancel cannot turn a published file into Cancelled.
+func (m *Manager) CompleteFinalization(id JobID) error {
+	m.mu.Lock()
+	defer m.unlockAndDeliver()
+	r := m.active[id]
+	if r == nil || !r.finalizing {
+		return ErrInvalidTransition
+	}
+	j := m.jobs[id]
+	if j == nil {
+		return ErrJobNotFound
+	}
+	finCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := m.setLocked(finCtx, j, StateCompleted, "", ""); err != nil {
+		r.err = errors.Join(ErrRecoveryRequired, err)
+		return r.err
+	}
+	m.stopTimerLocked(r)
+	return nil
+}
+
 // Transition is the only worker lifecycle write path in the application.
 // The runner receives the exact context created for this execution.
 func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, message string) error {
@@ -368,6 +413,26 @@ func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 		m.mu.Unlock()
 		return nil
 	}
+	r := m.active[id]
+	if r != nil && r.finalizing {
+		// Past cancellation cutoff: let finalization finish and report the committed outcome.
+		m.mu.Unlock()
+		select {
+		case <-r.done:
+			if r.err != nil {
+				return r.err
+			}
+			if target == StateCancelling && r.result == StateCompleted {
+				return nil
+			}
+			if r.result != final {
+				return ErrInvalidTransition
+			}
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if j.State != target {
 		if !CanTransition(j.State, target) {
 			m.mu.Unlock()
@@ -378,7 +443,6 @@ func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 			return err
 		}
 	}
-	r := m.active[id]
 	if r == nil {
 		m.queue = slices.DeleteFunc(m.queue, func(q JobID) bool { return q == id })
 		err = m.setLocked(ctx, j, final, "", "")
@@ -631,6 +695,11 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 		if r == nil {
 			continue
 		}
+		if r.finalizing {
+			// Past cancellation cutoff: join without converting to Pausing.
+			joinRuns = append(joinRuns, r)
+			continue
+		}
 		j, err := m.loadLocked(ctx, id)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("job %s: %w", id, err))
@@ -850,6 +919,10 @@ func (m *Manager) Shutdown() {
 		close(m.stopCh)
 		m.queue = nil
 		for id, r := range m.active {
+			if r.finalizing {
+				// Past cancellation cutoff: let bounded finalization commit before workers.Wait() finishes.
+				continue
+			}
 			// Stop transport first. The runner cannot finalize until we release
 			// mu, so cancellation and a slow checkpoint cannot reorder states.
 			r.cancel()
@@ -996,9 +1069,21 @@ func (m *Manager) runOne(r *execution, job Job) {
 	} else {
 		switch j.State {
 		case StatePausing:
-			r.err = m.setLocked(ctx, j, StatePaused, "", "")
+			if r.finalizing {
+				if failure := m.setLocked(ctx, j, StateFailedRecoverable, CategoryRecoveryRequired, ErrRecoveryRequired.Error()); failure != nil {
+					r.err = failure
+				}
+			} else {
+				r.err = m.setLocked(ctx, j, StatePaused, "", "")
+			}
 		case StateCancelling:
-			r.err = m.setLocked(ctx, j, StateCancelled, "", "")
+			if r.finalizing {
+				if failure := m.setLocked(ctx, j, StateFailedRecoverable, CategoryRecoveryRequired, ErrRecoveryRequired.Error()); failure != nil {
+					r.err = failure
+				}
+			} else {
+				r.err = m.setLocked(ctx, j, StateCancelled, "", "")
+			}
 		case StateCompleted, StateCancelled, StateFailedRecoverable, StateActionRequired:
 		// Preserve the engine's committed outcome and sanitized reason.
 		default:

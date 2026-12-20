@@ -857,6 +857,17 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 	dl.SetOnPartOpen(func(partPath string, info os.FileInfo) error {
 		return a.paths.BindPartIdentity(job.ID, partPath, info)
 	})
+	dl.SetFinalizationHooks(
+		func(c context.Context) error {
+			if err := c.Err(); err != nil {
+				return err
+			}
+			return a.manager.BeginFinalization(ctx, job.ID)
+		},
+		func() error {
+			return a.manager.CompleteFinalization(job.ID)
+		},
+	)
 	a.mu.Lock()
 	allowReplace := a.replaceJobs[job.ID]
 	a.mu.Unlock()

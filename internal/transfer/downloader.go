@@ -38,6 +38,9 @@ type Downloader struct {
 	now            func() time.Time
 	preFinalize    func(partPath, targetPath string) error
 	onPartOpen     func(partPath string, info os.FileInfo) error
+	beginFinalize  func(ctx context.Context) error
+	commitComplete func() error
+	onFinalizeStep func(step string)
 	stableIdentity func(*os.File) (string, error)
 }
 
@@ -71,6 +74,12 @@ func (d *Downloader) SetPreFinalizeCheck(fn func(partPath, targetPath string) er
 // before any truncate or write occurs.
 func (d *Downloader) SetOnPartOpen(fn func(partPath string, info os.FileInfo) error) {
 	d.onPartOpen = fn
+}
+
+// SetFinalizationHooks registers the manager-owned cancellation cutoff and bounded completion commit.
+func (d *Downloader) SetFinalizationHooks(begin func(ctx context.Context) error, commit func() error) {
+	d.beginFinalize = begin
+	d.commitComplete = commit
 }
 
 // NewDownloader creates a Downloader wired to store and driveClient.
@@ -182,8 +191,26 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
 		return mismatch(ctx, d.store, j, "local_corrupt", "File changed during verification")
 	}
-	if err := ctx.Err(); err != nil {
+	if d.onFinalizeStep != nil {
+		d.onFinalizeStep("before_intent")
+	}
+	if d.beginFinalize != nil {
+		if err := d.beginFinalize(ctx); err != nil {
+			return err
+		}
+	} else if err := ctx.Err(); err != nil {
 		return err
+	}
+	// Persist FinalizationIntent with verified digest before any filesystem move.
+	j.FinalizationIntent = true
+	finCtx, finCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	saveErr := d.store.SaveEvidence(finCtx, j)
+	finCancel()
+	if saveErr != nil {
+		return errors.Join(ErrRecoveryRequired, saveErr)
+	}
+	if d.onFinalizeStep != nil {
+		d.onFinalizeStep("after_intent")
 	}
 	if path == part {
 		if d.preFinalize != nil {
@@ -195,7 +222,18 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 			return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "target_exists", "Cannot publish download without replacing the target"))
 		}
 	}
-	return d.store.UpdateJobState(ctx, id, StateCompleted, "", "")
+	if d.onFinalizeStep != nil {
+		d.onFinalizeStep("after_move")
+	}
+	if d.onFinalizeStep != nil {
+		d.onFinalizeStep("before_commit")
+	}
+	if d.commitComplete != nil {
+		return d.commitComplete()
+	}
+	finCommitCtx, finCommitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer finCommitCancel()
+	return d.store.UpdateJobState(finCommitCtx, id, StateCompleted, "", "")
 }
 
 func sameDownload(j *Job, e *drive.RemoteEntry) bool {
