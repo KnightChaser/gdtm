@@ -15,7 +15,7 @@ import (
 
 var (
 	// ErrNotFound is returned when a requested job, preference, or secret does not exist.
-	ErrNotFound = errors.New("record not found")
+	ErrNotFound = transfer.ErrJobNotFound
 	// ErrInvalidOffset is returned when a checkpoint offset is negative or exceeds total bytes.
 	ErrInvalidOffset = errors.New("invalid checkpoint offset")
 	// ErrCorruptDB is returned when the SQLite database fails integrity verification.

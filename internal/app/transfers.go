@@ -506,11 +506,20 @@ func (a *App) CancelJobs(ids []string) error {
 		return err
 	}
 	var errs []error
+	getJob := a.getJobLookup
+	if getJob == nil {
+		getJob = a.store.GetJob
+	}
 	for _, id := range cancelledIDs {
-		if j, err := a.store.GetJob(ctx, id); err == nil {
-			if err := a.abortIncomplete(ctx, j); err != nil {
-				errs = append(errs, fmt.Errorf("job %s: %w", id, err))
+		j, err := getJob(ctx, id)
+		if err != nil {
+			if !errors.Is(err, checkpoint.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("job %s: post-cancel lookup: %w", id, err))
 			}
+			continue
+		}
+		if err := a.abortIncomplete(ctx, j); err != nil {
+			errs = append(errs, fmt.Errorf("job %s: %w", id, err))
 		}
 		a.paths.Release(id)
 	}
@@ -623,17 +632,24 @@ func (a *App) RemoveJobs(ids []string) error {
 	defer a.controlMu.Unlock()
 
 	var (
-		intents      []checkpoint.CleanupIntent
-		noIntentIDs  []transfer.JobID
+		intents     []checkpoint.CleanupIntent
+		noIntentIDs []transfer.JobID
 	)
+	getJob := a.getJobLookup
+	if getJob == nil {
+		getJob = a.store.GetJob
+	}
 	if err := a.manager.RemoveBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
 		intents = nil
 		noIntentIDs = nil
 		validIDs := make([]transfer.JobID, 0, len(batch))
 		for _, id := range batch {
-			j, err := a.store.GetJob(ctx, id)
+			j, err := getJob(ctx, id)
 			if err != nil {
-				continue
+				if errors.Is(err, checkpoint.ErrNotFound) {
+					continue
+				}
+				return fmt.Errorf("job %s: %w", id, err)
 			}
 			validIDs = append(validIDs, id)
 			in, ok, err := a.buildCleanupIntent(j)

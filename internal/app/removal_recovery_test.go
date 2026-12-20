@@ -742,3 +742,77 @@ func TestCleanupIntentUpdateFailure(t *testing.T) {
 		t.Fatalf("remaining intents after restart replay = %+v (err=%v), want 0", rem, err)
 	}
 }
+
+func TestRemovalGetJobDatabaseFailure(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "lookup_fail.db")
+
+	a := NewApp()
+	a.ctx = ctx
+	a.emit = func(context.Context, string, ...any) {}
+	a.protector = testSecrets{}
+	if err := a.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath() = %v", err)
+	}
+	defer Shutdown(a, ctx)
+
+	now := time.Now().UTC()
+	for _, id := range []transfer.JobID{"A", "B", "C"} {
+		if err := a.store.CreateJob(ctx, &transfer.Job{
+			ID: id, Direction: transfer.DirectionUpload, State: transfer.StatePaused,
+			AccountID: "acct-1", LocalPath: filepath.Join(dir, string(id)+".bin"),
+			OriginalName: string(id) + ".bin", TotalBytes: 10, ChunkSize: 10,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Fail lookup for B in [A, B, C]: entire RemoveJobs must abort with zero eviction in DB or Manager.
+	a.getJobLookup = func(c context.Context, id transfer.JobID) (*transfer.Job, error) {
+		if id == "B" {
+			return nil, os.ErrInvalid
+		}
+		return a.store.GetJob(c, id)
+	}
+	if err := a.RemoveJobs([]string{"A", "B", "C"}); err == nil {
+		t.Fatal("RemoveJobs([A,B,C]) with DB failure on B = nil, want error")
+	}
+	a.getJobLookup = nil
+
+	for _, id := range []transfer.JobID{"A", "B", "C"} {
+		if _, err := a.store.GetJob(ctx, id); err != nil {
+			t.Fatalf("job %s missing from DB after aborted batch: %v", id, err)
+		}
+		if _, ok := a.manager.GetJob(id); !ok {
+			t.Fatalf("job %s missing from Manager cache after aborted batch", id)
+		}
+	}
+
+	// 2. Stale/missing IDs + duplicate IDs + Completed in CancelJobs, plus post-cancel lookup failure.
+	if err := a.store.CreateJob(ctx, &transfer.Job{
+		ID: "DONE", Direction: transfer.DirectionDownload, State: transfer.StateCompleted,
+		AccountID: "acct-1", LocalPath: filepath.Join(dir, "done.bin"),
+		OriginalName: "done.bin", TotalBytes: 10, ConfirmedOffset: 10, ChunkSize: 10,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.getJobLookup = func(c context.Context, id transfer.JobID) (*transfer.Job, error) {
+		if id == "A" {
+			return nil, os.ErrPermission
+		}
+		return a.store.GetJob(c, id)
+	}
+	if err := a.CancelJobs([]string{"STALE", "DONE", "A", "A"}); err == nil {
+		t.Fatal("CancelJobs with post-cancel lookup failure on A = nil, want error")
+	}
+	a.getJobLookup = nil
+	if done, err := a.store.GetJob(ctx, "DONE"); err != nil || done.State != transfer.StateCompleted {
+		t.Fatalf("DONE job state = %+v (err=%v), want Completed preserved", done, err)
+	}
+	if jobA, err := a.store.GetJob(ctx, "A"); err != nil || jobA.State != transfer.StateCancelled {
+		t.Fatalf("A job state = %+v (err=%v), want Cancelled", jobA, err)
+	}
+}

@@ -31,6 +31,9 @@ type LifecycleStore interface {
 
 var ErrRecoveryRequired = errors.New("transfer state unavailable; recovery required")
 
+// ErrJobNotFound is returned when a requested job ID does not exist in storage or memory.
+var ErrJobNotFound = errors.New("record not found")
+
 // ErrManagerBusy is returned when an enqueue races a PauseAll barrier.
 var ErrManagerBusy = errors.New("transfer queue is busy pausing; retry shortly")
 
@@ -157,13 +160,16 @@ func (m *Manager) loadLocked(ctx context.Context, id JobID) (*Job, error) {
 	if m.store != nil {
 		j, err := m.store.GetJob(ctx, id)
 		if err != nil {
+			if errors.Is(err, ErrJobNotFound) {
+				return nil, ErrJobNotFound
+			}
 			return nil, errors.Join(ErrRecoveryRequired, err)
 		}
 		m.jobs[id] = j
 	}
 	j := m.jobs[id]
 	if j == nil {
-		return nil, errors.New("job not found")
+		return nil, ErrJobNotFound
 	}
 	return j, nil
 }
@@ -737,7 +743,11 @@ func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]Jo
 	for _, id := range ids {
 		j, err := m.loadLocked(ctx, id)
 		if err != nil {
-			continue
+			if errors.Is(err, ErrJobNotFound) {
+				continue
+			}
+			m.mu.Unlock()
+			return err
 		}
 		if j.State == StateCompleted || j.State == StateCancelled {
 			continue
@@ -766,6 +776,7 @@ func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]Jo
 }
 
 // RemoveBatch removes multiple non-running jobs in one transaction. Requires no active/queued jobs.
+// Missing/stale IDs are skipped; any real storage lookup error aborts the entire batch without evicting memory.
 func (m *Manager) RemoveBatch(ctx context.Context, ids []JobID, commit func([]JobID) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -778,13 +789,26 @@ func (m *Manager) RemoveBatch(ctx context.Context, ids []JobID, commit func([]Jo
 	if len(m.active) > 0 || len(m.queue) > 0 {
 		return errors.New("pause all active transfers before bulk remove")
 	}
+	existing := make([]JobID, 0, len(ids))
+	for _, id := range ids {
+		if _, err := m.loadLocked(ctx, id); err != nil {
+			if errors.Is(err, ErrJobNotFound) {
+				continue
+			}
+			return err
+		}
+		existing = append(existing, id)
+	}
+	if len(existing) == 0 {
+		return nil
+	}
 	if commit != nil {
-		if err := commit(ids); err != nil {
+		if err := commit(existing); err != nil {
 			return errors.Join(ErrRecoveryRequired, err)
 		}
 	}
-	delSet := make(map[JobID]bool, len(ids))
-	for _, id := range ids {
+	delSet := make(map[JobID]bool, len(existing))
+	for _, id := range existing {
 		delSet[id] = true
 		delete(m.jobs, id)
 	}

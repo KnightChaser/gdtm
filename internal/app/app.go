@@ -79,6 +79,7 @@ type App struct {
 	downloadClient  transfer.DownloadDriveClient
 	checkDestSpace  func(destDir string, needed int64) error
 	statPart        func(string) (os.FileInfo, error)
+	getJobLookup    func(context.Context, transfer.JobID) (*transfer.Job, error)
 	uploadLimiter   *transfer.BandwidthLimiter
 	downloadLimiter *transfer.BandwidthLimiter
 }
