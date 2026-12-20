@@ -222,6 +222,11 @@ func TestSerialBaselineUploadAndDownloadOrdering(t *testing.T) {
 		t.Fatalf("initWithDBPath() = %v", err)
 	}
 	defer Shutdown(a, ctx)
+	serialPrefs := a.GetPreferences()
+	serialPrefs.MaxConcurrentFiles = 1
+	if err := a.SavePreferences(serialPrefs); err != nil {
+		t.Fatalf("SavePreferences(serial) = %v", err)
+	}
 
 	acctJSON, _ := json.Marshal(&auth.Account{ID: "acct-1", DisplayEmail: "user@example.com"})
 	tokJSON, _ := json.Marshal(&auth.Token{AccessToken: "tok", RefreshToken: "ref", Expiry: time.Now().Add(time.Hour)})

@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -289,20 +290,38 @@ func (w *hashWindow) sample(now time.Time) *HashProgress {
 }
 
 func (m *Manager) beginHash(r *execution, phase HashPhase, total int64) (*hashAttempt, func()) {
+	if m.hashSem != nil {
+		select {
+		case m.hashSem <- struct{}{}:
+		case <-r.ctx.Done():
+			return nil, func() {}
+		}
+	}
+	releasePermit := func() {
+		if m.hashSem != nil {
+			<-m.hashSem
+		}
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	j := m.jobs[r.id]
 	if !m.isCurrentActiveLocked(r) || r.ctx.Err() != nil || j == nil || (j.State != StatePreparing && j.State != StateVerifying) {
+		m.mu.Unlock()
+		releasePermit()
 		return nil, func() {}
 	}
 	att := r.hash.start(m.now, phase, total)
 	m.scheduleLocked(r)
+	m.mu.Unlock()
+	var once sync.Once
 	return att, func() {
-		att.finished.Store(true)
-		m.mu.Lock()
-		if m.isCurrentActiveLocked(r) && r.hash.current == att {
-			r.hash = hashWindow{}
-		}
-		m.mu.Unlock()
+		once.Do(func() {
+			att.finished.Store(true)
+			m.mu.Lock()
+			if m.isCurrentActiveLocked(r) && r.hash.current == att {
+				r.hash = hashWindow{}
+			}
+			m.mu.Unlock()
+			releasePermit()
+		})
 	}
 }

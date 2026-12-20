@@ -140,6 +140,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 		}
 	}
 	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
+	a.manager.SetConcurrency(a.prefs.MaxConcurrentFiles, a.prefs.ParallelFileMaxBytes())
 	a.mu.Unlock()
 	a.applyBandwidthLimits(a.prefs)
 	a.loadOrSeedStats(ctx, store)
@@ -370,6 +371,9 @@ func (a *App) SavePreferences(p metrics.Preferences) error {
 	a.prefs = p
 	a.mu.Unlock()
 	a.applyBandwidthLimits(p)
+	if a.manager != nil {
+		a.manager.SetConcurrency(p.MaxConcurrentFiles, p.ParallelFileMaxBytes())
+	}
 	return nil
 }
 

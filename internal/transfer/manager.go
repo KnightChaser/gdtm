@@ -37,10 +37,12 @@ type execution struct {
 	hash     hashWindow
 	ctx      context.Context
 	cancel   context.CancelFunc
-	done     chan struct{}
-	id       JobID
-	gen      uint64
-	result   State
+	done      chan struct{}
+	id        JobID
+	gen       uint64
+	exclusive bool
+	sizeBytes int64
+	result    State
 	lastEmit time.Time
 	timer    *time.Timer
 	err      error
@@ -56,9 +58,12 @@ type Manager struct {
 	nextGen      uint64
 	store        LifecycleStore
 	validate     func(context.Context, string) error
-	stopped      bool
-	barrier      bool
-	runner       RunnerFunc
+	stopped          bool
+	barrier          bool
+	maxConcurrent    int
+	parallelMaxBytes int64
+	hashSem          chan struct{}
+	runner           RunnerFunc
 	onSnapshot   func(TelemetrySnapshot)
 	emitInterval time.Duration
 	events       []TelemetrySnapshot
@@ -79,9 +84,12 @@ func NewManager(runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
 
 func NewPersistentManager(store LifecycleStore, validate func(context.Context, string) error, runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
 	m := &Manager{
-		jobs:         make(map[JobID]*Job),
-		active:       make(map[JobID]*execution),
-		store:        store,
+		jobs:             make(map[JobID]*Job),
+		active:           make(map[JobID]*execution),
+		maxConcurrent:    1,
+		parallelMaxBytes: 4 << 20,
+		hashSem:          make(chan struct{}, 2),
+		store:            store,
 		validate:     validate,
 		runner:       runner,
 		onSnapshot:   sink,
@@ -157,6 +165,23 @@ func (m *Manager) setLocked(ctx context.Context, j *Job, to State, category, mes
 	}
 	j.State, j.ErrorCategory, j.SanitizedError = to, category, message
 	return nil
+}
+
+// SetConcurrency updates the combined small-file concurrency limit and threshold.
+func (m *Manager) SetConcurrency(maxFiles int, maxParallelBytes int64) {
+	if maxFiles < 1 {
+		maxFiles = 1
+	} else if maxFiles > 16 {
+		maxFiles = 16
+	}
+	if maxParallelBytes < 0 {
+		maxParallelBytes = 0
+	}
+	m.mu.Lock()
+	m.maxConcurrent = maxFiles
+	m.parallelMaxBytes = maxParallelBytes
+	m.mu.Unlock()
+	m.signal()
 }
 
 func (m *Manager) isCurrentActiveLocked(r *execution) bool {
@@ -708,20 +733,50 @@ func (m *Manager) workerLoop() {
 		case <-m.notifyCh:
 			for {
 				m.mu.Lock()
-				if m.stopped || m.barrier || len(m.active) >= 1 || len(m.queue) == 0 {
+				if m.stopped || m.barrier || len(m.queue) == 0 {
+					m.mu.Unlock()
+					break
+				}
+				incompatible := false
+				for _, ar := range m.active {
+					if ar.exclusive || ar.sizeBytes > m.parallelMaxBytes {
+						incompatible = true
+						break
+					}
+				}
+				if incompatible {
 					m.mu.Unlock()
 					break
 				}
 				id := m.queue[0]
-				m.queue = m.queue[1:]
 				j := m.jobs[id]
-				if j == nil || j.State != StateQueued || m.active[id] != nil {
+				if j == nil || j.State != StateQueued || m.active[id] != nil || j.TotalBytes < 0 {
+					m.queue = m.queue[1:]
 					m.mu.Unlock()
 					continue
 				}
+				isSmall := m.maxConcurrent > 1 && j.TotalBytes <= m.parallelMaxBytes
+				if !isSmall {
+					if len(m.active) > 0 {
+						m.mu.Unlock()
+						break
+					}
+				} else if len(m.active) >= m.maxConcurrent {
+					m.mu.Unlock()
+					break
+				}
+				m.queue = m.queue[1:]
 				ctx, cancel := context.WithCancel(context.Background())
 				m.nextGen++
-				r := &execution{ctx: ctx, cancel: cancel, done: make(chan struct{}), id: id, gen: m.nextGen}
+				r := &execution{
+					ctx:       ctx,
+					cancel:    cancel,
+					done:      make(chan struct{}),
+					id:        id,
+					gen:       m.nextGen,
+					exclusive: !isSmall,
+					sizeBytes: j.TotalBytes,
+				}
 				start := startAttempt(func(offset, length int64) *attempt {
 					return m.beginAttempt(r, offset, length)
 				})
