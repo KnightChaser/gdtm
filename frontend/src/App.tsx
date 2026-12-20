@@ -271,9 +271,26 @@ export function App({ api = defaultBackend }: AppProps) {
 
   const loadDrive = useCallback(
     async (folderID: string, fallbackToRoot = false) => {
+      const fetchAllDriveEntries = async (targetFolderID: string): Promise<RemoteEntry[]> => {
+        const MAX_DRIVE_PAGES = 50;
+        const all: RemoteEntry[] = [];
+        const seenTokens = new Set<string>();
+        let pageToken = "";
+        for (let page = 0; page < MAX_DRIVE_PAGES; page++) {
+          const res = await api.listDriveFolder(targetFolderID, pageToken);
+          all.push(...res.entries);
+          const next = res.nextPageToken || "";
+          if (!next || seenTokens.has(next)) {
+            break;
+          }
+          seenTokens.add(next);
+          pageToken = next;
+        }
+        return all;
+      };
       try {
-        const res = await api.listDriveFolder(folderID, "");
-        setDriveEntries(res.entries);
+        const entries = await fetchAllDriveEntries(folderID);
+        setDriveEntries(entries);
         setLoadError(null);
       } catch {
         if (fallbackToRoot && folderID !== "root") {
@@ -294,8 +311,8 @@ export function App({ api = defaultBackend }: AppProps) {
           );
           showToast("Saved destination folder unavailable; reverted to My Drive.", "warn");
           try {
-            const rootRes = await api.listDriveFolder("root", "");
-            setDriveEntries(rootRes.entries);
+            const rootEntries = await fetchAllDriveEntries("root");
+            setDriveEntries(rootEntries);
             setLoadError(null);
             return;
           } catch {

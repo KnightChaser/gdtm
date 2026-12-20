@@ -137,7 +137,7 @@ func (c *Client) ListChildren(ctx context.Context, parentID string, pageToken st
 	q := fmt.Sprintf("'%s' in parents and trashed = false", EscapeQueryValue(parentID))
 	params := url.Values{}
 	params.Set("q", q)
-	params.Set("pageSize", "100")
+	params.Set("pageSize", "1000")
 	params.Set("fields", "nextPageToken,files("+driveFileFields+")")
 	params.Set("orderBy", "folder,name")
 	if pageToken != "" {

@@ -25,6 +25,9 @@ func TestListChildrenPaginationAndClassification(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if got := r.URL.Query().Get("pageSize"); got != "1000" {
+			t.Errorf("pageSize = %q, want 1000", got)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		pageToken := r.URL.Query().Get("pageToken")
 		if pageToken == "" {

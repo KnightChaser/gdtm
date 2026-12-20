@@ -852,4 +852,35 @@ describe("App", () => {
 
     await waitFor(() => expect(screen.getByText("All 1 transfer(s) in queue completed.")).toBeTruthy());
   });
+
+  it("loads all pages of a Google Drive folder using nextPageToken", async () => {
+    const listDriveFolder = vi
+      .fn()
+      .mockResolvedValueOnce({
+        entries: [
+          { id: "p1", name: "page1.txt", mimeType: "text/plain", sizeText: "10 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: "tok-2"
+      })
+      .mockResolvedValueOnce({
+        entries: [
+          { id: "p2", name: "page2.txt", mimeType: "text/plain", sizeText: "20 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      });
+
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+
+    await waitFor(() => expect(screen.getByText("page1.txt")).toBeTruthy());
+    expect(screen.getByText("page2.txt")).toBeTruthy();
+    expect(listDriveFolder).toHaveBeenNthCalledWith(1, "root", "");
+    expect(listDriveFolder).toHaveBeenNthCalledWith(2, "root", "tok-2");
+  });
 });
