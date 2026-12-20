@@ -995,4 +995,35 @@ describe("App", () => {
     expect(screen.queryByText("stale-file.txt")).toBeNull();
     expect(screen.getByText("root-only.txt")).toBeTruthy();
   });
+
+  it("paginates DriveBrowser at 50 items per page using PaginationBar", async () => {
+    const entries = Array.from({ length: 60 }, (_, i) => ({
+      id: `d-${i + 1}`,
+      name: `file-${String(i + 1).padStart(2, "0")}.txt`,
+      mimeType: "text/plain",
+      sizeText: "10 B",
+      isFolder: false,
+      canDownload: true
+    }));
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder: vi.fn().mockResolvedValue({ entries, nextPageToken: "" })
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+
+    await waitFor(() => expect(screen.getByText("Showing 1–50 of 60")).toBeTruthy());
+    expect(screen.getByText("file-50.txt")).toBeTruthy();
+    expect(screen.queryByText("file-51.txt")).toBeNull();
+
+    const pageInput = screen.getByLabelText("Page number") as HTMLInputElement;
+    fireEvent.change(pageInput, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+
+    await waitFor(() => expect(screen.getByText("Showing 51–60 of 60")).toBeTruthy());
+    expect(screen.getByText("file-51.txt")).toBeTruthy();
+    expect(screen.queryByText("file-50.txt")).toBeNull();
+  });
 });

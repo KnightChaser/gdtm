@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatSize } from "./format";
+import { PaginationBar } from "./PaginationBar";
 import type { DriveThumbnail, Preferences, RemoteEntry } from "./types";
 
 function EyeIcon() {
@@ -104,6 +105,8 @@ export function DriveBrowser({
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<DriveSort>("name_asc");
+  const [page, setPage] = useState(1);
+  const DRIVE_PAGE_SIZE = 50;
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -181,6 +184,13 @@ export function DriveBrowser({
   }, [entries, searchQuery, sortBy]);
 
   const isSelectable = (e: RemoteEntry) => !e.isFolder && !e.unsupportedReason && e.canDownload;
+  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / DRIVE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedEntries = filteredEntries.slice((safePage - 1) * DRIVE_PAGE_SIZE, safePage * DRIVE_PAGE_SIZE);
+
+  useEffect(() => {
+    setPage(1);
+  }, [entries, searchQuery, sortBy]);
   const selectedEntries = filteredEntries.filter((e) => selectedIds.has(e.id) && isSelectable(e));
   const previewableEntries = useMemo(
     () => filteredEntries.filter((e) => !e.isFolder && e.hasThumbnail),
@@ -390,7 +400,7 @@ export function DriveBrowser({
               const selTop = Math.min(me.clientY, ev.clientY);
               const selBottom = Math.max(me.clientY, ev.clientY);
               const next = new Set<string>();
-              for (const entry of filteredEntries) {
+              for (const entry of pagedEntries) {
                 if (!isSelectable(entry)) continue;
                 const rowEl = rowRefs.current[entry.id];
                 if (!rowEl) continue;
@@ -432,20 +442,22 @@ export function DriveBrowser({
               </tr>
             </thead>
             <tbody>
-              {filteredEntries.map((e, idx) => (
+              {pagedEntries.map((e, idx) => {
+                const globalIdx = (safePage - 1) * DRIVE_PAGE_SIZE + idx;
+                return (
                 <tr
                   key={e.id}
                   ref={(el) => {
                     rowRefs.current[e.id] = el;
                   }}
                   className={`row-clickable${selectedIds.has(e.id) ? " selected" : ""}`}
-                  onClick={(ev) => handleRowClick(idx, e, ev)}
+                  onClick={(ev) => handleRowClick(globalIdx, e, ev)}
                   onContextMenu={(ev) => {
                     ev.preventDefault();
                     ev.stopPropagation();
                     if (!e.isFolder && !selectedIds.has(e.id) && isSelectable(e)) {
                       setSelectedIds(new Set([e.id]));
-                      setAnchorIdx(idx);
+                      setAnchorIdx(globalIdx);
                     }
                     setContextMenu({
                       x: Math.max(8, Math.min(ev.clientX, window.innerWidth - 220)),
@@ -525,9 +537,17 @@ export function DriveBrowser({
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
+          <PaginationBar
+            page={safePage}
+            totalPages={totalPages}
+            totalItems={filteredEntries.length}
+            pageSize={DRIVE_PAGE_SIZE}
+            onPageChange={setPage}
+          />
         </div>
       ) : (
         <p className="empty-state">
