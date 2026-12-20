@@ -21,7 +21,8 @@ type uploadRun struct {
 // An earlier POST can commit without returning a usable response.
 // Only an explicit 404 for this same ID permits another create attempt.
 func (r *uploadRun) create(ctx context.Context, checkID bool) (*drive.RemoteEntry, error) {
-	for attempt := 0; ; attempt++ {
+	transientRetries := 0
+	for {
 		if checkID {
 			entry, err := r.lookup(ctx, StatePreparing)
 			if !errors.Is(err, drive.ErrNotFound) {
@@ -44,8 +45,11 @@ func (r *uploadRun) create(ctx context.Context, checkID bool) (*drive.RemoteEntr
 		if errors.Is(err, drive.ErrAlreadyExists) {
 			return r.lookup(ctx, StatePreparing)
 		}
-		if err = r.retry.wait(ctx, StatePreparing, attempt, err); err != nil {
-			return nil, err
+		if waitErr := r.retry.wait(ctx, StatePreparing, transientRetries, err); waitErr != nil {
+			return nil, waitErr
+		}
+		if !errors.Is(err, drive.ErrUnauthorized) {
+			transientRetries++
 		}
 		checkID = true
 	}
@@ -109,11 +113,12 @@ func (r *uploadRun) send(ctx context.Context, job *Job, src UploadSource) (*driv
 		result, err := r.put(ctx, src, offset, length)
 		if err != nil {
 			// Never repeat a PUT until the same session confirms its prefix.
-			if err = r.retry.wait(ctx, StateTransferring, putRetries, err); err != nil {
-				if offset+length == total || errors.Is(err, drive.ErrSessionExpired) {
-					return r.resolve(ctx, StateTransferring, result, err)
+			// Preserve original err so a successful 401 refresh does not consume a transient retry.
+			if waitErr := r.retry.wait(ctx, StateTransferring, putRetries, err); waitErr != nil {
+				if offset+length == total || errors.Is(waitErr, drive.ErrSessionExpired) {
+					return r.resolve(ctx, StateTransferring, result, waitErr)
 				}
-				return nil, r.retry.fail(ctx, err)
+				return nil, r.retry.fail(ctx, waitErr)
 			}
 			if !errors.Is(err, drive.ErrUnauthorized) {
 				putRetries++

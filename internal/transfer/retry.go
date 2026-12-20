@@ -147,7 +147,8 @@ func retryRead[T any](ctx context.Context, r *requestRetry, phase State, read fu
 }
 
 func retryReadCost[T any](ctx context.Context, r *requestRetry, phase State, cost int, read func() (T, error)) (T, error) {
-	for attempt := 0; ; attempt++ {
+	transientRetries := 0
+	for {
 		if err := r.beforeRequest(ctx, cost); err != nil {
 			var zero T
 			return zero, err
@@ -156,8 +157,11 @@ func retryReadCost[T any](ctx context.Context, r *requestRetry, phase State, cos
 		if err == nil {
 			return value, nil
 		}
-		if err = r.wait(ctx, phase, attempt, err); err != nil {
-			return value, err
+		if waitErr := r.wait(ctx, phase, transientRetries, err); waitErr != nil {
+			return value, waitErr
+		}
+		if !errors.Is(err, drive.ErrUnauthorized) {
+			transientRetries++
 		}
 	}
 }
