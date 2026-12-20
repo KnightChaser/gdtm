@@ -3,7 +3,9 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 )
@@ -442,6 +444,9 @@ func (m *Manager) MoveJob(
 ) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.barrier {
+		return ErrManagerBusy
+	}
 	if m.stopped {
 		return ErrInvalidTransition
 	}
@@ -519,24 +524,35 @@ func (m *Manager) MoveJob(
 	}
 }
 
-// PauseAll pauses all queued jobs in a single batch and cancels the active worker if running.
+// PauseAll pauses all queued jobs in a single batch and cancels active workers cleanly.
 func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) error {
 	m.mu.Lock()
+	if m.barrier {
+		m.mu.Unlock()
+		return ErrManagerBusy
+	}
 	if m.stopped {
 		m.mu.Unlock()
 		return ErrInvalidTransition
 	}
 	m.barrier = true
-	defer func() {
+	releaseBarrier := func() {
 		m.mu.Lock()
 		m.barrier = false
 		m.mu.Unlock()
 		m.signal()
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			releaseBarrier()
+		}
 	}()
+
 	queuedSet := make(map[JobID]bool, len(m.queue))
 	queuedIDs := make([]JobID, 0, len(m.queue))
 	for _, qid := range m.queue {
-		if !queuedSet[qid] {
+		if !queuedSet[qid] && m.active[qid] == nil {
 			queuedSet[qid] = true
 			queuedIDs = append(queuedIDs, qid)
 		}
@@ -547,12 +563,16 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 			queuedIDs = append(queuedIDs, id)
 		}
 	}
-	m.queue = nil
+	// Commit queued changes BEFORE removing any entries from m.queue so a batch rollback
+	// preserves the exact original runnable order.
 	if len(queuedIDs) > 0 && batchPause != nil {
 		if err := batchPause(queuedIDs); err != nil {
 			m.mu.Unlock()
 			return errors.Join(ErrRecoveryRequired, err)
 		}
+	}
+	if len(queuedSet) > 0 {
+		m.queue = slices.DeleteFunc(m.queue, func(qid JobID) bool { return queuedSet[qid] })
 	}
 	for _, id := range queuedIDs {
 		if j, ok := m.jobs[id]; ok {
@@ -562,37 +582,78 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 			m.snapshotLocked(j)
 		}
 	}
-	var activeRuns []*execution
-	for id, r := range m.active {
+
+	activeIDs := make([]JobID, 0, len(m.active))
+	for id := range m.active {
+		activeIDs = append(activeIDs, id)
+	}
+	sort.Slice(activeIDs, func(i, j int) bool { return activeIDs[i] < activeIDs[j] })
+
+	var (
+		errs       []error
+		cancelRuns []*execution
+		joinRuns   []*execution
+	)
+	for _, id := range activeIDs {
+		r := m.active[id]
+		if r == nil {
+			continue
+		}
 		j, err := m.loadLocked(ctx, id)
 		if err != nil {
-			m.unlockAndDeliver()
-			return err
+			errs = append(errs, fmt.Errorf("job %s: %w", id, err))
+			continue
 		}
-		if j.State != StatePausing && CanTransition(j.State, StatePausing) {
-			if err := m.setLocked(ctx, j, StatePausing, "", ""); err != nil {
-				m.unlockAndDeliver()
-				return err
+		switch j.State {
+		case StateCancelling, StateCompleted, StateCancelled, StateFailedRecoverable, StateActionRequired:
+			// Never convert a concurrent Cancelling or Completed outcome into Paused;
+			// still join the in-flight execution so the barrier closes coherently.
+			joinRuns = append(joinRuns, r)
+		case StatePausing:
+			m.snapshotLocked(j)
+			cancelRuns = append(cancelRuns, r)
+			joinRuns = append(joinRuns, r)
+		default:
+			if CanTransition(j.State, StatePausing) {
+				if err := m.setLocked(ctx, j, StatePausing, "", ""); err != nil {
+					errs = append(errs, fmt.Errorf("job %s: %w", id, err))
+					continue
+				}
+				m.snapshotLocked(j)
+				cancelRuns = append(cancelRuns, r)
+				joinRuns = append(joinRuns, r)
 			}
 		}
-		m.snapshotLocked(j)
-		activeRuns = append(activeRuns, r)
 	}
 	m.unlockAndDeliver()
-	for _, r := range activeRuns {
+
+	// Cancel every marked execution BEFORE joining any, so no Pausing job can be stranded.
+	for _, r := range cancelRuns {
 		r.cancel()
 	}
-	for _, r := range activeRuns {
+
+	for i, r := range joinRuns {
 		select {
 		case <-r.done:
 			if r.err != nil {
-				return r.err
+				errs = append(errs, fmt.Errorf("job %s: %w", r.id, r.err))
 			}
 		case <-ctx.Done():
-			return ctx.Err()
+			errs = append(errs, ctx.Err())
+			remaining := append([]*execution(nil), joinRuns[i:]...)
+			handedOff = true
+			m.timers.Add(1)
+			go func() {
+				defer m.timers.Done()
+				for _, rem := range remaining {
+					<-rem.done
+				}
+				releaseBarrier()
+			}()
+			return errors.Join(errs...)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ResumeAll transitions paused jobs back to Queued in a single batch and wakes the worker.
@@ -650,6 +711,10 @@ func (m *Manager) ResumeAll(ctx context.Context, pausedIDs []JobID, batchResume 
 // CancelBatch cancels multiple non-running jobs in one transaction. Requires no active/queued jobs.
 func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]JobID) error) error {
 	m.mu.Lock()
+	if m.barrier {
+		m.mu.Unlock()
+		return ErrManagerBusy
+	}
 	if m.stopped {
 		m.mu.Unlock()
 		return ErrInvalidTransition
@@ -678,6 +743,9 @@ func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]Jo
 func (m *Manager) RemoveBatch(ctx context.Context, ids []JobID, commit func([]JobID) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.barrier {
+		return ErrManagerBusy
+	}
 	if m.stopped {
 		return ErrInvalidTransition
 	}
