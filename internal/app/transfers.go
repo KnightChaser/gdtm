@@ -39,6 +39,11 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 	if remoteParentID == "" {
 		remoteParentID = "root"
 	}
+	if a.driveCli != nil && remoteParentID != "root" {
+		if _, err := a.driveCli.ValidateFolder(context.Background(), remoteParentID); err != nil {
+			return JobView{}, err
+		}
+	}
 
 	a.mu.Lock()
 	chunkSize := a.prefs.ChunkSizeBytes

@@ -8,6 +8,7 @@ export interface BackendAPI {
   signIn(): Promise<AuthStatus>;
   disconnect(): Promise<void>;
   listDriveFolder(parentID: string, pageToken: string): Promise<{ entries: RemoteEntry[]; nextPageToken: string }>;
+  validateDriveFolder?(folderID: string): Promise<void>;
   createDriveFolder(parentID: string, name: string): Promise<RemoteEntry>;
   renameDriveEntry(fileID: string, newName: string): Promise<RemoteEntry>;
   trashDriveEntry(fileID: string): Promise<void>;
@@ -107,6 +108,11 @@ export const defaultBackend: BackendAPI = {
     if (!app) return { entries: [], nextPageToken: "" };
     const res = await app.ListDriveFolder(parentID, pageToken);
     return { entries: res?.entries ?? [], nextPageToken: res?.nextPageToken ?? "" };
+  },
+  async validateDriveFolder(folderID: string) {
+    const app = wailsApp();
+    if (!app?.ValidateDriveFolder) return;
+    return app.ValidateDriveFolder(folderID);
   },
   async createDriveFolder(parentID: string, name: string) {
     const app = wailsApp();

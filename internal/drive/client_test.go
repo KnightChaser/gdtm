@@ -170,3 +170,58 @@ func TestRealDriveSmoke(t *testing.T) {
 	}
 	t.Log("Real Drive smoke test requires interactive OAuth token; wire via T08/T09 harness.")
 }
+
+func TestValidateFolderAncestorAndTrashedChecks(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/files/ok-child":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "ok-child", "name": "child", "mimeType": FolderMimeType, "trashed": false, "parents": []string{"ok-parent"},
+			})
+		case "/files/ok-parent":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "ok-parent", "name": "parent", "mimeType": FolderMimeType, "trashed": false, "parents": []string{"root"},
+			})
+		case "/files/root":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "root", "name": "My Drive", "mimeType": FolderMimeType, "trashed": false,
+			})
+		case "/files/trashed-direct":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "trashed-direct", "name": "gone", "mimeType": FolderMimeType, "trashed": true,
+			})
+		case "/files/child-of-trashed":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "child-of-trashed", "name": "sub", "mimeType": FolderMimeType, "trashed": false, "parents": []string{"trashed-direct"},
+			})
+		case "/files/not-a-folder":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "not-a-folder", "name": "file.bin", "mimeType": "application/octet-stream", "trashed": false,
+			})
+		default:
+			http.Error(w, `{"error":{"code":404,"message":"File not found"}}`, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(staticTokenSource("test-tok"))
+	client.BaseURL = srv.URL
+
+	if entry, err := client.ValidateFolder(ctx, "ok-child"); err != nil || entry == nil || entry.ID != "ok-child" {
+		t.Fatalf("ValidateFolder(ok-child) = (%v, %v), want ok-child", entry, err)
+	}
+	if _, err := client.ValidateFolder(ctx, "trashed-direct"); !errors.Is(err, ErrInvalidDestination) {
+		t.Fatalf("ValidateFolder(trashed-direct) = %v, want ErrInvalidDestination", err)
+	}
+	if _, err := client.ValidateFolder(ctx, "child-of-trashed"); !errors.Is(err, ErrInvalidDestination) {
+		t.Fatalf("ValidateFolder(child-of-trashed) = %v, want ErrInvalidDestination", err)
+	}
+	if _, err := client.ValidateFolder(ctx, "not-a-folder"); !errors.Is(err, ErrInvalidDestination) {
+		t.Fatalf("ValidateFolder(not-a-folder) = %v, want ErrInvalidDestination", err)
+	}
+	if _, err := client.ValidateFolder(ctx, "missing-id"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ValidateFolder(missing-id) = %v, want ErrNotFound", err)
+	}
+}

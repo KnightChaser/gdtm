@@ -241,6 +241,11 @@ func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResul
 	if a.driveCli == nil {
 		return DriveListResult{}, errors.New("drive client not initialized")
 	}
+	if pageToken == "" && parentID != "" && parentID != "root" {
+		if _, err := a.driveCli.ValidateFolder(context.Background(), parentID); err != nil {
+			return DriveListResult{}, err
+		}
+	}
 	entries, next, err := a.driveCli.ListChildren(context.Background(), parentID, pageToken)
 	if err != nil {
 		return DriveListResult{}, err
@@ -250,6 +255,15 @@ func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResul
 		views[i] = driveEntryView(entry)
 	}
 	return DriveListResult{Entries: views, NextPageToken: next}, nil
+}
+
+// ValidateDriveFolder verifies that folderID exists, is a folder, and is not in Trash.
+func (a *App) ValidateDriveFolder(folderID string) error {
+	if a.driveCli == nil {
+		return errors.New("drive client not initialized")
+	}
+	_, err := a.driveCli.ValidateFolder(context.Background(), folderID)
+	return err
 }
 
 // CreateDriveFolder creates a folder under parentID.

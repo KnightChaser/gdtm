@@ -883,4 +883,44 @@ describe("App", () => {
     expect(listDriveFolder).toHaveBeenNthCalledWith(1, "root", "");
     expect(listDriveFolder).toHaveBeenNthCalledWith(2, "root", "tok-2");
   });
+
+  it("reverts destination to My Drive when validateDriveFolder rejects before upload", async () => {
+    const validateDriveFolder = vi.fn().mockRejectedValue(new Error("folder or ancestor is in Trash"));
+    const enqueueUpload = vi.fn();
+    const savePreferences = vi.fn().mockResolvedValue(undefined);
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      getPreferences: vi.fn().mockResolvedValue({
+        unitSystem: "iec",
+        sizeUnit: "auto",
+        speedUnit: "mib_s",
+        percentPrecision: 2,
+        bytePrecision: 2,
+        speedPrecision: 2,
+        localeGrouping: true,
+        etaFormat: "hhmmss",
+        chunkSizeBytes: 64 * 1024 * 1024,
+        uploadDestId: "trashed-fld",
+        uploadDestPath: "My Drive / Gone",
+        uploadDestBreadcrumbs: [
+          { id: "root", name: "My Drive" },
+          { id: "trashed-fld", name: "Gone" }
+        ],
+        theme: "system"
+      }),
+      validateDriveFolder,
+      enqueueUpload,
+      savePreferences
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/My Drive \/ Gone/)).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /Upload files/ }));
+    await waitFor(() =>
+      expect(screen.getByText("Upload destination folder was deleted or moved to Trash; reverted to My Drive.")).toBeTruthy()
+    );
+    expect(enqueueUpload).not.toHaveBeenCalled();
+    expect(savePreferences).toHaveBeenCalledWith(expect.objectContaining({ uploadDestId: undefined }));
+  });
 });

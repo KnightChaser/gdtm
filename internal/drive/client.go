@@ -27,6 +27,9 @@ const (
 // ErrCrossHostRedirect is returned when a redirect attempts to send credentials to a different host.
 var ErrCrossHostRedirect = errors.New("refusing to follow cross-host redirect with credentials")
 
+// ErrInvalidDestination is returned when a Drive destination folder is missing, trashed, or not a folder.
+var ErrInvalidDestination = errors.New("destination folder is missing, trashed, or not a folder")
+
 // Client implements Google Drive REST API v3 metadata and directory operations.
 type Client struct {
 	BaseURL       string
@@ -198,6 +201,41 @@ func (c *Client) GetFileMetadata(ctx context.Context, fileID string) (*RemoteEnt
 		return nil, err
 	}
 	return &entry, nil
+}
+
+// ValidateFolder verifies that folderID exists, is a folder, and neither it nor any ancestor is in Trash.
+func (c *Client) ValidateFolder(ctx context.Context, folderID string) (*RemoteEntry, error) {
+	if folderID == "" || folderID == "root" {
+		return nil, nil
+	}
+	const maxDepth = 32
+	visited := make(map[string]bool)
+	var target *RemoteEntry
+	curID := folderID
+	for depth := 0; depth < maxDepth; depth++ {
+		if visited[curID] {
+			break
+		}
+		visited[curID] = true
+		entry, err := c.GetFileMetadata(ctx, curID)
+		if err != nil {
+			return nil, err
+		}
+		if curID == folderID {
+			if !entry.IsFolder {
+				return nil, fmt.Errorf("%w: target is not a folder", ErrInvalidDestination)
+			}
+			target = entry
+		}
+		if entry.Trashed {
+			return nil, fmt.Errorf("%w: folder or ancestor is in Trash", ErrInvalidDestination)
+		}
+		if len(entry.Parents) == 0 || entry.Parents[0] == "" {
+			break
+		}
+		curID = entry.Parents[0]
+	}
+	return target, nil
 }
 
 // CreateFolder creates a new folder under parentID.

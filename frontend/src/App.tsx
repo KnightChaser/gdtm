@@ -132,6 +132,28 @@ export function App({ api = defaultBackend }: AppProps) {
     return () => { active = false; };
   }, [api]);
 
+  const revertDestinationToRoot = useCallback(
+    (reason: string) => {
+      setDestFolder({ id: "root", name: "My Drive", fullPath: "My Drive" });
+      setBreadcrumbs([{ id: "root", name: "My Drive" }]);
+      setSavedPrefs((prev) => {
+        const next = {
+          ...prev,
+          uploadDestId: undefined,
+          uploadDestPath: undefined,
+          uploadDestBreadcrumbs: undefined
+        };
+        void api.savePreferences(next).catch(() => {});
+        return next;
+      });
+      setDraft((prev) =>
+        prev ? { ...prev, uploadDestId: undefined, uploadDestPath: undefined, uploadDestBreadcrumbs: undefined } : null
+      );
+      showToast(reason, "warn");
+    },
+    [api, showToast]
+  );
+
   useEffect(() => {
     return api.subscribeFileDrop((paths) => {
       if (tab !== "transfers" || paths.length === 0) return;
@@ -141,6 +163,14 @@ export function App({ api = defaultBackend }: AppProps) {
       }
       void (async () => {
         try {
+          if (destFolder.id !== "root" && api.validateDriveFolder) {
+            try {
+              await api.validateDriveFolder(destFolder.id);
+            } catch {
+              revertDestinationToRoot("Upload destination folder was deleted or moved to Trash; reverted to My Drive.");
+              return;
+            }
+          }
           for (const p of paths) {
             await api.enqueueUpload(p, destFolder.id);
           }
@@ -151,7 +181,7 @@ export function App({ api = defaultBackend }: AppProps) {
         }
       })();
     });
-  }, [api, auth.connected, destFolder.id, refresh, showToast, tab]);
+  }, [api, auth.connected, destFolder.id, refresh, revertDestinationToRoot, showToast, tab]);
 
   useEffect(() => {
     const prev = prevJobStatesRef.current;
@@ -294,22 +324,7 @@ export function App({ api = defaultBackend }: AppProps) {
         setLoadError(null);
       } catch {
         if (fallbackToRoot && folderID !== "root") {
-          setDestFolder({ id: "root", name: "My Drive", fullPath: "My Drive" });
-          setBreadcrumbs([{ id: "root", name: "My Drive" }]);
-          setSavedPrefs((prev) => {
-            const next = {
-              ...prev,
-              uploadDestId: undefined,
-              uploadDestPath: undefined,
-              uploadDestBreadcrumbs: undefined
-            };
-            void api.savePreferences(next).catch(() => {});
-            return next;
-          });
-          setDraft((prev) =>
-            prev ? { ...prev, uploadDestId: undefined, uploadDestPath: undefined, uploadDestBreadcrumbs: undefined } : null
-          );
-          showToast("Saved destination folder unavailable; reverted to My Drive.", "warn");
+          revertDestinationToRoot("Saved destination folder unavailable; reverted to My Drive.");
           try {
             const rootEntries = await fetchAllDriveEntries("root");
             setDriveEntries(rootEntries);
@@ -322,12 +337,20 @@ export function App({ api = defaultBackend }: AppProps) {
         setActionError("Could not load this folder.");
       }
     },
-    [api, showToast]
+    [api, revertDestinationToRoot]
   );
 
   const handleUploadFiles = async () => {
     setActionError(null);
     try {
+      if (destFolder.id !== "root" && api.validateDriveFolder) {
+        try {
+          await api.validateDriveFolder(destFolder.id);
+        } catch {
+          revertDestinationToRoot("Upload destination folder was deleted or moved to Trash; reverted to My Drive.");
+          return;
+        }
+      }
       const files = await api.pickLocalFiles();
       for (const f of files) {
         await api.enqueueUpload(f, destFolder.id);
@@ -1073,12 +1096,46 @@ export function App({ api = defaultBackend }: AppProps) {
           }}
           onRenameEntry={async (entry, newName) => {
             await api.renameDriveEntry(entry.id, newName);
+            if (entry.isFolder) {
+              const currentCrumbs = savedPrefs.uploadDestBreadcrumbs ?? [];
+              const affectsDest = entry.id === destFolder.id || currentCrumbs.some((b) => b.id === entry.id);
+              if (affectsDest) {
+                const updatedCrumbs = currentCrumbs.map((b) => (b.id === entry.id ? { ...b, name: newName } : b));
+                const updatedPath = updatedCrumbs.length > 0 ? updatedCrumbs.map((b) => b.name).join(" / ") : newName;
+                setDestFolder((prev) => ({
+                  ...prev,
+                  name: entry.id === prev.id ? newName : prev.name,
+                  fullPath: updatedPath
+                }));
+                const nextPrefs: Preferences = {
+                  ...savedPrefs,
+                  uploadDestPath: updatedPath,
+                  uploadDestBreadcrumbs: updatedCrumbs.length > 0 ? updatedCrumbs : savedPrefs.uploadDestBreadcrumbs
+                };
+                setSavedPrefs(nextPrefs);
+                setDraft((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        uploadDestPath: updatedPath,
+                        uploadDestBreadcrumbs: updatedCrumbs.length > 0 ? updatedCrumbs : prev.uploadDestBreadcrumbs
+                      }
+                    : null
+                );
+                void api.savePreferences(nextPrefs).catch(() => {});
+              }
+            }
             await loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
             showToast(`Renamed to "${newName}"`);
           }}
           onTrashEntries={async (list) => {
             for (const item of list) {
               await api.trashDriveEntry(item.id);
+            }
+            const trashedIds = new Set(list.map((i) => i.id));
+            const currentCrumbs = savedPrefs.uploadDestBreadcrumbs ?? [];
+            if (trashedIds.has(destFolder.id) || currentCrumbs.some((b) => trashedIds.has(b.id))) {
+              revertDestinationToRoot("Upload destination was moved to Trash; reverted to My Drive.");
             }
             await loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
             showToast(list.length === 1 ? `Moved "${list[0].name}" to trash` : `Moved ${list.length} items to trash`);

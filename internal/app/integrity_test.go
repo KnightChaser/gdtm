@@ -53,6 +53,8 @@ func TestUploadIntegrityMatrix(t *testing.T) {
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case "/files/folder":
+					fmt.Fprint(w, `{"id":"folder","mimeType":"application/vnd.google-apps.folder","trashed":false}`)
 				case "/files/generateIds":
 					fmt.Fprint(w, `{"ids":["f"]}`)
 				case "/files/f":
@@ -387,6 +389,8 @@ func TestUploadDetectsContradictoryChecksums(t *testing.T) {
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case "/files/folder":
+					fmt.Fprint(w, `{"id":"folder","mimeType":"application/vnd.google-apps.folder","trashed":false}`)
 				case "/files/generateIds":
 					fmt.Fprint(w, `{"ids":["f"]}`)
 				case "/files":
@@ -454,6 +458,8 @@ func TestUploadPauseAndResumeDuringHashing(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/files/folder":
+			fmt.Fprint(w, `{"id":"folder","mimeType":"application/vnd.google-apps.folder","trashed":false}`)
 		case "/files/generateIds":
 			fmt.Fprint(w, `{"ids":["f"]}`)
 		case "/files":
