@@ -173,11 +173,12 @@ func (b *RequestBudget) Acquire(ctx context.Context, units int) error {
 	}
 	var myCh chan struct{}
 	for {
+		b.mu.Lock()
 		if ctx.Err() != nil {
-			b.removeWaiter(myCh)
+			b.removeWaiterLocked(myCh)
+			b.mu.Unlock()
 			return ctx.Err()
 		}
-		b.mu.Lock()
 		now := b.now()
 		b.pruneLocked(now)
 		atHead := len(b.waiters) == 0 || (myCh != nil && b.waiters[0] == myCh)
@@ -188,37 +189,100 @@ func (b *RequestBudget) Acquire(ctx context.Context, units int) error {
 			}
 			b.entries = append(b.entries, budgetEntry{at: now, units: units})
 			b.used += units
-			if len(b.waiters) > 0 {
-				select {
-				case b.waiters[0] <- struct{}{}:
-				default:
-				}
-			}
+			b.signalHeadLocked()
 			b.mu.Unlock()
 			return nil
 		}
 		if myCh == nil {
 			myCh = make(chan struct{}, 1)
 			b.waiters = append(b.waiters, myCh)
+			atHead = b.waiters[0] == myCh
 		}
 		var waitDur time.Duration
-		if len(b.entries) > 0 {
-			waitDur = b.entries[0].at.Add(b.window).Sub(now)
-		}
-		if waitDur <= 0 {
-			waitDur = 10 * time.Millisecond
+		if atHead {
+			if len(b.entries) > 0 {
+				waitDur = b.entries[0].at.Add(b.window).Sub(now)
+			}
+			if waitDur <= 0 {
+				waitDur = 10 * time.Millisecond
+			}
 		}
 		sleepFn := b.sleep
 		b.mu.Unlock()
 
-		if sleepFn == nil {
-			sleepFn = contextSleep
+		if !atHead {
+			select {
+			case <-ctx.Done():
+				b.removeWaiter(myCh)
+				return ctx.Err()
+			case <-myCh:
+				continue
+			}
 		}
-		if err := sleepFn(ctx, waitDur); err != nil {
+
+		if sleepFn == nil {
+			timer := time.NewTimer(waitDur)
+			select {
+			case <-ctx.Done():
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				b.removeWaiter(myCh)
+				return ctx.Err()
+			case <-myCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+			case <-timer.C:
+			}
+			continue
+		}
+
+		waitCtx, cancelWait := context.WithCancel(ctx)
+		sleepDone := make(chan error, 1)
+		go func() {
+			sleepDone <- sleepFn(waitCtx, waitDur)
+		}()
+		select {
+		case <-myCh:
+			cancelWait()
+			<-sleepDone
+		case err := <-sleepDone:
+			cancelWait()
+			if err != nil {
+				b.removeWaiter(myCh)
+				return err
+			}
+		case <-ctx.Done():
+			cancelWait()
+			<-sleepDone
 			b.removeWaiter(myCh)
-			return err
+			return ctx.Err()
 		}
 	}
+}
+
+func (b *RequestBudget) signalHeadLocked() {
+	if len(b.waiters) > 0 {
+		select {
+		case b.waiters[0] <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (b *RequestBudget) removeWaiterLocked(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	b.waiters = slices.DeleteFunc(b.waiters, func(w chan struct{}) bool { return w == ch })
+	b.signalHeadLocked()
 }
 
 func (b *RequestBudget) removeWaiter(ch chan struct{}) {
@@ -226,12 +290,6 @@ func (b *RequestBudget) removeWaiter(ch chan struct{}) {
 		return
 	}
 	b.mu.Lock()
-	b.waiters = slices.DeleteFunc(b.waiters, func(w chan struct{}) bool { return w == ch })
-	if len(b.waiters) > 0 {
-		select {
-		case b.waiters[0] <- struct{}{}:
-		default:
-		}
-	}
+	b.removeWaiterLocked(ch)
 	b.mu.Unlock()
 }

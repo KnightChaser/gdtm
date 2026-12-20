@@ -169,3 +169,157 @@ func TestRequestBudgetSlidingWindowAndCancellation(t *testing.T) {
 		t.Fatalf("Used() = %d, want 100", b.Used())
 	}
 }
+
+func TestBudgetWaiterWakeup(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	wakeSleep := make(chan struct{})
+
+	b := NewRequestBudget(100, 60*time.Second)
+	b.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	b.sleep = func(ctx context.Context, _ time.Duration) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wakeSleep:
+			return nil
+		}
+	}
+
+	// Fill 80 of 100 units.
+	if err := b.Acquire(context.Background(), 80); err != nil {
+		t.Fatalf("Acquire(80) = %v", err)
+	}
+
+	// Queue a 30-unit head request, then a 10-unit follower.
+	headCtx, cancelHead := context.WithCancel(context.Background())
+	headDone := make(chan error, 1)
+	go func() {
+		headDone <- b.Acquire(headCtx, 30)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		n := len(b.waiters)
+		b.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	followerDone := make(chan error, 1)
+	go func() {
+		followerDone <- b.Acquire(context.Background(), 10)
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		n := len(b.waiters)
+		b.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Confirm FIFO blocks the 10-unit follower while 30-unit head is waiting.
+	select {
+	case err := <-followerDone:
+		cancelHead()
+		t.Fatalf("follower completed before head cancelled: err=%v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	// Cancel head WITHOUT advancing fake time: follower must wake and complete immediately!
+	cancelHead()
+	if err := <-headDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("head Acquire(30) = %v, want context.Canceled", err)
+	}
+	select {
+	case err := <-followerDone:
+		if err != nil {
+			t.Fatalf("follower Acquire(10) = %v, want nil", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("follower did not wake promptly after head cancellation")
+	}
+	if used := b.Used(); used != 90 {
+		t.Fatalf("Used() = %d, want 90", used)
+	}
+	b.mu.Lock()
+	leaked := len(b.waiters)
+	b.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("waiters leaked = %d, want 0", leaked)
+	}
+
+	// Middle cancellation + simultaneous expiry without double charging.
+	h2Ctx, cancelH2 := context.WithCancel(context.Background())
+	midCtx, cancelMid := context.WithCancel(context.Background())
+	h2Done := make(chan error, 1)
+	midDone := make(chan error, 1)
+	tailDone := make(chan error, 1)
+	go func() { h2Done <- b.Acquire(h2Ctx, 20) }()
+	for {
+		b.mu.Lock()
+		n := len(b.waiters)
+		b.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	go func() { midDone <- b.Acquire(midCtx, 25) }()
+	for {
+		b.mu.Lock()
+		n := len(b.waiters)
+		b.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	go func() { tailDone <- b.Acquire(context.Background(), 15) }()
+	for {
+		b.mu.Lock()
+		n := len(b.waiters)
+		b.mu.Unlock()
+		if n == 3 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	cancelMid()
+	if err := <-midDone; !errors.Is(err, context.Canceled) {
+		cancelH2()
+		t.Fatalf("middle cancel = %v, want context.Canceled", err)
+	}
+
+	// Advance fake clock past 60s window and wake sleep: h2 (20) + tail (15) = 35 units, 0 waiters.
+	clockMu.Lock()
+	now = now.Add(61 * time.Second)
+	clockMu.Unlock()
+	close(wakeSleep)
+	if err := <-h2Done; err != nil {
+		t.Fatalf("h2 Acquire(20) = %v", err)
+	}
+	if err := <-tailDone; err != nil {
+		t.Fatalf("tail Acquire(15) = %v", err)
+	}
+	cancelH2()
+	if used := b.Used(); used != 35 {
+		t.Fatalf("Used() after expiry = %d, want 35 (no double charging)", used)
+	}
+	b.mu.Lock()
+	leaked = len(b.waiters)
+	b.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("waiters leaked after expiry = %d, want 0", leaked)
+	}
+}
