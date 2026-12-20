@@ -79,6 +79,14 @@ type Manager struct {
 	stopCh       chan struct{}
 	wg           sync.WaitGroup
 	onBeforeRun  func(id JobID, gen uint64)
+	admissionErr error
+}
+
+// AdmissionError returns the last storage error that halted automatic dispatch, if any.
+func (m *Manager) AdmissionError() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.admissionErr
 }
 
 func NewManager(runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
@@ -863,22 +871,31 @@ func (m *Manager) workerLoop() {
 					m.mu.Unlock()
 					break
 				}
-				m.queue = m.queue[1:]
 				if m.store != nil {
 					admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Second)
 					admitErr := m.setLocked(admitCtx, j, StatePreparing, j.ErrorCategory, "")
-					admitCancel()
 					if admitErr != nil {
-						j.State = StateFailedRecoverable
-						j.ErrorCategory = CategoryRecoveryRequired
-						j.SanitizedError = ErrRecoveryRequired.Error()
-						m.snapshotLocked(j)
-						m.unlockAndDeliver()
-						continue
+						recErr := m.setLocked(admitCtx, j, StateFailedRecoverable, CategoryRecoveryRequired, ErrRecoveryRequired.Error())
+						admitCancel()
+						if recErr == nil {
+							// One-shot admission failure durably recorded as FailedRecoverable.
+							m.queue = m.queue[1:]
+							m.admissionErr = nil
+							m.snapshotLocked(j)
+							m.unlockAndDeliver()
+							continue
+						}
+						// Persistent storage failure: preserve queue order and halt automatic redispatch without spinning.
+						m.admissionErr = errors.Join(ErrRecoveryRequired, admitErr, recErr)
+						m.mu.Unlock()
+						break
 					}
+					admitCancel()
+					m.admissionErr = nil
 				} else {
 					j.State = StateTransferring
 				}
+				m.queue = m.queue[1:]
 				ctx, cancel := context.WithCancel(context.Background())
 				m.nextGen++
 				r := &execution{
