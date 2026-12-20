@@ -503,6 +503,47 @@ func (r *pathRegistry) RecheckUpload(jobID transfer.JobID, localPath string) err
 	return nil
 }
 
+// BindPartIdentity binds the opened file's f.Stat() identity to jobID's reservation
+// before any truncate or write, rejecting non-regular files and alias collisions.
+func (r *pathRegistry) BindPartIdentity(jobID transfer.JobID, partPath string, info os.FileInfo) error {
+	if r == nil {
+		return nil
+	}
+	if info == nil || !info.Mode().IsRegular() {
+		return errors.New("partial file must be a regular file")
+	}
+	pRes, err := resolvePathIdentity(partPath)
+	if err != nil {
+		return err
+	}
+	pRes.fileInfo = info
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reason := r.conflicts[jobID]; reason != "" {
+		return fmt.Errorf("%w: %s", ErrPathReserved, reason)
+	}
+	if owner, ok := r.partPaths[pRes.key]; ok && owner != jobID {
+		return ErrPathReserved
+	}
+	if r.isDownloadCollisionLocked(jobID, pRes) {
+		return ErrPathReserved
+	}
+	for k, owner := range r.downloadTargets {
+		if owner == jobID {
+			existing := r.targetInfos[k]
+			if existing.key == "" {
+				existing.key = k
+			}
+			if sameResolved(pRes, existing) {
+				return ErrPathReserved
+			}
+		}
+	}
+	r.partPaths[pRes.key] = jobID
+	r.partInfos[pRes.key] = pRes
+	return nil
+}
+
 // RecheckDownload verifies before opening or finalizing that targetPath and partPath
 // are not blocked by a startup conflict or a colliding reservation.
 func (r *pathRegistry) RecheckDownload(jobID transfer.JobID, targetPath, partPath string) error {

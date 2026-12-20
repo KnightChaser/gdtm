@@ -555,3 +555,68 @@ func TestReservedNameSuggestion(t *testing.T) {
 		t.Fatal("suggestion must be advisory only and not reserve photo (2).jpg")
 	}
 }
+
+func TestRegistryIdentityAfterPartCreation(t *testing.T) {
+	dir := t.TempDir()
+	reg := newPathRegistry()
+
+	// 1. Reserve download before part exists on disk.
+	cand, err := reg.ReserveNewDownload("dl-1", dir, "video.bin", false)
+	if err != nil {
+		t.Fatalf("ReserveNewDownload() = %v", err)
+	}
+
+	// 2. Create and open the part file, then bind its f.Stat() identity to dl-1.
+	f, err := os.OpenFile(cand.PartPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("OpenFile(part) = %v", err)
+	}
+	if _, err := f.Write([]byte("part-data")); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.BindPartIdentity("dl-1", cand.PartPath, info); err != nil {
+		t.Fatalf("BindPartIdentity() = %v", err)
+	}
+
+	// 3. Create a hard-link alias to the newly created part and verify competing upload/writer are rejected.
+	alias := filepath.Join(dir, "alias-to-part.bin")
+	if err := os.Link(cand.PartPath, alias); err != nil {
+		if os.Getenv("GDTM_ALLOW_SANDBOX_HARDLINK_SKIP") == "1" && errors.Is(err, os.ErrPermission) {
+			t.Skipf("restricted dev sandbox denied os.Link: %v", err)
+		}
+		t.Fatalf("os.Link() = %v", err)
+	}
+	if err := reg.ReserveUpload("up-competing", alias); !errors.Is(err, ErrPathReserved) {
+		t.Fatalf("ReserveUpload(part alias) = %v, want ErrPathReserved", err)
+	}
+	if err := reg.ReserveDownload("dl-competing", alias, alias+".part"); !errors.Is(err, ErrPathReserved) {
+		t.Fatalf("ReserveDownload(part alias) = %v, want ErrPathReserved", err)
+	}
+
+	// 4. Rejected binding when part aliases an active upload source must fail without modifying source bytes.
+	srcPath := filepath.Join(dir, "protected-upload.bin")
+	srcBytes := []byte("immutable-upload-bytes")
+	if err := os.WriteFile(srcPath, srcBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.ReserveUpload("up-owner", srcPath); err != nil {
+		t.Fatal(err)
+	}
+	srcInfo, err := os.Stat(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.BindPartIdentity("dl-bad", filepath.Join(dir, "other.part"), srcInfo); !errors.Is(err, ErrPathReserved) {
+		t.Fatalf("BindPartIdentity(upload source) = %v, want ErrPathReserved", err)
+	}
+	gotSrc, err := os.ReadFile(srcPath)
+	if err != nil || string(gotSrc) != string(srcBytes) {
+		t.Fatalf("upload source altered on rejected binding: err=%v data=%q", err, gotSrc)
+	}
+}

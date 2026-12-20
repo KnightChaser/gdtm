@@ -792,6 +792,9 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 	dl.SetPreFinalizeCheck(func(partPath, targetPath string) error {
 		return a.paths.RecheckDownload(job.ID, targetPath, partPath)
 	})
+	dl.SetOnPartOpen(func(partPath string, info os.FileInfo) error {
+		return a.paths.BindPartIdentity(job.ID, partPath, info)
+	})
 	a.mu.Lock()
 	allowReplace := a.replaceJobs[job.ID]
 	a.mu.Unlock()

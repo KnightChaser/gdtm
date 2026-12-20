@@ -37,6 +37,7 @@ type Downloader struct {
 	budget      *RequestBudget
 	now         func() time.Time
 	preFinalize func(partPath, targetPath string) error
+	onPartOpen  func(partPath string, info os.FileInfo) error
 }
 
 // SetBandwidthLimiter attaches a dynamic rate limiter to network range downloads.
@@ -63,6 +64,12 @@ func (d *Downloader) SetRequestBudget(b *RequestBudget) {
 // SetPreFinalizeCheck registers a callback invoked immediately before publishing a .part file.
 func (d *Downloader) SetPreFinalizeCheck(fn func(partPath, targetPath string) error) {
 	d.preFinalize = fn
+}
+
+// SetOnPartOpen registers a callback invoked with the opened .part handle's FileInfo
+// before any truncate or write occurs.
+func (d *Downloader) SetOnPartOpen(fn func(partPath string, info os.FileInfo) error) {
+	d.onPartOpen = fn
 }
 
 // NewDownloader creates a Downloader wired to store and driveClient.
@@ -202,7 +209,21 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 	if info, err := os.Lstat(partPath); err == nil && !info.Mode().IsRegular() {
 		return mismatch(ctx, d.store, job, "local_corrupt", "Invalid partial file")
 	}
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	var f *os.File
+	var err error
+	fresh := job.ConfirmedOffset == 0 && job.ErrorCategory != restartApproved && job.LocalFileIdentity == ""
+	if fresh {
+		f, err = os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if errors.Is(err, os.ErrExist) {
+			if existing, statErr := os.Lstat(partPath); statErr == nil && existing.Mode().IsRegular() && existing.Size() == 0 {
+				f, err = os.OpenFile(partPath, os.O_RDWR, 0600)
+			} else {
+				return mismatch(ctx, d.store, job, "local_corrupt", "Unexpected existing partial file")
+			}
+		}
+	} else {
+		f, err = os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	}
 	if err != nil {
 		return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "local_io", "Cannot open partial file"))
 	}
@@ -211,8 +232,16 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 	if err != nil {
 		return err
 	}
+	if !stat.Mode().IsRegular() {
+		return mismatch(ctx, d.store, job, "local_corrupt", "Invalid partial file")
+	}
 	if target, err := os.Stat(job.LocalPath); err == nil && os.SameFile(stat, target) {
 		return mismatch(ctx, d.store, job, "target_exists", "Partial file aliases the destination")
+	}
+	if d.onPartOpen != nil {
+		if err := d.onPartOpen(partPath, stat); err != nil {
+			return mismatch(ctx, d.store, job, "path_conflict", err.Error())
+		}
 	}
 	offset := job.ConfirmedOffset
 	if job.ErrorCategory == restartApproved {
