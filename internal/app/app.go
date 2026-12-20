@@ -123,6 +123,11 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 		return errors.Join(transfer.ErrRecoveryRequired, err, store.Close())
 	}
 
+	jobs, err := store.ListJobs(ctx)
+	if err != nil {
+		return errors.Join(transfer.ErrRecoveryRequired, err, store.Close())
+	}
+
 	a.mu.Lock()
 	a.dataDir = filepath.Dir(dbPath)
 	a.store = store
@@ -130,9 +135,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.driveCli = drive.NewClient(a.authSvc)
 	a.downloadClient = a.driveCli
 	a.paths = newPathRegistry()
-	if jobs, err := store.ListJobs(ctx); err == nil {
-		a.paths.RebuildFromJobs(jobs)
-	}
+	a.paths.RebuildFromJobs(jobs)
 	a.cooldown = transfer.NewCooldownGate()
 	a.reqBudget = transfer.NewRequestBudget(transfer.DefaultRequestBudgetUnits, transfer.RequestBudgetWindow)
 	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {

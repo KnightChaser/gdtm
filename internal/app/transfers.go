@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,7 +181,7 @@ func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict,
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return DownloadConflict{}, err
 	}
-	_, suggested, err := platform.UniqueTargetPath(destDir, fileName)
+	_, suggested, err := a.paths.SuggestUniqueName(destDir, fileName)
 	if err != nil {
 		return DownloadConflict{}, err
 	}
@@ -329,7 +330,12 @@ func (a *App) runCommand(id string, command transferCommand) error {
 
 func (a *App) PauseJob(id string) error { return a.runCommand(id, a.manager.Pause) }
 
-func (a *App) ResumeJob(id string) error { return a.runCommand(id, a.manager.Resume) }
+func (a *App) ResumeJob(id string) error {
+	if reason := a.paths.ConflictReason(transfer.JobID(id)); reason != "" {
+		return fmt.Errorf("%w: %s", ErrPathReserved, reason)
+	}
+	return a.runCommand(id, a.manager.Resume)
+}
 
 // RestartExpiredUpload authorizes a new session for the same Drive ID.
 func (a *App) RestartExpiredUpload(id string) error {
@@ -455,10 +461,20 @@ func (a *App) ResumeAllJobs() error {
 		return err
 	}
 	pausedIDs := make([]transfer.JobID, 0)
+	var firstConflict string
 	for _, j := range all {
 		if j.State == transfer.StatePaused {
+			if reason := a.paths.ConflictReason(j.ID); reason != "" {
+				if firstConflict == "" {
+					firstConflict = reason
+				}
+				continue
+			}
 			pausedIDs = append(pausedIDs, j.ID)
 		}
+	}
+	if len(pausedIDs) == 0 && firstConflict != "" {
+		return fmt.Errorf("%w: %s", ErrPathReserved, firstConflict)
 	}
 	return a.manager.ResumeAll(ctx, pausedIDs, func(ids []transfer.JobID) error {
 		return a.store.BatchUpdateJobState(ctx, ids, transfer.StateQueued)
@@ -604,6 +620,10 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 	}
 
 	if job.Direction == transfer.DirectionUpload {
+		if err := a.paths.RecheckUpload(job.ID, job.LocalPath); err != nil {
+			_ = store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, "path_conflict", err.Error())
+			return err
+		}
 		f, err := os.Open(job.LocalPath)
 		if err != nil {
 			return err
@@ -621,11 +641,22 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size(), initial: info, queued: job.LocalFileIdentity})
 		return errors.Join(err, store.checkpointErr)
 	}
+	part := job.PartPath
+	if part == "" {
+		part = platform.PartFilePath(job.LocalPath, string(job.ID))
+	}
+	if err := a.paths.RecheckDownload(job.ID, job.LocalPath, part); err != nil {
+		_ = store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, "path_conflict", err.Error())
+		return err
+	}
 	dl := transfer.NewDownloader(store, a.downloadClient)
 	dl.SetBandwidthLimiter(a.downloadLimiter)
 	dl.SetRetryPolicy(retryPolicy)
 	dl.SetCooldownGate(cooldown)
 	dl.SetRequestBudget(budget)
+	dl.SetPreFinalizeCheck(func(partPath, targetPath string) error {
+		return a.paths.RecheckDownload(job.ID, targetPath, partPath)
+	})
 	a.mu.Lock()
 	allowReplace := a.replaceJobs[job.ID]
 	a.mu.Unlock()

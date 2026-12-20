@@ -36,6 +36,7 @@ type Downloader struct {
 	cooldown    *CooldownGate
 	budget      *RequestBudget
 	now         func() time.Time
+	preFinalize func(partPath, targetPath string) error
 }
 
 // SetBandwidthLimiter attaches a dynamic rate limiter to network range downloads.
@@ -57,6 +58,11 @@ func (d *Downloader) SetCooldownGate(g *CooldownGate) {
 // SetRequestBudget attaches a shared rolling-window request budget.
 func (d *Downloader) SetRequestBudget(b *RequestBudget) {
 	d.budget = b
+}
+
+// SetPreFinalizeCheck registers a callback invoked immediately before publishing a .part file.
+func (d *Downloader) SetPreFinalizeCheck(fn func(partPath, targetPath string) error) {
+	d.preFinalize = fn
 }
 
 // NewDownloader creates a Downloader wired to store and driveClient.
@@ -170,6 +176,11 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		return err
 	}
 	if path == part {
+		if d.preFinalize != nil {
+			if err := d.preFinalize(part, j.LocalPath); err != nil {
+				return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "path_conflict", err.Error()))
+			}
+		}
 		if err := platform.FinalizePartFile(part, j.LocalPath, allowReplace); err != nil {
 			return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "target_exists", "Cannot publish download without replacing the target"))
 		}

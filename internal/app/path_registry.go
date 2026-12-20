@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 
@@ -14,6 +15,20 @@ import (
 )
 
 var ErrPathReserved = errors.New("destination or source path is already in use by another transfer")
+
+type resolvedPath struct {
+	key        string
+	fileInfo   os.FileInfo
+	parentInfo os.FileInfo
+	relSuffix  string
+}
+
+// PathConflict records a startup reservation conflict for an unfinished job.
+type PathConflict struct {
+	JobID  transfer.JobID
+	Path   string
+	Reason string
+}
 
 func normalizePathKey(p string) string {
 	if p == "" {
@@ -30,6 +45,77 @@ func normalizePathKey(p string) string {
 	return p
 }
 
+// resolvePathIdentity resolves canonical key (including existing parent symlinks/junctions)
+// and os.FileInfo when the path exists on disk. Non-ErrNotExist stat errors fail safely.
+func resolvePathIdentity(p string) (resolvedPath, error) {
+	if p == "" {
+		return resolvedPath{}, nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return resolvedPath{}, err
+	}
+	info, err := os.Stat(abs)
+	if err == nil {
+		chosen := abs
+		if real, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
+			chosen = real
+		}
+		return resolvedPath{key: normalizePathKey(chosen), fileInfo: info}, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return resolvedPath{}, err
+	}
+
+	// Path does not exist yet: walk up to the nearest existing ancestor to resolve parent aliases.
+	var suffix []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+		if infoAnc, statErr := os.Stat(cur); statErr == nil {
+			base := cur
+			if realAnc, evalErr := filepath.EvalSymlinks(cur); evalErr == nil {
+				base = realAnc
+			}
+			var relParts []string
+			for i := len(suffix) - 1; i >= 0; i-- {
+				base = filepath.Join(base, suffix[i])
+				relParts = append(relParts, suffix[i])
+			}
+			rel := filepath.Join(relParts...)
+			if runtime.GOOS == "windows" {
+				rel = strings.ToLower(rel)
+			}
+			return resolvedPath{
+				key:        normalizePathKey(base),
+				parentInfo: infoAnc,
+				relSuffix:  rel,
+			}, nil
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return resolvedPath{}, statErr
+		}
+	}
+	return resolvedPath{key: normalizePathKey(abs)}, nil
+}
+
+func sameResolved(res resolvedPath, existing resolvedPath) bool {
+	if res.key != "" && res.key == existing.key {
+		return true
+	}
+	if res.fileInfo != nil && existing.fileInfo != nil && os.SameFile(res.fileInfo, existing.fileInfo) {
+		return true
+	}
+	if res.parentInfo != nil && existing.parentInfo != nil && res.relSuffix != "" && res.relSuffix == existing.relSuffix && os.SameFile(res.parentInfo, existing.parentInfo) {
+		return true
+	}
+	return false
+}
+
 // pathRegistry tracks active/queued/paused download targets, .part files, and upload sources
 // so concurrent or queued jobs cannot collide or overwrite an active upload source.
 type pathRegistry struct {
@@ -37,6 +123,10 @@ type pathRegistry struct {
 	downloadTargets map[string]transfer.JobID
 	partPaths       map[string]transfer.JobID
 	uploadSources   map[string]map[transfer.JobID]struct{}
+	targetInfos     map[string]resolvedPath
+	partInfos       map[string]resolvedPath
+	uploadInfos     map[string]resolvedPath
+	conflicts       map[transfer.JobID]string
 }
 
 func newPathRegistry() *pathRegistry {
@@ -44,24 +134,74 @@ func newPathRegistry() *pathRegistry {
 		downloadTargets: make(map[string]transfer.JobID),
 		partPaths:       make(map[string]transfer.JobID),
 		uploadSources:   make(map[string]map[transfer.JobID]struct{}),
+		targetInfos:     make(map[string]resolvedPath),
+		partInfos:       make(map[string]resolvedPath),
+		uploadInfos:     make(map[string]resolvedPath),
+		conflicts:       make(map[transfer.JobID]string),
 	}
 }
 
-func (r *pathRegistry) isDownloadCollisionLocked(jobID transfer.JobID, key string) bool {
-	if key == "" {
+func (r *pathRegistry) isDownloadCollisionLocked(jobID transfer.JobID, res resolvedPath) bool {
+	if res.key == "" {
 		return false
 	}
-	if owner, ok := r.downloadTargets[key]; ok && owner != jobID {
-		return true
+	for k, owner := range r.downloadTargets {
+		existing := r.targetInfos[k]
+		if existing.key == "" {
+			existing.key = k
+		}
+		if owner != jobID && sameResolved(res, existing) {
+			return true
+		}
 	}
-	if owner, ok := r.partPaths[key]; ok && owner != jobID {
-		return true
+	for k, owner := range r.partPaths {
+		existing := r.partInfos[k]
+		if existing.key == "" {
+			existing.key = k
+		}
+		if owner != jobID && sameResolved(res, existing) {
+			return true
+		}
 	}
-	if owners := r.uploadSources[key]; len(owners) > 0 {
-		for owner := range owners {
-			if owner != jobID {
-				return true
+	for k, owners := range r.uploadSources {
+		if len(owners) == 0 {
+			continue
+		}
+		existing := r.uploadInfos[k]
+		if existing.key == "" {
+			existing.key = k
+		}
+		if sameResolved(res, existing) {
+			for owner := range owners {
+				if owner != jobID {
+					return true
+				}
 			}
+		}
+	}
+	return false
+}
+
+func (r *pathRegistry) isUploadCollisionLocked(jobID transfer.JobID, res resolvedPath) bool {
+	if res.key == "" {
+		return false
+	}
+	for k, owner := range r.downloadTargets {
+		existing := r.targetInfos[k]
+		if existing.key == "" {
+			existing.key = k
+		}
+		if owner != jobID && sameResolved(res, existing) {
+			return true
+		}
+	}
+	for k, owner := range r.partPaths {
+		existing := r.partInfos[k]
+		if existing.key == "" {
+			existing.key = k
+		}
+		if owner != jobID && sameResolved(res, existing) {
+			return true
 		}
 	}
 	return false
@@ -72,6 +212,8 @@ type downloadCandidate struct {
 	TargetPath   string
 	PartPath     string
 	OriginalName string
+	targetRes    resolvedPath
+	partRes      resolvedPath
 }
 
 func newDownloadCandidate(jobID transfer.JobID, destDir, name string) (downloadCandidate, error) {
@@ -83,9 +225,15 @@ func newDownloadCandidate(jobID transfer.JobID, destDir, name string) (downloadC
 		return downloadCandidate{}, err
 	}
 	partPath := platform.PartFilePath(targetPath, string(jobID))
-	tKey := normalizePathKey(targetPath)
-	pKey := normalizePathKey(partPath)
-	if tKey == "" || pKey == "" || tKey == pKey {
+	tRes, err := resolvePathIdentity(targetPath)
+	if err != nil {
+		return downloadCandidate{}, err
+	}
+	pRes, err := resolvePathIdentity(partPath)
+	if err != nil {
+		return downloadCandidate{}, err
+	}
+	if tRes.key == "" || pRes.key == "" || sameResolved(tRes, pRes) {
 		return downloadCandidate{}, ErrPathReserved
 	}
 	return downloadCandidate{
@@ -93,6 +241,8 @@ func newDownloadCandidate(jobID transfer.JobID, destDir, name string) (downloadC
 		TargetPath:   targetPath,
 		PartPath:     partPath,
 		OriginalName: filepath.Base(targetPath),
+		targetRes:    tRes,
+		partRes:      pRes,
 	}, nil
 }
 
@@ -101,21 +251,29 @@ func (r *pathRegistry) ReserveDownload(jobID transfer.JobID, targetPath, partPat
 	if r == nil {
 		return nil
 	}
-	tKey := normalizePathKey(targetPath)
-	pKey := normalizePathKey(partPath)
-	if tKey != "" && pKey != "" && tKey == pKey {
+	tRes, err := resolvePathIdentity(targetPath)
+	if err != nil {
+		return err
+	}
+	pRes, err := resolvePathIdentity(partPath)
+	if err != nil {
+		return err
+	}
+	if tRes.key != "" && pRes.key != "" && sameResolved(tRes, pRes) {
 		return ErrPathReserved
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.isDownloadCollisionLocked(jobID, tKey) || r.isDownloadCollisionLocked(jobID, pKey) {
+	if r.isDownloadCollisionLocked(jobID, tRes) || r.isDownloadCollisionLocked(jobID, pRes) {
 		return ErrPathReserved
 	}
-	if tKey != "" {
-		r.downloadTargets[tKey] = jobID
+	if tRes.key != "" {
+		r.downloadTargets[tRes.key] = jobID
+		r.targetInfos[tRes.key] = tRes
 	}
-	if pKey != "" {
-		r.partPaths[pKey] = jobID
+	if pRes.key != "" {
+		r.partPaths[pRes.key] = jobID
+		r.partInfos[pRes.key] = pRes
 	}
 	return nil
 }
@@ -126,13 +284,11 @@ func (r *pathRegistry) ReserveNewDownload(jobID transfer.JobID, destDir, desired
 	if err != nil {
 		return downloadCandidate{}, err
 	}
-	tKey := normalizePathKey(cand.TargetPath)
-	pKey := normalizePathKey(cand.PartPath)
 
 	if r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.isDownloadCollisionLocked(jobID, tKey) || r.isDownloadCollisionLocked(jobID, pKey) {
+		if r.isDownloadCollisionLocked(jobID, cand.targetRes) || r.isDownloadCollisionLocked(jobID, cand.partRes) {
 			return downloadCandidate{}, ErrPathReserved
 		}
 	}
@@ -149,8 +305,10 @@ func (r *pathRegistry) ReserveNewDownload(jobID transfer.JobID, destDir, desired
 		return downloadCandidate{}, err
 	}
 	if r != nil {
-		r.downloadTargets[tKey] = jobID
-		r.partPaths[pKey] = jobID
+		r.downloadTargets[cand.targetRes.key] = jobID
+		r.targetInfos[cand.targetRes.key] = cand.targetRes
+		r.partPaths[cand.partRes.key] = jobID
+		r.partInfos[cand.partRes.key] = cand.partRes
 	}
 	return cand, nil
 }
@@ -177,9 +335,7 @@ func (r *pathRegistry) ReserveUniqueDownload(jobID transfer.JobID, destDir, desi
 		if err != nil {
 			return downloadCandidate{}, err
 		}
-		tKey := normalizePathKey(cand.TargetPath)
-		pKey := normalizePathKey(cand.PartPath)
-		if r != nil && (r.isDownloadCollisionLocked(jobID, tKey) || r.isDownloadCollisionLocked(jobID, pKey)) {
+		if r != nil && (r.isDownloadCollisionLocked(jobID, cand.targetRes) || r.isDownloadCollisionLocked(jobID, cand.partRes)) {
 			continue
 		}
 		if _, err := os.Stat(cand.TargetPath); err == nil {
@@ -193,12 +349,53 @@ func (r *pathRegistry) ReserveUniqueDownload(jobID transfer.JobID, destDir, desi
 			return downloadCandidate{}, err
 		}
 		if r != nil {
-			r.downloadTargets[tKey] = jobID
-			r.partPaths[pKey] = jobID
+			r.downloadTargets[cand.targetRes.key] = jobID
+			r.targetInfos[cand.targetRes.key] = cand.targetRes
+			r.partPaths[cand.partRes.key] = jobID
+			r.partInfos[cand.partRes.key] = cand.partRes
 		}
 		return cand, nil
 	}
 	return downloadCandidate{}, fmt.Errorf("could not allocate unique filename for %q", desiredName)
+}
+
+// SuggestUniqueName returns an advisory unique target path and filename that is neither
+// present on disk nor reserved in pathRegistry. It does not reserve the suggested name.
+func (r *pathRegistry) SuggestUniqueName(destDir, desiredName string) (string, string, error) {
+	if _, err := platform.SafeTargetPath(destDir, desiredName); err != nil {
+		return "", "", err
+	}
+	ext := filepath.Ext(desiredName)
+	stem := strings.TrimSuffix(desiredName, ext)
+
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+	}
+	for i := 0; i < 10000; i++ {
+		candidateName := desiredName
+		if i > 0 {
+			candidateName = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		}
+		targetPath, err := platform.SafeTargetPath(destDir, candidateName)
+		if err != nil {
+			return "", "", err
+		}
+		if _, err := os.Stat(targetPath); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", "", err
+		}
+		res, err := resolvePathIdentity(targetPath)
+		if err != nil {
+			return "", "", err
+		}
+		if r != nil && r.isDownloadCollisionLocked("", res) {
+			continue
+		}
+		return targetPath, candidateName, nil
+	}
+	return "", "", fmt.Errorf("%w: could not find unique filename for %q", platform.ErrTargetExists, desiredName)
 }
 
 // ReserveUpload registers localPath as an active upload source, rejecting if it is
@@ -207,24 +404,25 @@ func (r *pathRegistry) ReserveUpload(jobID transfer.JobID, localPath string) err
 	if r == nil {
 		return nil
 	}
-	key := normalizePathKey(localPath)
-	if key == "" {
+	res, err := resolvePathIdentity(localPath)
+	if err != nil {
+		return err
+	}
+	if res.key == "" {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if owner, ok := r.downloadTargets[key]; ok && owner != jobID {
+	if r.isUploadCollisionLocked(jobID, res) {
 		return ErrPathReserved
 	}
-	if owner, ok := r.partPaths[key]; ok && owner != jobID {
-		return ErrPathReserved
-	}
-	owners := r.uploadSources[key]
+	owners := r.uploadSources[res.key]
 	if owners == nil {
 		owners = make(map[transfer.JobID]struct{})
-		r.uploadSources[key] = owners
+		r.uploadSources[res.key] = owners
 	}
 	owners[jobID] = struct{}{}
+	r.uploadInfos[res.key] = res
 	return nil
 }
 
@@ -235,20 +433,24 @@ func (r *pathRegistry) Release(jobID transfer.JobID) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	delete(r.conflicts, jobID)
 	for k, owner := range r.downloadTargets {
 		if owner == jobID {
 			delete(r.downloadTargets, k)
+			delete(r.targetInfos, k)
 		}
 	}
 	for k, owner := range r.partPaths {
 		if owner == jobID {
 			delete(r.partPaths, k)
+			delete(r.partInfos, k)
 		}
 	}
 	for k, owners := range r.uploadSources {
 		delete(owners, jobID)
 		if len(owners) == 0 {
 			delete(r.uploadSources, k)
+			delete(r.uploadInfos, k)
 		}
 	}
 }
@@ -258,38 +460,119 @@ func (r *pathRegistry) IsTargetReserved(path string) bool {
 	if r == nil {
 		return false
 	}
-	key := normalizePathKey(path)
-	if key == "" {
+	res, err := resolvePathIdentity(path)
+	if err != nil {
+		return true
+	}
+	if res.key == "" {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.downloadTargets[key]; ok {
-		return true
-	}
-	if _, ok := r.partPaths[key]; ok {
-		return true
-	}
-	return len(r.uploadSources[key]) > 0
+	return r.isDownloadCollisionLocked("", res)
 }
 
-// RebuildFromJobs restores reservations for all unfinished jobs on startup.
-func (r *pathRegistry) RebuildFromJobs(jobs []*transfer.Job) {
-	if r == nil {
-		return
+// ConflictReason returns the startup conflict reason for jobID, if any.
+func (r *pathRegistry) ConflictReason(jobID transfer.JobID) string {
+	if r == nil || jobID == "" {
+		return ""
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.conflicts[jobID]
+}
+
+// RecheckUpload verifies before opening that localPath is not blocked by a startup conflict
+// or a colliding download reservation.
+func (r *pathRegistry) RecheckUpload(jobID transfer.JobID, localPath string) error {
+	if r == nil {
+		return nil
+	}
+	res, err := resolvePathIdentity(localPath)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reason := r.conflicts[jobID]; reason != "" {
+		return fmt.Errorf("%w: %s", ErrPathReserved, reason)
+	}
+	if r.isUploadCollisionLocked(jobID, res) {
+		return ErrPathReserved
+	}
+	return nil
+}
+
+// RecheckDownload verifies before opening or finalizing that targetPath and partPath
+// are not blocked by a startup conflict or a colliding reservation.
+func (r *pathRegistry) RecheckDownload(jobID transfer.JobID, targetPath, partPath string) error {
+	if r == nil {
+		return nil
+	}
+	tRes, err := resolvePathIdentity(targetPath)
+	if err != nil {
+		return err
+	}
+	pRes, err := resolvePathIdentity(partPath)
+	if err != nil {
+		return err
+	}
+	if tRes.key != "" && pRes.key != "" && sameResolved(tRes, pRes) {
+		return ErrPathReserved
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reason := r.conflicts[jobID]; reason != "" {
+		return fmt.Errorf("%w: %s", ErrPathReserved, reason)
+	}
+	if r.isDownloadCollisionLocked(jobID, tRes) || r.isDownloadCollisionLocked(jobID, pRes) {
+		return ErrPathReserved
+	}
+	return nil
+}
+
+// RebuildFromJobs restores reservations for all unfinished jobs on startup in deterministic order
+// and records any conflicts without mutating database rows or files.
+func (r *pathRegistry) RebuildFromJobs(jobs []*transfer.Job) []PathConflict {
+	if r == nil {
+		return nil
+	}
+	active := make([]*transfer.Job, 0, len(jobs))
 	for _, j := range jobs {
-		if j == nil || transfer.IsTerminal(j.State) {
+		if j != nil && !transfer.IsTerminal(j.State) {
+			active = append(active, j)
+		}
+	}
+	sort.Slice(active, func(i, j int) bool {
+		if !active[i].CreatedAt.Equal(active[j].CreatedAt) {
+			return active[i].CreatedAt.Before(active[j].CreatedAt)
+		}
+		return active[i].ID < active[j].ID
+	})
+
+	var conflicts []PathConflict
+	for _, j := range active {
+		if j.Direction == transfer.DirectionUpload {
+			if err := r.ReserveUpload(j.ID, j.LocalPath); err != nil {
+				reason := fmt.Sprintf("startup path conflict for upload %q: %v", j.LocalPath, err)
+				r.mu.Lock()
+				r.conflicts[j.ID] = reason
+				r.mu.Unlock()
+				conflicts = append(conflicts, PathConflict{JobID: j.ID, Path: j.LocalPath, Reason: reason})
+			}
 			continue
 		}
-		if j.Direction == transfer.DirectionUpload {
-			_ = r.ReserveUpload(j.ID, j.LocalPath)
-		} else {
-			part := j.PartPath
-			if part == "" && j.LocalPath != "" {
-				part = platform.PartFilePath(j.LocalPath, string(j.ID))
-			}
-			_ = r.ReserveDownload(j.ID, j.LocalPath, part)
+		part := j.PartPath
+		if part == "" && j.LocalPath != "" {
+			part = platform.PartFilePath(j.LocalPath, string(j.ID))
+		}
+		if err := r.ReserveDownload(j.ID, j.LocalPath, part); err != nil {
+			reason := fmt.Sprintf("startup path conflict for download %q: %v", j.LocalPath, err)
+			r.mu.Lock()
+			r.conflicts[j.ID] = reason
+			r.mu.Unlock()
+			conflicts = append(conflicts, PathConflict{JobID: j.ID, Path: j.LocalPath, Reason: reason})
 		}
 	}
+	return conflicts
 }
