@@ -923,4 +923,26 @@ describe("App", () => {
     expect(enqueueUpload).not.toHaveBeenCalled();
     expect(savePreferences).toHaveBeenCalledWith(expect.objectContaining({ uploadDestId: undefined }));
   });
+
+  it("shows upload queue toast for selected files and skips empty selection", async () => {
+    const pickLocalFiles = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(["D:\\a.bin", "D:\\b.bin"]);
+    const enqueueUpload = vi.fn().mockResolvedValue({});
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      pickLocalFiles,
+      enqueueUpload
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /Upload files/ }));
+    await waitFor(() => expect(pickLocalFiles).toHaveBeenCalledTimes(1));
+    expect(enqueueUpload).not.toHaveBeenCalled();
+    expect(screen.queryByText("Preferences saved.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Upload files/ }));
+    await waitFor(() => expect(screen.getByText("Added 2 file(s) to upload queue")).toBeTruthy());
+    expect(enqueueUpload).toHaveBeenCalledTimes(2);
+  });
 });

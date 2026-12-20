@@ -352,11 +352,12 @@ export function App({ api = defaultBackend }: AppProps) {
         }
       }
       const files = await api.pickLocalFiles();
+      if (!files || files.length === 0) return;
       for (const f of files) {
         await api.enqueueUpload(f, destFolder.id);
       }
       await refresh();
-      showToast("Preferences saved.");
+      showToast(`Added ${files.length} file(s) to upload queue`);
     } catch {
       setActionError("Could not enqueue the upload.");
     }
