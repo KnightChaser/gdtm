@@ -263,7 +263,9 @@ func (c *Client) CreateFolder(ctx context.Context, parentID, name string) (*Remo
 		return nil, err
 	}
 
-	u := strings.TrimRight(c.BaseURL, "/") + "/files?fields=id,name,mimeType,modifiedTime,trashed"
+	params := url.Values{}
+	params.Set("fields", driveFileFields)
+	u := strings.TrimRight(c.BaseURL, "/") + "/files?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
