@@ -547,6 +547,50 @@ func (s *SQLiteStore) SaveSecret(ctx context.Context, key string, ciphertext []b
 	})
 }
 
+// SaveSecrets stores multiple encrypted secret blobs atomically in one SQLite transaction.
+func (s *SQLiteStore) SaveSecrets(ctx context.Context, items map[string][]byte) error {
+	if len(items) == 0 {
+		return nil
+	}
+	now := time.Now().UnixNano()
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO secrets (key, ciphertext, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET ciphertext = excluded.ciphertext, updated_at = excluded.updated_at;
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for k, ct := range items {
+			if _, err := stmt.ExecContext(ctx, k, ct, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// DeleteSecrets removes multiple secrets atomically in one SQLite transaction.
+func (s *SQLiteStore) DeleteSecrets(ctx context.Context, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `DELETE FROM secrets WHERE key = ?;`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, k := range keys {
+			if _, err := stmt.ExecContext(ctx, k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // GetSecret retrieves an encrypted secret blob by key.
 func (s *SQLiteStore) GetSecret(ctx context.Context, key string) ([]byte, error) {
 	var ciphertext []byte

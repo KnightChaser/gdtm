@@ -67,6 +67,31 @@ type SecretStore interface {
 	DeleteSecret(ctx context.Context, key string) error
 }
 
+// BatchSecretStore optionally persists or deletes multiple secrets in one atomic transaction.
+type BatchSecretStore interface {
+	SaveSecrets(ctx context.Context, items map[string][]byte) error
+	DeleteSecrets(ctx context.Context, keys ...string) error
+}
+
+type accountBindingKey struct{}
+
+type accountBinding struct {
+	accountID  string
+	accountGen uint64
+}
+
+// WithAccountBinding attaches an expected account ID and account generation to ctx.
+func WithAccountBinding(ctx context.Context, accountID string, accountGen uint64) context.Context {
+	return context.WithValue(ctx, accountBindingKey{}, accountBinding{accountID: accountID, accountGen: accountGen})
+}
+
+type refreshFlight struct {
+	done       chan struct{}
+	accountGen uint64
+	tokenGen   uint64
+	err        error
+}
+
 // UserInfoFetcher retrieves the authenticated Google Drive account identity.
 type UserInfoFetcher interface {
 	FetchUser(ctx context.Context, accessToken string) (*Account, error)
@@ -82,10 +107,12 @@ type Service struct {
 	httpClient  *http.Client
 	now         func() time.Time
 
-	mu          sync.Mutex
-	refreshMu   sync.Mutex
-	refreshDone chan struct{}
-	refreshErr  error
+	mu         sync.Mutex
+	accountGen uint64
+	tokenGen   uint64
+	cachedAcct *Account
+	refreshMu  sync.Mutex
+	flight     *refreshFlight
 }
 
 // NewService creates a new OAuth Service backed by a SecretStore and SecretProtector.
@@ -95,7 +122,31 @@ func NewService(store SecretStore, protector platform.SecretProtector) *Service 
 		protector:  protector,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 		now:        time.Now,
+		accountGen: 1,
+		tokenGen:   1,
 	}
+}
+
+// AccountGeneration returns the monotonic credential generation for account isolation.
+func (s *Service) AccountGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accountGen
+}
+
+// BindAccount verifies expectedAccountID against the active account and returns a context
+// bound to both the account ID and current account generation in one synchronized check.
+func (s *Service) BindAccount(ctx context.Context, expectedAccountID string) (context.Context, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acct, err := s.loadAccountLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if acct.ID != expectedAccountID {
+		return nil, fmt.Errorf("%w: active=%s job=%s", ErrAccountMismatch, acct.ID, expectedAccountID)
+	}
+	return WithAccountBinding(ctx, acct.ID, s.accountGen), nil
 }
 
 // ImportClientConfig validates and stores the DPAPI-encrypted Desktop OAuth client config.
@@ -108,14 +159,23 @@ func (s *Service) ImportClientConfig(ctx context.Context, rawJSON []byte) (*Clie
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.saveEncrypted(ctx, secretKeyClientConfig, encoded); err != nil {
 		return nil, err
 	}
+	s.accountGen++
 	return cfg, nil
 }
 
 // SignIn runs the Authorization Code + PKCE S256 loopback flow on 127.0.0.1:0.
 func (s *Service) SignIn(ctx context.Context, openBrowser BrowserOpener, userFetcher UserInfoFetcher) (*Account, error) {
+	return s.SignInWithGuard(ctx, openBrowser, userFetcher, nil)
+}
+
+// SignInWithGuard runs the OAuth flow and invokes beforeCommit (if non-nil) immediately
+// before atomically publishing the encrypted token and account.
+func (s *Service) SignInWithGuard(ctx context.Context, openBrowser BrowserOpener, userFetcher UserInfoFetcher, beforeCommit func() error) (*Account, error) {
 	if openBrowser == nil {
 		return nil, errors.New("browser opener must not be nil")
 	}
@@ -226,83 +286,175 @@ func (s *Service) SignIn(ctx context.Context, openBrowser BrowserOpener, userFet
 		return nil, errors.New("drive about.user returned empty account ID")
 	}
 
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return nil, err
+		}
+	}
+	return s.PublishCredentials(ctx, tok, acct)
+}
+
+// PublishCredentials atomically persists an encrypted token and account pair and advances accountGen.
+func (s *Service) PublishCredentials(ctx context.Context, tok *Token, acct *Account) (*Account, error) {
+	if tok == nil || acct == nil || acct.ID == "" {
+		return nil, errors.New("invalid credentials")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.saveTokenLocked(ctx, tok); err != nil {
+	if err := s.saveCredentialsLocked(ctx, tok, acct); err != nil {
 		return nil, err
 	}
-	if err := s.saveAccountLocked(ctx, acct); err != nil {
-		return nil, err
-	}
+	s.accountGen++
+	s.tokenGen++
+	cp := *acct
+	s.cachedAcct = &cp
 	return acct, nil
 }
 
 // AccessToken returns a valid access token, refreshing it if expired.
 func (s *Service) AccessToken(ctx context.Context) (string, error) {
-	return s.accessToken(ctx, false)
+	return s.accessToken(ctx, false, 0)
 }
 
 // RefreshAccessToken replaces a locally valid token rejected by Drive,
-// sharing a single in-flight refresh across concurrent 401 callers.
+// sharing a single in-flight refresh per token generation across concurrent 401 callers.
 func (s *Service) RefreshAccessToken(ctx context.Context) error {
+	return s.RefreshIfStale(ctx, "")
+}
+
+// RefreshIfStale refreshes the active access token unless it has already rotated past rejectedToken.
+func (s *Service) RefreshIfStale(ctx context.Context, rejectedToken string) error {
+	s.mu.Lock()
+	if err := s.checkBindingLocked(ctx); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if rejectedToken != "" {
+		if tok, err := s.loadTokenLocked(ctx); err == nil && tok.AccessToken != "" && tok.AccessToken != rejectedToken {
+			s.mu.Unlock()
+			return nil
+		}
+	}
+	curAcctGen := s.accountGen
+	curTokGen := s.tokenGen
+	s.mu.Unlock()
+
 	s.refreshMu.Lock()
-	if done := s.refreshDone; done != nil {
+	if f := s.flight; f != nil && f.accountGen == curAcctGen && f.tokenGen == curTokGen {
 		s.refreshMu.Unlock()
 		select {
-		case <-done:
-			s.refreshMu.Lock()
-			err := s.refreshErr
-			s.refreshMu.Unlock()
-			return err
+		case <-f.done:
+			return f.err
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	done := make(chan struct{})
-	s.refreshDone = done
+	f := &refreshFlight{
+		done:       make(chan struct{}),
+		accountGen: curAcctGen,
+		tokenGen:   curTokGen,
+	}
+	s.flight = f
 	s.refreshMu.Unlock()
 
-	_, err := s.accessToken(ctx, true)
+	// Use a detached bounded context so cancelling one waiting worker does not abort
+	// the shared refresh for unrelated live workers.
+	refreshCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	_, err := s.accessToken(refreshCtx, true, curAcctGen)
+	cancel()
 
 	s.refreshMu.Lock()
-	s.refreshErr = err
-	s.refreshDone = nil
-	close(done)
+	f.err = err
+	if s.flight == f {
+		s.flight = nil
+	}
+	close(f.done)
 	s.refreshMu.Unlock()
-	return err
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return err
+	}
 }
 
-func (s *Service) accessToken(ctx context.Context, force bool) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) checkBindingLocked(ctx context.Context) error {
+	bp, ok := ctx.Value(accountBindingKey{}).(accountBinding)
+	if !ok {
+		return nil
+	}
+	if bp.accountGen != 0 && s.accountGen != bp.accountGen {
+		return fmt.Errorf("%w: credential generation changed", ErrAccountMismatch)
+	}
+	if s.cachedAcct != nil {
+		if s.cachedAcct.ID != bp.accountID {
+			return fmt.Errorf("%w: active=%s job=%s", ErrAccountMismatch, s.cachedAcct.ID, bp.accountID)
+		}
+		return nil
+	}
+	acct, err := s.loadAccountLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if acct.ID != bp.accountID {
+		return fmt.Errorf("%w: active=%s job=%s", ErrAccountMismatch, acct.ID, bp.accountID)
+	}
+	return nil
+}
 
+func (s *Service) accessToken(ctx context.Context, force bool, expectedAcctGen uint64) (string, error) {
+	s.mu.Lock()
+	if err := s.checkBindingLocked(ctx); err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
+	if expectedAcctGen != 0 && s.accountGen != expectedAcctGen {
+		s.mu.Unlock()
+		return "", fmt.Errorf("%w: account changed before refresh", ErrAccountMismatch)
+	}
 	tok, err := s.loadTokenLocked(ctx)
 	if err != nil {
+		s.mu.Unlock()
 		return "", err
 	}
 	if !force && tok.Valid(s.now()) {
+		s.mu.Unlock()
 		return tok.AccessToken, nil
 	}
 	if tok.RefreshToken == "" {
+		s.mu.Unlock()
 		return "", ErrNotSignedIn
 	}
-
 	cfg, err := s.loadClientConfig(ctx)
 	if err != nil {
+		s.mu.Unlock()
 		return "", err
 	}
+	startAcctGen := s.accountGen
+	refreshTok := tok.RefreshToken
+	s.mu.Unlock()
 
-	refreshed, err := s.refreshToken(ctx, cfg, tok.RefreshToken)
+	refreshed, err := s.refreshToken(ctx, cfg, refreshTok)
 	if err != nil {
 		return "", err
 	}
-	// Preserve existing refresh token if the server omits it on refresh.
 	if refreshed.RefreshToken == "" {
-		refreshed.RefreshToken = tok.RefreshToken
+		refreshed.RefreshToken = refreshTok
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.accountGen != startAcctGen {
+		return "", fmt.Errorf("%w: account changed during token refresh", ErrAccountMismatch)
+	}
+	if err := s.checkBindingLocked(ctx); err != nil {
+		return "", err
 	}
 	if err := s.saveTokenLocked(ctx, refreshed); err != nil {
 		return "", err
 	}
+	s.tokenGen++
 	return refreshed.AccessToken, nil
 }
 
@@ -310,7 +462,10 @@ func (s *Service) accessToken(ctx context.Context, force bool) (string, error) {
 func (s *Service) CurrentAccount(ctx context.Context) (*Account, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadAccountLocked(ctx)
+}
 
+func (s *Service) loadAccountLocked(ctx context.Context) (*Account, error) {
 	raw, err := s.loadDecrypted(ctx, secretKeyAccount)
 	if err != nil {
 		if errors.Is(err, platform.ErrEmptyInput) || strings.Contains(err.Error(), "not found") {
@@ -325,6 +480,8 @@ func (s *Service) CurrentAccount(ctx context.Context) (*Account, error) {
 	if acct.ID == "" {
 		return nil, ErrNotSignedIn
 	}
+	cp := acct
+	s.cachedAcct = &cp
 	return &acct, nil
 }
 
@@ -340,15 +497,27 @@ func (s *Service) ValidateAccount(ctx context.Context, jobAccountID string) erro
 	return nil
 }
 
-// Disconnect removes stored tokens and account identity while preserving job checkpoints.
+// Disconnect removes stored tokens and account identity atomically while preserving job checkpoints.
 func (s *Service) Disconnect(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := s.store.DeleteSecret(ctx, secretKeyToken); err != nil {
-		return err
+	if batch, ok := s.store.(BatchSecretStore); ok {
+		if err := batch.DeleteSecrets(ctx, secretKeyToken, secretKeyAccount); err != nil {
+			return err
+		}
+	} else {
+		if err := s.store.DeleteSecret(ctx, secretKeyToken); err != nil {
+			return err
+		}
+		if err := s.store.DeleteSecret(ctx, secretKeyAccount); err != nil {
+			return err
+		}
 	}
-	return s.store.DeleteSecret(ctx, secretKeyAccount)
+	s.accountGen++
+	s.tokenGen++
+	s.cachedAcct = nil
+	return nil
 }
 
 func buildAuthURL(cfg *ClientConfig, redirectURI, state, codeChallenge string) string {
@@ -474,6 +643,44 @@ func (s *Service) loadTokenLocked(ctx context.Context) (*Token, error) {
 		return nil, err
 	}
 	return &tok, nil
+}
+
+func (s *Service) saveCredentialsLocked(ctx context.Context, tok *Token, acct *Account) error {
+	tokRaw, err := json.Marshal(tok)
+	if err != nil {
+		return err
+	}
+	acctRaw, err := json.Marshal(acct)
+	if err != nil {
+		return err
+	}
+	tokCT, err := s.protector.Protect(tokRaw)
+	if err != nil {
+		return err
+	}
+	acctCT, err := s.protector.Protect(acctRaw)
+	if err != nil {
+		return err
+	}
+	if batch, ok := s.store.(BatchSecretStore); ok {
+		return batch.SaveSecrets(ctx, map[string][]byte{
+			secretKeyToken:   tokCT,
+			secretKeyAccount: acctCT,
+		})
+	}
+	prevTok, prevErr := s.store.GetSecret(ctx, secretKeyToken)
+	if err := s.store.SaveSecret(ctx, secretKeyToken, tokCT); err != nil {
+		return err
+	}
+	if err := s.store.SaveSecret(ctx, secretKeyAccount, acctCT); err != nil {
+		if prevErr == nil {
+			_ = s.store.SaveSecret(ctx, secretKeyToken, prevTok)
+		} else {
+			_ = s.store.DeleteSecret(ctx, secretKeyToken)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Service) saveAccountLocked(ctx context.Context, acct *Account) error {

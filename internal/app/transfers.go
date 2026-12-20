@@ -373,11 +373,15 @@ func (a *App) abortIncomplete(ctx context.Context, job *transfer.Job) error {
 	if job.Direction != transfer.DirectionUpload || job.State != transfer.StateCancelled || len(job.EncryptedSessionURI) == 0 {
 		return nil
 	}
+	boundCtx, err := a.authSvc.BindAccount(ctx, job.AccountID)
+	if err != nil {
+		return errors.New("job cancelled; remote cleanup skipped due to account mismatch")
+	}
 	rawURI, err := a.protector.Unprotect(job.EncryptedSessionURI)
 	if err != nil {
 		return errors.New("job cancelled; session cleanup unavailable")
 	}
-	abortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	abortCtx, cancel := context.WithTimeout(boundCtx, 10*time.Second)
 	defer cancel()
 	if err = a.driveCli.AbortUploadSession(abortCtx, string(rawURI)); err != nil {
 		return errors.New("job cancelled; remote cleanup failed")
@@ -760,6 +764,7 @@ func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {
 type workerStore struct {
 	*checkpoint.SQLiteStore
 	manager       *transfer.Manager
+	execCtx       context.Context
 	checkpointErr error
 	onProgress    func(int64)
 }
@@ -781,12 +786,20 @@ func (s *workerStore) UpdateJobState(ctx context.Context, id transfer.JobID, to 
 	if s.checkpointErr != nil {
 		return s.checkpointErr
 	}
-	return s.manager.Transition(ctx, id, to, category, message)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	targetCtx := ctx
+	if s.execCtx != nil {
+		targetCtx = s.execCtx
+	}
+	return s.manager.Transition(targetCtx, id, to, category, message)
 }
 
 func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int64)) error {
-	store := &workerStore{SQLiteStore: a.store, manager: a.manager, onProgress: onProgress}
-	if err := a.authSvc.ValidateAccount(ctx, job.AccountID); err != nil {
+	store := &workerStore{SQLiteStore: a.store, manager: a.manager, execCtx: ctx, onProgress: onProgress}
+	boundCtx, err := a.authSvc.BindAccount(ctx, job.AccountID)
+	if err != nil {
 		if writeErr := store.UpdateJobState(ctx, job.ID, transfer.StateActionRequired, transfer.CategoryAccountMismatch, "sign in to the original account"); writeErr != nil {
 			return writeErr
 		}
@@ -822,7 +835,7 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 		up.SetRetryPolicy(retryPolicy)
 		up.SetCooldownGate(cooldown)
 		up.SetRequestBudget(budget)
-		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size(), initial: info, queued: job.LocalFileIdentity})
+		_, err = up.RunUpload(boundCtx, job.ID, fileSource{f: f, size: info.Size(), initial: info, queued: job.LocalFileIdentity})
 		return errors.Join(err, store.checkpointErr)
 	}
 	part := job.PartPath
@@ -847,7 +860,7 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 	a.mu.Lock()
 	allowReplace := a.replaceJobs[job.ID]
 	a.mu.Unlock()
-	return dl.RunDownload(ctx, job.ID, allowReplace)
+	return dl.RunDownload(boundCtx, job.ID, allowReplace)
 }
 
 func (s fileSource) Validate() error {

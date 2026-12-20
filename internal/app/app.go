@@ -270,20 +270,43 @@ func (a *App) ImportOAuthClientJSON(rawJSON string) error {
 	if a.authSvc == nil {
 		return errors.New("application store not initialized")
 	}
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
+	if a.manager != nil && a.manager.HasRunnable() {
+		return errors.New("pause or cancel active transfers before changing OAuth configuration")
+	}
 	_, err := a.authSvc.ImportClientConfig(context.Background(), []byte(rawJSON))
 	return err
 }
 
-// SignIn launches the system browser OAuth PKCE flow.
+// SignIn launches the system browser OAuth PKCE flow without holding manager locks during login.
 func (a *App) SignIn() (AuthStatus, error) {
 	if a.authSvc == nil || a.driveCli == nil {
 		return AuthStatus{}, errors.New("application store not initialized")
 	}
+	a.controlMu.Lock()
+	if a.manager != nil && a.manager.HasRunnable() {
+		a.controlMu.Unlock()
+		return AuthStatus{}, errors.New("pause or cancel active transfers before signing in")
+	}
+	startGen := a.authSvc.AccountGeneration()
+	a.controlMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	acct, err := a.authSvc.SignIn(ctx, func(_ context.Context, authURL string) error {
+	acct, err := a.authSvc.SignInWithGuard(ctx, func(_ context.Context, authURL string) error {
 		return browser.OpenURL(authURL)
-	}, a.driveCli)
+	}, a.driveCli, func() error {
+		a.controlMu.Lock()
+		defer a.controlMu.Unlock()
+		if a.manager != nil && a.manager.HasRunnable() {
+			return errors.New("active transfers started during sign-in; pause them and retry")
+		}
+		if a.authSvc.AccountGeneration() != startGen {
+			return errors.New("stale sign-in result rejected: account state changed during login")
+		}
+		return nil
+	})
 	if err != nil {
 		return AuthStatus{}, err
 	}
