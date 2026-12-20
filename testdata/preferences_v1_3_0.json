@@ -1,0 +1,20 @@
+{
+  "unitSystem": "iec",
+  "sizeUnit": "mib",
+  "speedUnit": "mib_s",
+  "percentPrecision": 2,
+  "bytePrecision": 3,
+  "speedPrecision": 2,
+  "localeGrouping": true,
+  "etaFormat": "compact",
+  "chunkSizeBytes": 33554432,
+  "uploadLimitBps": 10485760,
+  "downloadLimitBps": 20971520,
+  "uploadDestId": "fld-saved",
+  "uploadDestPath": "My Drive / Backups",
+  "animateNumbers": false,
+  "batchDownloadConflictPolicy": "skip",
+  "notifyOnQueueComplete": true,
+  "playSoundOnQueueComplete": true,
+  "theme": "dark"
+}
