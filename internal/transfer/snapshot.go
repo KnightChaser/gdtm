@@ -10,7 +10,7 @@ func (m *Manager) snapshotLocked(j *Job) {
 	}
 	now := m.now()
 	var activity Activity
-	if r := m.active; r != nil && r.id == j.ID {
+	if r := m.active[j.ID]; r != nil {
 		m.stopTimerLocked(r)
 		r.lastEmit = now
 		if j.State == StateTransferring {
@@ -70,7 +70,7 @@ func (m *Manager) progress(r *execution, n int64) {
 	m.mu.Lock()
 	defer m.unlockAndDeliver()
 	j := m.jobs[r.id]
-	if m.active != r || j == nil || (j.State != StatePreparing && j.State != StateTransferring) {
+	if !m.isCurrentActiveLocked(r) || j == nil || (j.State != StatePreparing && j.State != StateTransferring) {
 		return
 	}
 	// Probe reconciliation can move backward during Preparing. The next
@@ -100,7 +100,7 @@ func (m *Manager) scheduleLocked(r *execution) {
 		defer m.timers.Done()
 		m.mu.Lock()
 		defer m.unlockAndDeliver()
-		if m.active != r || r.timer != timer {
+		if !m.isCurrentActiveLocked(r) || r.timer != timer {
 			return
 		}
 		r.timer = nil

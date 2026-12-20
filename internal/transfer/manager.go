@@ -36,6 +36,7 @@ type execution struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	id       JobID
+	gen      uint64
 	result   State
 	lastEmit time.Time
 	timer    *time.Timer
@@ -48,7 +49,8 @@ type Manager struct {
 	mu           sync.Mutex
 	jobs         map[JobID]*Job
 	queue        []JobID
-	active       *execution
+	active       map[JobID]*execution
+	nextGen      uint64
 	store        LifecycleStore
 	validate     func(context.Context, string) error
 	stopped      bool
@@ -58,6 +60,7 @@ type Manager struct {
 	events       []TelemetrySnapshot
 	delivering   bool
 	timers       sync.WaitGroup
+	workers      sync.WaitGroup
 	publishers   sync.WaitGroup
 	shutdown     sync.Once
 	now          func() time.Time
@@ -73,6 +76,7 @@ func NewManager(runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
 func NewPersistentManager(store LifecycleStore, validate func(context.Context, string) error, runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
 	m := &Manager{
 		jobs:         make(map[JobID]*Job),
+		active:       make(map[JobID]*execution),
 		store:        store,
 		validate:     validate,
 		runner:       runner,
@@ -147,13 +151,21 @@ func (m *Manager) setLocked(ctx context.Context, j *Job, to State, category, mes
 	return nil
 }
 
+func (m *Manager) isCurrentActiveLocked(r *execution) bool {
+	if r == nil {
+		return false
+	}
+	cur := m.active[r.id]
+	return cur != nil && cur == r && cur.gen == r.gen
+}
+
 // Transition is the only worker lifecycle write path in the application.
 // The runner receives the exact context created for this execution.
 func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, message string) error {
 	m.mu.Lock()
 	defer m.unlockAndDeliver()
-	r := m.active
-	if m.stopped || r == nil || r.id != id || r.ctx != ctx || ctx.Err() != nil {
+	r := m.active[id]
+	if m.stopped || r == nil || r.ctx != ctx || ctx.Err() != nil {
 		return context.Canceled
 	}
 	if r.err != nil {
@@ -226,7 +238,7 @@ func AllowedActions(j *Job, hasValidator bool) ActionFlags {
 
 func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string) error {
 	m.mu.Lock()
-	if m.stopped || m.active != nil && m.active.id == id {
+	if m.stopped || m.active[id] != nil {
 		m.mu.Unlock()
 		return ErrInvalidTransition
 	}
@@ -300,8 +312,8 @@ func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 			return err
 		}
 	}
-	r := m.active
-	if r == nil || r.id != id {
+	r := m.active[id]
+	if r == nil {
 		m.queue = slices.DeleteFunc(m.queue, func(q JobID) bool { return q == id })
 		err = m.setLocked(ctx, j, final, "", "")
 		m.snapshotLocked(j)
@@ -336,7 +348,7 @@ func (m *Manager) RemoveWithCommit(ctx context.Context, id JobID, commit func() 
 		return err
 	}
 	m.mu.Lock()
-	if r := m.active; r != nil && r.id == id {
+	if r := m.active[id]; r != nil {
 		m.mu.Unlock()
 		select {
 		case <-r.done:
@@ -375,7 +387,7 @@ func (m *Manager) GetJob(id JobID) (*Job, bool) {
 func (m *Manager) HasRunnable() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.active != nil || len(m.queue) > 0
+	return len(m.active) > 0 || len(m.queue) > 0
 }
 
 // MoveJob reorders a Queued or Paused job by delta (-1 up, +1 down) within its own state group.
@@ -395,7 +407,7 @@ func (m *Manager) MoveJob(
 	if delta == 0 {
 		return nil
 	}
-	if m.active != nil && m.active.id == id {
+	if m.active[id] != nil {
 		return ErrInvalidTransition
 	}
 	j, err := m.loadLocked(ctx, id)
@@ -417,7 +429,7 @@ func (m *Manager) MoveJob(
 			return nil
 		}
 		otherID := m.queue[targetIdx]
-		if m.active != nil && m.active.id == otherID {
+		if m.active[otherID] != nil {
 			return ErrInvalidTransition
 		}
 		other := m.jobs[otherID]
@@ -448,7 +460,7 @@ func (m *Manager) MoveJob(
 			return nil
 		}
 		otherID := pausedIDs[targetIdx]
-		if m.active != nil && m.active.id == otherID {
+		if m.active[otherID] != nil {
 			return ErrInvalidTransition
 		}
 		other, err := m.loadLocked(ctx, otherID)
@@ -502,31 +514,37 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 			m.snapshotLocked(j)
 		}
 	}
-	r := m.active
-	if r == nil {
-		m.unlockAndDeliver()
-		return nil
-	}
-	j, err := m.loadLocked(ctx, r.id)
-	if err != nil {
-		m.unlockAndDeliver()
-		return err
-	}
-	if j.State != StatePausing && CanTransition(j.State, StatePausing) {
-		if err := m.setLocked(ctx, j, StatePausing, "", ""); err != nil {
+	var activeRuns []*execution
+	for id, r := range m.active {
+		j, err := m.loadLocked(ctx, id)
+		if err != nil {
 			m.unlockAndDeliver()
 			return err
 		}
+		if j.State != StatePausing && CanTransition(j.State, StatePausing) {
+			if err := m.setLocked(ctx, j, StatePausing, "", ""); err != nil {
+				m.unlockAndDeliver()
+				return err
+			}
+		}
+		m.snapshotLocked(j)
+		activeRuns = append(activeRuns, r)
 	}
-	m.snapshotLocked(j)
 	m.unlockAndDeliver()
-	r.cancel()
-	select {
-	case <-r.done:
-		return r.err
-	case <-ctx.Done():
-		return ctx.Err()
+	for _, r := range activeRuns {
+		r.cancel()
 	}
+	for _, r := range activeRuns {
+		select {
+		case <-r.done:
+			if r.err != nil {
+				return r.err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // ResumeAll transitions paused jobs back to Queued in a single batch and wakes the worker.
@@ -584,7 +602,7 @@ func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]Jo
 		m.mu.Unlock()
 		return ErrInvalidTransition
 	}
-	if m.active != nil || len(m.queue) > 0 {
+	if len(m.active) > 0 || len(m.queue) > 0 {
 		m.mu.Unlock()
 		return errors.New("pause all active transfers before bulk cancel")
 	}
@@ -611,7 +629,7 @@ func (m *Manager) RemoveBatch(ctx context.Context, ids []JobID, commit func([]Jo
 	if m.stopped {
 		return ErrInvalidTransition
 	}
-	if m.active != nil || len(m.queue) > 0 {
+	if len(m.active) > 0 || len(m.queue) > 0 {
 		return errors.New("pause all active transfers before bulk remove")
 	}
 	if commit != nil {
@@ -634,12 +652,12 @@ func (m *Manager) Shutdown() {
 		m.stopped = true
 		close(m.stopCh)
 		m.queue = nil
-		if r := m.active; r != nil {
+		for id, r := range m.active {
 			// Stop transport first. The runner cannot finalize until we release
 			// mu, so cancellation and a slow checkpoint cannot reorder states.
 			r.cancel()
-			j := m.jobs[r.id]
-			if CanTransition(j.State, StatePausing) {
+			j := m.jobs[id]
+			if j != nil && CanTransition(j.State, StatePausing) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				if err := m.setLocked(ctx, j, StatePausing, "", ""); err != nil {
 					r.err = err
@@ -653,6 +671,7 @@ func (m *Manager) Shutdown() {
 		// Each group can produce work for the next one, never the reverse
 		// once admission is closed.
 		m.wg.Wait()
+		m.workers.Wait()
 		m.timers.Wait()
 		m.publishers.Wait()
 	})
@@ -674,19 +693,20 @@ func (m *Manager) workerLoop() {
 		case <-m.notifyCh:
 			for {
 				m.mu.Lock()
-				if m.stopped || len(m.queue) == 0 {
+				if m.stopped || len(m.active) >= 1 || len(m.queue) == 0 {
 					m.mu.Unlock()
 					break
 				}
 				id := m.queue[0]
 				m.queue = m.queue[1:]
 				j := m.jobs[id]
-				if j == nil || j.State != StateQueued {
+				if j == nil || j.State != StateQueued || m.active[id] != nil {
 					m.mu.Unlock()
 					continue
 				}
 				ctx, cancel := context.WithCancel(context.Background())
-				r := &execution{ctx: ctx, cancel: cancel, done: make(chan struct{}), id: id}
+				m.nextGen++
+				r := &execution{ctx: ctx, cancel: cancel, done: make(chan struct{}), id: id, gen: m.nextGen}
 				start := startAttempt(func(offset, length int64) *attempt {
 					return m.beginAttempt(r, offset, length)
 				})
@@ -694,20 +714,22 @@ func (m *Manager) workerLoop() {
 					return m.beginHash(r, phase, total)
 				})
 				r.ctx = context.WithValue(context.WithValue(ctx, activityKey{}, start), hashKey{}, startHash)
-				m.active = r
+				m.active[id] = r
 				if m.store == nil {
 					j.State = StateTransferring
 					m.snapshotLocked(j)
 				}
 				cp := *j
+				m.workers.Add(1)
 				m.unlockAndDeliver()
-				m.runOne(r, cp)
+				go m.runOne(r, cp)
 			}
 		}
 	}
 }
 
 func (m *Manager) runOne(r *execution, job Job) {
+	defer m.workers.Done()
 	err := r.ctx.Err()
 	if err == nil {
 		err = m.runner(r.ctx, &job, func(n int64) { m.progress(r, n) })
@@ -745,7 +767,10 @@ func (m *Manager) runOne(r *execution, job Job) {
 	}
 	m.snapshotLocked(j)
 	r.result = j.State
-	m.active = nil
+	if m.active[r.id] == r {
+		delete(m.active, r.id)
+	}
 	close(r.done)
 	m.unlockAndDeliver()
+	m.signal()
 }

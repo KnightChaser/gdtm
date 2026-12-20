@@ -82,7 +82,7 @@ func beginAttempt(ctx context.Context, offset, length int64) *attempt {
 func (m *Manager) beginAttempt(r *execution, offset, length int64) *attempt {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active != r || r.ctx.Err() != nil || m.jobs[r.id].State != StateTransferring {
+	if !m.isCurrentActiveLocked(r) || r.ctx.Err() != nil || m.jobs[r.id].State != StateTransferring {
 		return nil
 	}
 	a := &attempt{start: offset, length: length}
@@ -184,8 +184,8 @@ func (w *activityWindow) sample(now time.Time, confirmed int64) Activity {
 func (m *Manager) ActivityFor(id JobID, confirmed int64) Activity {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r := m.active
-	if r == nil || r.id != id || m.jobs[id] == nil {
+	r := m.active[id]
+	if r == nil || m.jobs[id] == nil {
 		return Activity{}
 	}
 	state := m.jobs[id].State
@@ -292,7 +292,7 @@ func (m *Manager) beginHash(r *execution, phase HashPhase, total int64) (*hashAt
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j := m.jobs[r.id]
-	if m.active != r || r.ctx.Err() != nil || j == nil || (j.State != StatePreparing && j.State != StateVerifying) {
+	if !m.isCurrentActiveLocked(r) || r.ctx.Err() != nil || j == nil || (j.State != StatePreparing && j.State != StateVerifying) {
 		return nil, func() {}
 	}
 	att := r.hash.start(m.now, phase, total)
@@ -300,7 +300,7 @@ func (m *Manager) beginHash(r *execution, phase HashPhase, total int64) (*hashAt
 	return att, func() {
 		att.finished.Store(true)
 		m.mu.Lock()
-		if m.active == r && r.hash.current == att {
+		if m.isCurrentActiveLocked(r) && r.hash.current == att {
 			r.hash = hashWindow{}
 		}
 		m.mu.Unlock()
