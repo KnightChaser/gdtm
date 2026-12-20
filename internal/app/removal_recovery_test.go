@@ -35,6 +35,10 @@ func TestRemoveBatchConcurrentResume(t *testing.T) {
 	if err := os.WriteFile(part, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	partID, err := platform.StablePathIdentity(part)
+	if err != nil {
+		t.Fatalf("StablePathIdentity(part) = %v", err)
+	}
 
 	a := NewApp()
 	a.ctx = ctx
@@ -68,7 +72,7 @@ func TestRemoveBatchConcurrentResume(t *testing.T) {
 	now := time.Now().UTC()
 	job := &transfer.Job{
 		ID: "dl-race", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
-		AccountID: "acct-1", LocalPath: target, PartPath: part, RemoteFileID: "rf-1",
+		AccountID: "acct-1", LocalPath: target, PartPath: part, LocalFileIdentity: partID, RemoteFileID: "rf-1",
 		OriginalName: "file.bin", TotalBytes: 100, ConfirmedOffset: int64(len(payload)), ChunkSize: 50,
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -200,6 +204,10 @@ func TestCleanupRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	infoPend, _ := os.Stat(partPending)
+	pendID, err := platform.StablePathIdentity(partPending)
+	if err != nil {
+		t.Fatalf("StablePathIdentity(partPending) = %v", err)
+	}
 
 	partAlreadyGone := filepath.Join(dlDir, "gone.bin.j-gone.part")
 
@@ -219,9 +227,9 @@ func TestCleanupRecovery(t *testing.T) {
 
 	// Seed intents simulating crash after commit.
 	if err := a1.store.CommitRemovalWithIntents(ctx, nil, []checkpoint.CleanupIntent{
-		{JobID: "j-pend", PartPath: partPending, PartSize: infoPend.Size(), PartModTime: infoPend.ModTime().UTC().UnixNano()},
-		{JobID: "j-gone", PartPath: partAlreadyGone, PartSize: 12, PartModTime: 12345},
-		{JobID: "j-reuse", PartPath: partReplaced, PartSize: 5, PartModTime: 12345},
+		{JobID: "j-pend", PartPath: partPending, PartIdentity: pendID, PartSize: infoPend.Size(), PartModTime: infoPend.ModTime().UTC().UnixNano()},
+		{JobID: "j-gone", PartPath: partAlreadyGone, PartIdentity: "win:00000001:00000000:00000001", PartSize: 12, PartModTime: 12345},
+		{JobID: "j-reuse", PartPath: partReplaced, PartIdentity: "win:00000001:00000000:00000002", PartSize: 5, PartModTime: 12345},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -296,9 +304,13 @@ func TestCleanupRecovery(t *testing.T) {
 	if err := os.WriteFile(partMix, []byte("mix-part"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	mixID, err := platform.StablePathIdentity(partMix)
+	if err != nil {
+		t.Fatalf("StablePathIdentity(partMix) = %v", err)
+	}
 	if err := a2.store.CreateJob(ctx, &transfer.Job{
 		ID: "j-dl-mix", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
-		AccountID: "acct-1", LocalPath: filepath.Join(dlDir, "mix.bin"), PartPath: partMix,
+		AccountID: "acct-1", LocalPath: filepath.Join(dlDir, "mix.bin"), PartPath: partMix, LocalFileIdentity: mixID,
 		OriginalName: "mix.bin", TotalBytes: 8, ChunkSize: 8, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
@@ -398,5 +410,133 @@ func TestCleanupMissingIdentityRefusesDeletion(t *testing.T) {
 	}
 	if _, err := aPerm.store.GetJob(ctx, "j-perm"); err != nil {
 		t.Fatalf("j-perm row must remain in DB when stat fails before commit: %v", err)
+	}
+}
+
+func TestCleanupSameSizeSameTimeDifferentFile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "same_size_time.db")
+	dlDir := filepath.Join(dir, "downloads")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	fixedTime := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	// Helper to replace path with a brand-new file of identical size and timestamp.
+	replaceSameSizeSameTime := func(path string, content []byte) {
+		t.Helper()
+		tmp := path + ".replacement"
+		if err := os.WriteFile(tmp, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(tmp, fixedTime, fixedTime); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, fixedTime, fixedTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a := NewApp()
+	a.ctx = ctx
+	a.emit = func(context.Context, string, ...any) {}
+	a.protector = testSecrets{}
+	if err := a.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath() = %v", err)
+	}
+	defer Shutdown(a, ctx)
+
+	now := time.Now().UTC()
+
+	// 1. Replace BEFORE intent creation (same size, same timestamp, different NTFS file ID).
+	partBefore := platform.PartFilePath(filepath.Join(dlDir, "before.bin"), "j-before")
+	if err := os.WriteFile(partBefore, []byte("AAAAAAAA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(partBefore, fixedTime, fixedTime)
+	origBeforeID, err := platform.StablePathIdentity(partBefore)
+	if err != nil {
+		t.Fatalf("StablePathIdentity(before) = %v", err)
+	}
+	if err := a.store.CreateJob(ctx, &transfer.Job{
+		ID: "j-before", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
+		AccountID: "acct-1", LocalPath: filepath.Join(dlDir, "before.bin"), PartPath: partBefore,
+		LocalFileIdentity: origBeforeID, OriginalName: "before.bin", TotalBytes: 8, ChunkSize: 8,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replaceSameSizeSameTime(partBefore, []byte("BBBBBBBB"))
+
+	if err := a.RemoveJobs([]string{"j-before"}); err == nil {
+		t.Fatal("RemoveJobs on replaced same-size/same-time part = nil, want error")
+	}
+	if got, err := os.ReadFile(partBefore); err != nil || string(got) != "BBBBBBBB" {
+		t.Fatalf("replacement before intent creation was altered/deleted: err=%v data=%q", err, got)
+	}
+
+	// 2. Replace BEFORE replay (intent already committed with orig ID, file replaced before restart).
+	partReplay := platform.PartFilePath(filepath.Join(dlDir, "replay.bin"), "j-replay")
+	if err := os.WriteFile(partReplay, []byte("CCCCCCCC"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(partReplay, fixedTime, fixedTime)
+	origReplayID, err := platform.StablePathIdentity(partReplay)
+	if err != nil {
+		t.Fatalf("StablePathIdentity(replay) = %v", err)
+	}
+	if err := a.store.CommitRemovalWithIntents(ctx, nil, []checkpoint.CleanupIntent{
+		{JobID: "j-replay", PartPath: partReplay, PartIdentity: origReplayID, PartSize: 8, PartModTime: fixedTime.UnixNano()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replaceSameSizeSameTime(partReplay, []byte("DDDDDDDD"))
+
+	// 3. Unchanged owned part is removed exactly once.
+	partOwned := platform.PartFilePath(filepath.Join(dlDir, "owned.bin"), "j-owned")
+	if err := os.WriteFile(partOwned, []byte("EEEEEEEE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origOwnedID, err := platform.StablePathIdentity(partOwned)
+	if err != nil {
+		t.Fatalf("StablePathIdentity(owned) = %v", err)
+	}
+	if err := a.store.CreateJob(ctx, &transfer.Job{
+		ID: "j-owned", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
+		AccountID: "acct-1", LocalPath: filepath.Join(dlDir, "owned.bin"), PartPath: partOwned,
+		LocalFileIdentity: origOwnedID, OriginalName: "owned.bin", TotalBytes: 8, ChunkSize: 8,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RemoveJobs([]string{"j-owned"}); err != nil {
+		t.Fatalf("RemoveJobs(unchanged owned part) = %v", err)
+	}
+	if _, err := os.Stat(partOwned); !os.IsNotExist(err) {
+		t.Fatalf("unchanged owned part should be deleted, err=%v", err)
+	}
+
+	Shutdown(a, ctx)
+
+	// Restart to replay j-replay intent: replacement DDDDDDDD must survive.
+	a2 := NewApp()
+	a2.ctx = ctx
+	a2.emit = func(context.Context, string, ...any) {}
+	a2.protector = testSecrets{}
+	if err := a2.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath(2) = %v", err)
+	}
+	defer Shutdown(a2, ctx)
+
+	if got, err := os.ReadFile(partReplay); err != nil || string(got) != "DDDDDDDD" {
+		t.Fatalf("replacement before replay was altered/deleted: err=%v data=%q", err, got)
 	}
 }

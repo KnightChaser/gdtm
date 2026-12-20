@@ -534,6 +534,7 @@ func (a *App) buildCleanupIntent(j *transfer.Job) (checkpoint.CleanupIntent, boo
 		info, err := statFn(j.PartPath)
 		if err == nil {
 			intent.PartPath = j.PartPath
+			intent.PartIdentity = j.LocalFileIdentity
 			intent.PartSize = info.Size()
 			intent.PartModTime = info.ModTime().UTC().UnixNano()
 			needed = true
@@ -556,25 +557,15 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 		var itemErrs []error
 
 		if remaining.PartPath != "" {
-			if remaining.PartSize < 0 {
+			if remaining.PartSize < 0 || remaining.PartIdentity == "" {
 				itemErrs = append(itemErrs, fmt.Errorf("part file %s has unverified identity; refusing to delete", remaining.PartPath))
+			} else if err := platform.DeleteOwnedFile(remaining.PartPath, remaining.PartIdentity); err != nil && !errors.Is(err, os.ErrNotExist) {
+				itemErrs = append(itemErrs, fmt.Errorf("remove part %s: %w", remaining.PartPath, err))
 			} else {
-				info, err := os.Stat(remaining.PartPath)
-				if errors.Is(err, os.ErrNotExist) {
-					remaining.PartPath = ""
-					remaining.PartSize = -1
-					remaining.PartModTime = 0
-				} else if err != nil {
-					itemErrs = append(itemErrs, fmt.Errorf("stat part %s: %w", remaining.PartPath, err))
-				} else if info.Size() != remaining.PartSize || info.ModTime().UTC().UnixNano() != remaining.PartModTime {
-					itemErrs = append(itemErrs, fmt.Errorf("part file %s identity changed; refusing to delete", remaining.PartPath))
-				} else if err := os.Remove(remaining.PartPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-					itemErrs = append(itemErrs, fmt.Errorf("remove part %s: %w", remaining.PartPath, err))
-				} else {
-					remaining.PartPath = ""
-					remaining.PartSize = -1
-					remaining.PartModTime = 0
-				}
+				remaining.PartPath = ""
+				remaining.PartIdentity = ""
+				remaining.PartSize = -1
+				remaining.PartModTime = 0
 			}
 		}
 

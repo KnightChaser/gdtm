@@ -243,6 +243,17 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 			return mismatch(ctx, d.store, job, "path_conflict", err.Error())
 		}
 	}
+	if fileID, idErr := platform.StableFileIdentity(f); idErr == nil && fileID != "" {
+		if job.LocalFileIdentity != "" && job.LocalFileIdentity != fileID {
+			return mismatch(ctx, d.store, job, "local_corrupt", "Partial file identity changed")
+		}
+		if job.LocalFileIdentity == "" {
+			job.LocalFileIdentity = fileID
+			if err := d.store.SaveEvidence(ctx, job); err != nil {
+				return err
+			}
+		}
+	}
 	offset := job.ConfirmedOffset
 	if job.ErrorCategory == restartApproved {
 		offset = 0
