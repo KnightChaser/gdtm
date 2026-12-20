@@ -540,3 +540,81 @@ func TestCleanupSameSizeSameTimeDifferentFile(t *testing.T) {
 		t.Fatalf("replacement before replay was altered/deleted: err=%v data=%q", err, got)
 	}
 }
+
+func TestCleanupReservationConflictOnStartup(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "startup_conflict.db")
+	dlDir := filepath.Join(dir, "downloads")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(dlDir, "shared.bin")
+	part := platform.PartFilePath(target, "job-paused")
+	partBytes := []byte("paused-job-bytes-must-survive")
+	if err := os.WriteFile(part, partBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partInfo, err := os.Stat(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partID, err := platform.StablePathIdentity(part)
+	if err != nil {
+		t.Fatalf("StablePathIdentity() = %v", err)
+	}
+
+	a1 := NewApp()
+	a1.ctx = ctx
+	a1.emit = func(context.Context, string, ...any) {}
+	a1.protector = testSecrets{}
+	if err := a1.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath(1) = %v", err)
+	}
+	now := time.Now().UTC()
+	if err := a1.store.CreateJob(ctx, &transfer.Job{
+		ID: "job-paused", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
+		AccountID: "acct-1", LocalPath: target, PartPath: part, LocalFileIdentity: partID,
+		OriginalName: "shared.bin", TotalBytes: 100, ConfirmedOffset: int64(len(partBytes)), ChunkSize: 50,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a1.store.CommitRemovalWithIntents(ctx, nil, []checkpoint.CleanupIntent{
+		{JobID: "intent-other", PartPath: part, PartIdentity: partID, PartSize: partInfo.Size(), PartModTime: partInfo.ModTime().UTC().UnixNano()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	Shutdown(a1, ctx)
+
+	// Restart twice: bytes must survive, both job and intent must remain, and conflicting writer is blocked.
+	for restart := 1; restart <= 2; restart++ {
+		ax := NewApp()
+		ax.ctx = ctx
+		ax.emit = func(context.Context, string, ...any) {}
+		ax.protector = testSecrets{}
+		if err := ax.initWithDBPath(ctx, dbPath); err != nil {
+			t.Fatalf("initWithDBPath(restart=%d) = %v", restart, err)
+		}
+		got, err := os.ReadFile(part)
+		if err != nil || string(got) != string(partBytes) {
+			Shutdown(ax, ctx)
+			t.Fatalf("restart %d: part bytes altered/deleted: err=%v data=%q", restart, err, got)
+		}
+		if _, err := ax.store.GetJob(ctx, "job-paused"); err != nil {
+			Shutdown(ax, ctx)
+			t.Fatalf("restart %d: paused job missing: %v", restart, err)
+		}
+		intents, err := ax.store.ListCleanupIntents(ctx)
+		if err != nil || len(intents) != 1 || intents[0].JobID != "intent-other" {
+			Shutdown(ax, ctx)
+			t.Fatalf("restart %d: intents = %+v (err=%v), want intent-other", restart, intents, err)
+		}
+		if err := ax.ResumeJob("job-paused"); err == nil {
+			Shutdown(ax, ctx)
+			t.Fatalf("restart %d: ResumeJob(job-paused) = nil, want conflict error", restart)
+		}
+		Shutdown(ax, ctx)
+	}
+}

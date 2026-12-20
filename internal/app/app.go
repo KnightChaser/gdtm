@@ -141,10 +141,22 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.downloadClient = a.driveCli
 	a.paths = newPathRegistry()
 	a.paths.RebuildFromJobs(jobs)
+	var ownedIntents []checkpoint.CleanupIntent
+	var quarantinedIntents []checkpoint.CleanupIntent
 	for _, in := range pendingIntents {
 		if in.PartPath != "" {
-			_ = a.paths.ReserveDownload(in.JobID, "", in.PartPath)
+			if err := a.paths.ReserveDownload(in.JobID, "", in.PartPath); err != nil {
+				reason := "startup cleanup conflict: part path is owned by another unfinished transfer"
+				a.paths.RecordConflict(in.JobID, reason)
+				if owner := a.paths.OwnerOf(in.PartPath); owner != "" && owner != in.JobID {
+					a.paths.RecordConflict(owner, "startup path conflict with pending cleanup intent "+string(in.JobID))
+				}
+				in.LastError = reason
+				quarantinedIntents = append(quarantinedIntents, in)
+				continue
+			}
 		}
+		ownedIntents = append(ownedIntents, in)
 	}
 	a.cooldown = transfer.NewCooldownGate()
 	a.reqBudget = transfer.NewRequestBudget(transfer.DefaultRequestBudgetUnits, transfer.RequestBudgetWindow)
@@ -157,8 +169,11 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
 	a.manager.SetConcurrency(a.prefs.MaxConcurrentFiles, a.prefs.ParallelFileMaxBytes())
 	a.mu.Unlock()
-	if len(pendingIntents) > 0 {
-		_ = a.processCleanupIntents(ctx, pendingIntents)
+	for _, q := range quarantinedIntents {
+		_ = store.UpdateCleanupIntent(ctx, q)
+	}
+	if len(ownedIntents) > 0 {
+		_ = a.processCleanupIntents(ctx, ownedIntents)
 	}
 	a.applyBandwidthLimits(a.prefs)
 	a.loadOrSeedStats(ctx, store)

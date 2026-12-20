@@ -482,6 +482,48 @@ func (r *pathRegistry) ConflictReason(jobID transfer.JobID) string {
 	return r.conflicts[jobID]
 }
 
+// RecordConflict quarantines jobID with an actionable conflict reason until resolved.
+func (r *pathRegistry) RecordConflict(jobID transfer.JobID, reason string) {
+	if r == nil || jobID == "" || reason == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.conflicts[jobID] = reason
+}
+
+// OwnerOf returns the job ID currently holding a target or part reservation for path, if any.
+func (r *pathRegistry) OwnerOf(path string) transfer.JobID {
+	if r == nil || path == "" {
+		return ""
+	}
+	res, err := resolvePathIdentity(path)
+	if err != nil || res.key == "" {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, owner := range r.partPaths {
+		existing := r.partInfos[k]
+		if existing.key == "" {
+			existing.key = k
+		}
+		if sameResolved(res, existing) {
+			return owner
+		}
+	}
+	for k, owner := range r.downloadTargets {
+		existing := r.targetInfos[k]
+		if existing.key == "" {
+			existing.key = k
+		}
+		if sameResolved(res, existing) {
+			return owner
+		}
+	}
+	return ""
+}
+
 // RecheckUpload verifies before opening that localPath is not blocked by a startup conflict
 // or a colliding download reservation.
 func (r *pathRegistry) RecheckUpload(jobID transfer.JobID, localPath string) error {
