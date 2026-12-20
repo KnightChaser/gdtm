@@ -945,4 +945,54 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByText("Added 2 file(s) to upload queue")).toBeTruthy());
     expect(enqueueUpload).toHaveBeenCalledTimes(2);
   });
+
+  it("prevents duplicate breadcrumbs on rapid folder clicks and ignores stale loadDrive responses", async () => {
+    let resolveFolderA!: (val: { entries: any[]; nextPageToken: string }) => void;
+    const folderAPromise = new Promise<{ entries: any[]; nextPageToken: string }>((resolve) => {
+      resolveFolderA = resolve;
+    });
+
+    const listDriveFolder = vi.fn().mockImplementation((id: string) => {
+      if (id === "fld-test") return folderAPromise;
+      return Promise.resolve({
+        entries: [
+          { id: "fld-test", name: "Test", mimeType: "application/vnd.google-apps.folder", sizeText: "—", isFolder: true, canDownload: false },
+          { id: "root-file", name: "root-only.txt", mimeType: "text/plain", sizeText: "10 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      });
+    });
+
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getAllByTitle("Test").length).toBeGreaterThan(0));
+
+    // Rapidly click Test row 3 times while fld-test is still loading.
+    const testRow = document.querySelector("tbody tr")!;
+    fireEvent.click(testRow);
+    fireEvent.click(testRow);
+    fireEvent.click(testRow);
+
+    expect(listDriveFolder.mock.calls.filter((c) => c[0] === "fld-test")).toHaveLength(1);
+    const breadcrumbButtons = Array.from(document.querySelectorAll(".breadcrumbs button")).map((b) => b.textContent);
+    expect(breadcrumbButtons).toEqual(["My Drive", "Test"]);
+
+    // Navigate back to My Drive before fld-test resolves; stale fld-test response must be ignored.
+    fireEvent.click(screen.getByRole("button", { name: "My Drive" }));
+    await waitFor(() => expect(screen.getByText("root-only.txt")).toBeTruthy());
+
+    resolveFolderA({
+      entries: [{ id: "stale-f", name: "stale-file.txt", mimeType: "text/plain", sizeText: "5 B", isFolder: false, canDownload: true }],
+      nextPageToken: ""
+    });
+    await Promise.resolve();
+    expect(screen.queryByText("stale-file.txt")).toBeNull();
+    expect(screen.getByText("root-only.txt")).toBeTruthy();
+  });
 });

@@ -61,6 +61,8 @@ export function App({ api = defaultBackend }: AppProps) {
   const [historyDir, setHistoryDir] = useState<HistoryDirectionFilter>("all");
   const [historyStatus, setHistoryStatus] = useState<HistoryStatusFilter>("all");
   const [historySort, setHistorySort] = useState<HistorySort>("newest");
+  const driveReqRef = useRef(0);
+  const [driveLoading, setDriveLoading] = useState(false);
   const [oauthJson, setOauthJson] = useState("");
   const [confirmClearData, setConfirmClearData] = useState(false);
   const [clearingData, setClearingData] = useState(false);
@@ -301,13 +303,16 @@ export function App({ api = defaultBackend }: AppProps) {
 
   const loadDrive = useCallback(
     async (folderID: string, fallbackToRoot = false) => {
-      const fetchAllDriveEntries = async (targetFolderID: string): Promise<RemoteEntry[]> => {
+      const reqId = ++driveReqRef.current;
+      setDriveLoading(true);
+      const fetchAllDriveEntries = async (targetFolderID: string): Promise<RemoteEntry[] | null> => {
         const MAX_DRIVE_PAGES = 50;
         const all: RemoteEntry[] = [];
         const seenTokens = new Set<string>();
         let pageToken = "";
         for (let page = 0; page < MAX_DRIVE_PAGES; page++) {
           const res = await api.listDriveFolder(targetFolderID, pageToken);
+          if (driveReqRef.current !== reqId) return null;
           all.push(...res.entries);
           const next = res.nextPageToken || "";
           if (!next || seenTokens.has(next)) {
@@ -320,21 +325,29 @@ export function App({ api = defaultBackend }: AppProps) {
       };
       try {
         const entries = await fetchAllDriveEntries(folderID);
+        if (entries === null || driveReqRef.current !== reqId) return;
         setDriveEntries(entries);
         setLoadError(null);
       } catch {
+        if (driveReqRef.current !== reqId) return;
         if (fallbackToRoot && folderID !== "root") {
           revertDestinationToRoot("Saved destination folder unavailable; reverted to My Drive.");
           try {
             const rootEntries = await fetchAllDriveEntries("root");
+            if (rootEntries === null || driveReqRef.current !== reqId) return;
             setDriveEntries(rootEntries);
             setLoadError(null);
             return;
           } catch {
+            if (driveReqRef.current !== reqId) return;
             // Fall through to actionError below.
           }
         }
         setActionError("Could not load this folder.");
+      } finally {
+        if (driveReqRef.current === reqId) {
+          setDriveLoading(false);
+        }
       }
     },
     [api, revertDestinationToRoot]
@@ -1061,9 +1074,14 @@ export function App({ api = defaultBackend }: AppProps) {
         <DriveBrowser
           breadcrumbs={breadcrumbs}
           entries={driveEntries}
+          loading={driveLoading}
           prefs={prefs}
           onNavigate={(next, id) => {
-            setBreadcrumbs(next);
+            const currentId = breadcrumbs[breadcrumbs.length - 1]?.id;
+            if (id === currentId && driveLoading) return;
+            const firstIdx = next.findIndex((b) => b.id === id);
+            const deduped = firstIdx >= 0 ? next.slice(0, firstIdx + 1) : next;
+            setBreadcrumbs(deduped);
             void loadDrive(id);
           }}
           onSetDestination={(cur, pathCrumbs) => {

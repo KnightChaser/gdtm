@@ -68,6 +68,7 @@ function formatShortDate(iso: string): string {
 interface Props {
   breadcrumbs: Breadcrumb[];
   entries: RemoteEntry[];
+  loading?: boolean;
   prefs?: Pick<Preferences, "unitSystem" | "sizeUnit" | "bytePrecision" | "localeGrouping">;
   onNavigate: (nextBreadcrumbs: Breadcrumb[], folderId: string) => void;
   onSetDestination: (folder: Breadcrumb, pathCrumbs?: Breadcrumb[]) => void;
@@ -84,6 +85,7 @@ interface Props {
 export function DriveBrowser({
   breadcrumbs,
   entries,
+  loading = false,
   prefs,
   onNavigate,
   onSetDestination,
@@ -238,6 +240,7 @@ export function DriveBrowser({
 
   const handleRowClick = (idx: number, entry: RemoteEntry, ev: React.MouseEvent) => {
     if (entry.isFolder) {
+      if (loading) return;
       onNavigate([...breadcrumbs, { id: entry.id, name: entry.name }], entry.id);
       return;
     }
@@ -294,6 +297,7 @@ export function DriveBrowser({
           ))}
         </div>
         <div className="card-actions-group">
+          {loading && <span className="settings-note" style={{ margin: 0 }}>Loading...</span>}
           {selectedEntries.length > 0 && (
             <>
               <button type="button" className="btn-primary" onClick={() => onDownloadBatch(selectedEntries)}>
@@ -356,6 +360,7 @@ export function DriveBrowser({
         <div
           ref={wrapRef}
           className="drive-table-wrap"
+          style={loading ? { opacity: 0.65 } : undefined}
           onContextMenu={(ev) => {
             ev.preventDefault();
             setContextMenu({
