@@ -550,6 +550,9 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 		return ErrInvalidTransition
 	}
 	m.barrier = true
+	// Register PauseAll's lifetime under m.mu before releasing the lock so Shutdown()
+	// can never race m.timers.Add(1) with m.timers.Wait() during caller-cancel handoff.
+	m.timers.Add(1)
 	releaseBarrier := func() {
 		m.mu.Lock()
 		m.barrier = false
@@ -560,6 +563,7 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 	defer func() {
 		if !handedOff {
 			releaseBarrier()
+			m.timers.Done()
 		}
 	}()
 
@@ -656,7 +660,6 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 			errs = append(errs, ctx.Err())
 			remaining := append([]*execution(nil), joinRuns[i:]...)
 			handedOff = true
-			m.timers.Add(1)
 			go func() {
 				defer m.timers.Done()
 				for _, rem := range remaining {

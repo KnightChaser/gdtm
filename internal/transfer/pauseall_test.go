@@ -311,3 +311,71 @@ func TestPauseAllPartialTransitionFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestPauseAllConcurrentShutdown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	for trial := 0; trial < 10; trial++ {
+		store := newPauseAllStore()
+		started := make(chan struct{})
+		cancelled := make(chan struct{})
+		releaseWorker := make(chan struct{})
+
+		m := NewPersistentManager(store, nil, func(ctx context.Context, j *Job, _ func(int64)) error {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			<-releaseWorker
+			return ctx.Err()
+		}, nil)
+
+		job := &Job{ID: "j-shut", Direction: DirectionUpload, TotalBytes: 100, ChunkSize: 100, State: StateQueued}
+		if err := m.EnqueueWithCommit(job, func() error { store.add(job); return nil }); err != nil {
+			t.Fatalf("EnqueueWithCommit() = %v", err)
+		}
+		<-started
+
+		callerCtx, callerCancel := context.WithCancel(ctx)
+		pauseDone := make(chan error, 1)
+		go func() {
+			pauseDone <- m.PauseAll(callerCtx, nil)
+		}()
+		<-cancelled
+
+		// Race caller cancellation + handoff directly against Shutdown().
+		shutdownDone := make(chan struct{})
+		go func() {
+			m.Shutdown()
+			close(shutdownDone)
+		}()
+		callerCancel()
+		if err := <-pauseDone; !errors.Is(err, context.Canceled) {
+			close(releaseWorker)
+			<-shutdownDone
+			t.Fatalf("trial %d: PauseAll() = %v, want context.Canceled", trial, err)
+		}
+
+		// Shutdown must NOT return prematurely while the worker is still blocked.
+		select {
+		case <-shutdownDone:
+			close(releaseWorker)
+			t.Fatalf("trial %d: Shutdown returned before blocked worker and handoff finished", trial)
+		case <-time.After(15 * time.Millisecond):
+		}
+
+		close(releaseWorker)
+		select {
+		case <-shutdownDone:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("trial %d: Shutdown hung waiting for handoff drainer", trial)
+		}
+
+		m.mu.Lock()
+		stuckBarrier := m.barrier
+		m.mu.Unlock()
+		if stuckBarrier {
+			t.Fatalf("trial %d: barrier remained stuck true after Shutdown", trial)
+		}
+	}
+}
