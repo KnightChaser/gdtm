@@ -72,7 +72,7 @@ export function App({ api = defaultBackend }: AppProps) {
     targetPath: string;
     renameValue: string;
   } | null>(null);
-  const [appVersion, setAppVersion] = useState("1.2.0");
+  const [appVersion, setAppVersion] = useState("1.3.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
   const [lifetimeStats, setLifetimeStats] = useState<LifetimeStats | null>(null);

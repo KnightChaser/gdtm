@@ -1,4 +1,4 @@
-# gdtm Roadmap (`v1.1.0` & `v1.2.0`)
+# gdtm Roadmap (`v1.1.0`, `v1.2.0` & `v1.3.0`)
 
 This document outlines the planned feature scope, technical design, and implementation order following the `v1.0.0` release.
 
@@ -61,7 +61,7 @@ All `v1.1.0` workstreams (plus pre-download filename conflict resolution) are co
 
 ---
 
-## `v1.2.0` — Bandwidth Control, Previews, Drive Explorer & Polish (Ready for Release)
+## `v1.2.0` — Bandwidth Control, Previews, Drive Explorer & Polish (Released)
 
 All `v1.2.0` items (1–4, 6–7) are complete:
 1. **Upload / Download Speed Throttle** (live global `BandwidthLimiter`, `Throttle` badge, `(max)` indicator).
@@ -73,7 +73,7 @@ All `v1.2.0` items (1–4, 6–7) are complete:
 
 ---
 
-## `v1.3.0` — Queue & Batch Transfer Management (Planned)
+## `v1.3.0` — Queue & Batch Transfer Management (Released)
 
 1. **Task Queue Summary & Pipeline Visualization:**
    - Live queue summary bar showing total queued/active file count, upload/download breakdown, and remaining bytes.
