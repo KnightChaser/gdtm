@@ -98,6 +98,14 @@ Runs `npm ci && npm run build`, compiles `build/bin/gdtm.exe` via `wails build -
 
 ---
 
+## Scope & Known Limitations
+
+- `gdtm` targets personal **My Drive** only; Google Workspace **Shared Drives** (Team Drives) are not supported.
+- Google-native documents (Docs, Sheets, Slides) and Google Drive shortcuts are not supported for direct binary transfer.
+- Recursive folder upload/download is not supported (select individual or multiple files).
+
+---
+
 ## Documentation
 
 - [User Guide (with Step-by-Step Google OAuth Setup)](docs/USER_GUIDE.md)
