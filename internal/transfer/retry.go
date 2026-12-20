@@ -26,14 +26,66 @@ func isDiskFull(err error) bool {
 	return errors.Is(err, syscall.ENOSPC) || nativeDiskFull(err)
 }
 
+// RetryPolicy configures per-request automatic transient retry bounds.
+type RetryPolicy struct {
+	MaxRetries int
+	BaseDelay  time.Duration
+	CapDelay   time.Duration
+}
+
+// DefaultRetryPolicy returns the default 3-retry, 1s base, 60s cap policy.
+func DefaultRetryPolicy() RetryPolicy {
+	return RetryPolicy{
+		MaxRetries: maxRequestRetries,
+		BaseDelay:  baseRetryDelay,
+		CapDelay:   maxRetryDelay,
+	}
+}
+
 // One refresh budget per worker run, shared by data, probes and metadata.
 type requestRetry struct {
 	store     stateWriter
 	id        JobID
 	client    any
 	refreshed bool
+	policy    RetryPolicy
+	policySet bool
+	cooldown  *CooldownGate
+	budget    *RequestBudget
 	sleep     func(context.Context, time.Duration) error
 	randFloat func() float64
+}
+
+func (r *requestRetry) effectivePolicy() RetryPolicy {
+	if !r.policySet && r.policy.BaseDelay == 0 && r.policy.CapDelay == 0 {
+		return DefaultRetryPolicy()
+	}
+	p := r.policy
+	if p.BaseDelay <= 0 {
+		p.BaseDelay = baseRetryDelay
+	}
+	if p.CapDelay < p.BaseDelay {
+		p.CapDelay = max(p.BaseDelay, maxRetryDelay)
+	}
+	if p.MaxRetries < 0 {
+		p.MaxRetries = 0
+	}
+	return p
+}
+
+func (r *requestRetry) beforeRequest(ctx context.Context, cost int) error {
+	p := r.effectivePolicy()
+	if r.cooldown != nil {
+		if err := r.cooldown.Wait(ctx, p.BaseDelay); err != nil {
+			return err
+		}
+	}
+	if r.budget != nil && cost > 0 {
+		if err := r.budget.Acquire(ctx, cost); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *requestRetry) wait(ctx context.Context, phase State, attempt int, err error) error {
@@ -51,8 +103,20 @@ func (r *requestRetry) wait(ctx context.Context, phase State, attempt int, err e
 	if !errors.Is(err, drive.ErrTransient) && !errors.Is(err, drive.ErrRateLimit) && !errors.Is(err, drive.ErrShortRead) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return err
 	}
-	// Three retries per request. A longer server delay requires manual resume.
-	if attempt >= maxRequestRetries {
+	p := r.effectivePolicy()
+	var status *drive.RequestError
+	hasStatus := errors.As(err, &status)
+	if errors.Is(err, drive.ErrRateLimit) && r.cooldown != nil {
+		cd := p.BaseDelay
+		if hasStatus && status.RetryAfter > cd {
+			cd = status.RetryAfter
+		}
+		r.cooldown.RecordRateLimit(cd)
+	}
+	if hasStatus && status.RetryAfter > p.CapDelay {
+		return err
+	}
+	if attempt >= p.MaxRetries {
 		return err
 	}
 	randFn := r.randFloat
@@ -64,12 +128,8 @@ func (r *requestRetry) wait(ctx context.Context, phase State, attempt int, err e
 		sleepFn = contextSleep
 	}
 
-	delay := backoffDelay(attempt, randFn)
-	var status *drive.RequestError
-	if errors.As(err, &status) {
-		if status.RetryAfter > maxRetryDelay {
-			return err
-		}
+	delay := backoffDelay(attempt, p.BaseDelay, p.CapDelay, randFn)
+	if hasStatus {
 		delay = max(delay, status.RetryAfter)
 	}
 	if e := r.store.UpdateJobState(ctx, r.id, StateRetryWaiting, "", ""); e != nil {
@@ -83,7 +143,15 @@ func (r *requestRetry) wait(ctx context.Context, phase State, attempt int, err e
 
 // Only reads and session probes can be replayed directly.
 func retryRead[T any](ctx context.Context, r *requestRetry, phase State, read func() (T, error)) (T, error) {
+	return retryReadCost(ctx, r, phase, 0, read)
+}
+
+func retryReadCost[T any](ctx context.Context, r *requestRetry, phase State, cost int, read func() (T, error)) (T, error) {
 	for attempt := 0; ; attempt++ {
+		if err := r.beforeRequest(ctx, cost); err != nil {
+			var zero T
+			return zero, err
+		}
 		value, err := read()
 		if err == nil {
 			return value, nil
@@ -118,11 +186,17 @@ func (r *requestRetry) fail(ctx context.Context, err error) error {
 	return errors.Join(err, r.store.UpdateJobState(ctx, r.id, state, category, message))
 }
 
-func backoffDelay(attempt int, randFn func() float64) time.Duration {
+func backoffDelay(attempt int, baseDelay, capDelay time.Duration, randFn func() float64) time.Duration {
+	if baseDelay <= 0 {
+		baseDelay = baseRetryDelay
+	}
+	if capDelay < baseDelay {
+		capDelay = max(baseDelay, maxRetryDelay)
+	}
 	exp := math.Pow(2, float64(attempt))
-	ceiling := time.Duration(float64(baseRetryDelay) * exp)
-	if ceiling > maxRetryDelay || ceiling <= 0 {
-		ceiling = maxRetryDelay
+	ceiling := time.Duration(float64(baseDelay) * exp)
+	if ceiling > capDelay || ceiling <= 0 {
+		ceiling = capDelay
 	}
 	jitter := randFn()
 	if jitter < 0 {

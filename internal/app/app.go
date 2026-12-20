@@ -58,6 +58,8 @@ type App struct {
 	protector platform.SecretProtector
 	authSvc   *auth.Service
 	driveCli  *drive.Client
+	cooldown  *transfer.CooldownGate
+	reqBudget *transfer.RequestBudget
 	onQueueComplete func(title string, playSound bool)
 	manager   *transfer.Manager
 	prefs          metrics.Preferences
@@ -123,6 +125,8 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.authSvc = auth.NewService(store, a.protector)
 	a.driveCli = drive.NewClient(a.authSvc)
 	a.downloadClient = a.driveCli
+	a.cooldown = transfer.NewCooldownGate()
+	a.reqBudget = transfer.NewRequestBudget(transfer.DefaultRequestBudgetUnits, transfer.RequestBudgetWindow)
 	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {
 		loaded := metrics.DefaultPreferences()
 		if json.Unmarshal([]byte(raw), &loaded) == nil && loaded.Validate() == nil {

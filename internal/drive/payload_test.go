@@ -151,3 +151,49 @@ func TestUploadScaledIdleTimeout(t *testing.T) {
 		t.Fatalf("continuous PUT failed, result=%+v err=%v", result, err)
 	}
 }
+
+func TestResponseErrorRetryAfterAnd403Reasons(t *testing.T) {
+	makeResp := func(status int, retryAfter, body string) *http.Response {
+		h := http.Header{}
+		if retryAfter != "" {
+			h.Set("Retry-After", retryAfter)
+		}
+		return &http.Response{
+			StatusCode: status,
+			Header:     h,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+
+	// Seconds Retry-After
+	var reqErr *RequestError
+	err := responseError(makeResp(429, "12", ""))
+	if !errors.As(err, &reqErr) || !errors.Is(err, ErrRateLimit) || reqErr.RetryAfter != 12*time.Second {
+		t.Fatalf("429 seconds: %v (%+v)", err, reqErr)
+	}
+
+	// Future HTTP-Date Retry-After
+	future := time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)
+	err = responseError(makeResp(503, future, ""))
+	if !errors.As(err, &reqErr) || !errors.Is(err, ErrTransient) || reqErr.RetryAfter <= 0 {
+		t.Fatalf("503 future date: %v (%+v)", err, reqErr)
+	}
+
+	// Past HTTP-Date Retry-After ignored (<= 0)
+	past := time.Now().Add(-30 * time.Second).UTC().Format(http.TimeFormat)
+	err = responseError(makeResp(503, past, ""))
+	if !errors.As(err, &reqErr) || reqErr.RetryAfter != 0 {
+		t.Fatalf("503 past date: RetryAfter=%v, want 0", reqErr.RetryAfter)
+	}
+
+	// 403 reasons
+	if err := responseError(makeResp(403, "", `{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}`)); !errors.Is(err, ErrRateLimit) {
+		t.Fatalf("403 rateLimitExceeded = %v", err)
+	}
+	if err := responseError(makeResp(403, "", `{"error":{"errors":[{"reason":"storageQuotaExceeded"}]}}`)); !errors.Is(err, ErrQuota) {
+		t.Fatalf("403 storageQuotaExceeded = %v", err)
+	}
+	if err := responseError(makeResp(403, "", `{"error":{"errors":[{"reason":"insufficientPermissions"}]}}`)); !errors.Is(err, ErrPermission) {
+		t.Fatalf("403 insufficientPermissions = %v", err)
+	}
+}

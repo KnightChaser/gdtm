@@ -63,7 +63,9 @@ func responseError(resp *http.Response) error {
 	if seconds, err := strconv.ParseUint(hint, 10, 64); err == nil {
 		e.RetryAfter = time.Duration(min(seconds, 86400)) * time.Second
 	} else if date, err := http.ParseTime(hint); err == nil {
-		e.RetryAfter = time.Until(date)
+		if d := time.Until(date); d > 0 {
+			e.RetryAfter = min(d, 24*time.Hour)
+		}
 	}
 	return e
 }

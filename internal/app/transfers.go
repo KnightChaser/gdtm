@@ -491,6 +491,17 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 		}
 		return err
 	}
+	a.mu.Lock()
+	prefs := a.prefs
+	cooldown := a.cooldown
+	budget := a.reqBudget
+	a.mu.Unlock()
+	retryPolicy := transfer.RetryPolicy{
+		MaxRetries: prefs.MaxRequestRetries,
+		BaseDelay:  time.Duration(prefs.RetryBaseSeconds) * time.Second,
+		CapDelay:   time.Duration(prefs.RetryCapSeconds) * time.Second,
+	}
+
 	if job.Direction == transfer.DirectionUpload {
 		f, err := os.Open(job.LocalPath)
 		if err != nil {
@@ -503,11 +514,17 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 		}
 		up := transfer.NewUploader(store, a.driveCli, a.protector)
 		up.SetBandwidthLimiter(a.uploadLimiter)
+		up.SetRetryPolicy(retryPolicy)
+		up.SetCooldownGate(cooldown)
+		up.SetRequestBudget(budget)
 		_, err = up.RunUpload(ctx, job.ID, fileSource{f: f, size: info.Size(), initial: info, queued: job.LocalFileIdentity})
 		return errors.Join(err, store.checkpointErr)
 	}
 	dl := transfer.NewDownloader(store, a.downloadClient)
 	dl.SetBandwidthLimiter(a.downloadLimiter)
+	dl.SetRetryPolicy(retryPolicy)
+	dl.SetCooldownGate(cooldown)
+	dl.SetRequestBudget(budget)
 	a.mu.Lock()
 	allowReplace := a.replaceJobs[job.ID]
 	a.mu.Unlock()

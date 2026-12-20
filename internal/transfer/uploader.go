@@ -46,6 +46,10 @@ type Uploader struct {
 	drive         UploadDriveClient
 	protector     platform.SecretProtector
 	limiter       *BandwidthLimiter
+	retryPolicy   RetryPolicy
+	retrySet      bool
+	cooldown      *CooldownGate
+	budget        *RequestBudget
 	maxNoProgress int
 	now           func() time.Time
 }
@@ -53,6 +57,22 @@ type Uploader struct {
 // SetBandwidthLimiter attaches a dynamic rate limiter to network chunk uploads.
 func (u *Uploader) SetBandwidthLimiter(l *BandwidthLimiter) {
 	u.limiter = l
+}
+
+// SetRetryPolicy configures per-execution transient retry bounds.
+func (u *Uploader) SetRetryPolicy(p RetryPolicy) {
+	u.retryPolicy = p
+	u.retrySet = true
+}
+
+// SetCooldownGate attaches a shared rate-limit cooldown gate.
+func (u *Uploader) SetCooldownGate(g *CooldownGate) {
+	u.cooldown = g
+}
+
+// SetRequestBudget attaches a shared rolling-window request budget.
+func (u *Uploader) SetRequestBudget(b *RequestBudget) {
+	u.budget = b
 }
 func NewUploader(store UploadStore, driveClient UploadDriveClient, protector platform.SecretProtector) *Uploader {
 	return &Uploader{
@@ -83,10 +103,18 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 	}
 
 	// Step 1: Ensure pre-generated Drive file ID is durably saved before create.
-	retry := &requestRetry{store: u.store, client: u.drive, id: id}
+	retry := &requestRetry{
+		store:     u.store,
+		client:    u.drive,
+		id:        id,
+		policy:    u.retryPolicy,
+		policySet: u.retrySet,
+		cooldown:  u.cooldown,
+		budget:    u.budget,
+	}
 	fileID := job.RemoteFileID
 	if fileID == "" {
-		fileID, err = retryRead(ctx, retry, StatePreparing, func() (string, error) { return u.drive.GenerateID(ctx) })
+		fileID, err = retryReadCost(ctx, retry, StatePreparing, CostMetadata, func() (string, error) { return u.drive.GenerateID(ctx) })
 		if err != nil {
 			return nil, retry.fail(ctx, err)
 		}

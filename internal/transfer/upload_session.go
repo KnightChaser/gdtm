@@ -28,6 +28,9 @@ func (r *uploadRun) create(ctx context.Context, checkID bool) (*drive.RemoteEntr
 				return entry, err
 			}
 		}
+		if err := r.retry.beforeRequest(ctx, CostCreate); err != nil {
+			return nil, err
+		}
 		var entry *drive.RemoteEntry
 		var err error
 		if r.req.TotalBytes == 0 {
@@ -49,13 +52,13 @@ func (r *uploadRun) create(ctx context.Context, checkID bool) (*drive.RemoteEntr
 }
 
 func (r *uploadRun) probe(ctx context.Context, phase State) (drive.ChunkResult, error) {
-	return retryRead(ctx, r.retry, phase, func() (drive.ChunkResult, error) {
+	return retryReadCost(ctx, r.retry, phase, CostPutOrProbe, func() (drive.ChunkResult, error) {
 		return r.drive.ProbeUploadSession(ctx, r.uri, r.req.TotalBytes)
 	})
 }
 
 func (r *uploadRun) lookup(ctx context.Context, phase State) (*drive.RemoteEntry, error) {
-	return retryRead(ctx, r.retry, phase, func() (*drive.RemoteEntry, error) {
+	return retryReadCost(ctx, r.retry, phase, CostMetadata, func() (*drive.RemoteEntry, error) {
 		return r.drive.GetFileMetadata(ctx, r.req.FileID)
 	})
 }
@@ -94,19 +97,26 @@ func (r *uploadRun) send(ctx context.Context, job *Job, src UploadSource) (*driv
 	offset, total := job.ConfirmedOffset, job.TotalBytes
 	highWater := offset
 	stalled := 0
+	putRetries := 0
 	for offset < total {
 		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := r.retry.beforeRequest(ctx, CostPutOrProbe); err != nil {
 			return nil, err
 		}
 		length := min(job.ChunkSize, total-offset)
 		result, err := r.put(ctx, src, offset, length)
 		if err != nil {
 			// Never repeat a PUT until the same session confirms its prefix.
-			if err = r.retry.wait(ctx, StateTransferring, stalled, err); err != nil {
+			if err = r.retry.wait(ctx, StateTransferring, putRetries, err); err != nil {
 				if offset+length == total || errors.Is(err, drive.ErrSessionExpired) {
 					return r.resolve(ctx, StateTransferring, result, err)
 				}
 				return nil, r.retry.fail(ctx, err)
+			}
+			if !errors.Is(err, drive.ErrUnauthorized) {
+				putRetries++
 			}
 			result, err = r.probe(ctx, StateTransferring)
 		} else if !result.Completed && result.ConfirmedBytes < offset {
@@ -129,6 +139,7 @@ func (r *uploadRun) send(ctx context.Context, job *Job, src UploadSource) (*driv
 		if next > highWater {
 			highWater = next
 			stalled = 0
+			putRetries = 0
 		} else if next <= offset {
 			stalled++
 		}

@@ -28,15 +28,35 @@ type DownloadDriveClient interface {
 
 // Downloader executes the §5.3 resumable download protocol for a single job.
 type Downloader struct {
-	store   DownloadStore
-	drive   DownloadDriveClient
-	limiter *BandwidthLimiter
-	now     func() time.Time
+	store       DownloadStore
+	drive       DownloadDriveClient
+	limiter     *BandwidthLimiter
+	retryPolicy RetryPolicy
+	retrySet    bool
+	cooldown    *CooldownGate
+	budget      *RequestBudget
+	now         func() time.Time
 }
 
 // SetBandwidthLimiter attaches a dynamic rate limiter to network range downloads.
 func (d *Downloader) SetBandwidthLimiter(l *BandwidthLimiter) {
 	d.limiter = l
+}
+
+// SetRetryPolicy configures per-execution transient retry bounds.
+func (d *Downloader) SetRetryPolicy(p RetryPolicy) {
+	d.retryPolicy = p
+	d.retrySet = true
+}
+
+// SetCooldownGate attaches a shared rate-limit cooldown gate.
+func (d *Downloader) SetCooldownGate(g *CooldownGate) {
+	d.cooldown = g
+}
+
+// SetRequestBudget attaches a shared rolling-window request budget.
+func (d *Downloader) SetRequestBudget(b *RequestBudget) {
+	d.budget = b
 }
 
 // NewDownloader creates a Downloader wired to store and driveClient.
@@ -60,9 +80,17 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if err = d.store.UpdateJobState(ctx, id, StatePreparing, "", ""); err != nil {
 		return err
 	}
-	retry := &requestRetry{store: d.store, id: id, client: d.drive}
+	retry := &requestRetry{
+		store:     d.store,
+		id:        id,
+		client:    d.drive,
+		policy:    d.retryPolicy,
+		policySet: d.retrySet,
+		cooldown:  d.cooldown,
+		budget:    d.budget,
+	}
 	metadata := func() (*drive.RemoteEntry, error) { return d.drive.GetFileMetadata(ctx, j.RemoteFileID) }
-	meta, err := retryRead(ctx, retry, StatePreparing, metadata)
+	meta, err := retryReadCost(ctx, retry, StatePreparing, CostMetadata, metadata)
 	if err != nil {
 		return retry.fail(ctx, err)
 	}
@@ -209,7 +237,7 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 			end = job.TotalBytes - 1
 		}
 
-		n, err := retryRead(ctx, retry, StateTransferring, func() (int64, error) {
+		n, err := retryReadCost(ctx, retry, StateTransferring, CostMedia, func() (int64, error) {
 			if _, err := f.Seek(offset, io.SeekStart); err != nil {
 				return 0, err
 			}
