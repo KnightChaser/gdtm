@@ -1,8 +1,46 @@
-# gdtm — Google Drive Transfer Manager
-
-`gdtm` is a standalone Windows 11 x64 desktop application for **reliable, resumable, checksum-verified large-file transfers** between a local Windows filesystem and Google Drive. Built with **Go**, **Wails v2**, **React**, **TypeScript**, **Vite**, and **SQLite (WAL)**.
+<div align="center">
+  <img src="build/appicon.png" alt="gdtm logo" width="96" />
+  <h1>gdtm — Google Drive Transfer Manager</h1>
+  <p>
+    A standalone Windows 11 x64 desktop application for <strong>reliable, resumable, checksum-verified large-file transfers</strong> between your local filesystem and Google Drive.
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/go-%2300ADD8.svg?style=for-the-badge&logo=go&logoColor=white" alt="Go" />
+    <img src="https://img.shields.io/badge/Wails-red?style=for-the-badge&logo=wails&logoColor=white" alt="Wails" />
+    <img src="https://img.shields.io/badge/react-%2320232a.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB" alt="React" />
+    <img src="https://img.shields.io/badge/typescript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+    <img src="https://img.shields.io/badge/vite-%23646CFF.svg?style=for-the-badge&logo=vite&logoColor=white" alt="Vite" />
+    <img src="https://img.shields.io/badge/sqlite-%2307405e.svg?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
+    <img src="https://img.shields.io/badge/Google%20Drive-4285F4?style=for-the-badge&logo=googledrive&logoColor=white" alt="Google Drive" />
+    <img src="https://img.shields.io/badge/Windows%2011-%230079d5.svg?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 11" />
+  </p>
+</div>
 
 Verified in real-world usage with multi-day, multi-reboot **273+ GiB** Google Drive uploads and full streaming SHA-256 verification.
+
+---
+
+## Showcase
+
+| Live Transfer & Chunk Telemetry | Source SHA-256 Fingerprinting |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/transfer-live.jpg" alt="Live transfer telemetry" width="440" /> | <img src="docs/assets/screenshots/hashing-progress.jpg" alt="SHA-256 hashing progress" width="440" /> |
+| *Dual progress bar, buffered chunk activity, live ETA & speed* | *Real-time streaming SHA-256 scan with throughput & ETA* |
+
+| Dedicated Queue Tab & FIFO Pipeline | Google Drive Explorer |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/queue-pipeline.jpg" alt="Queue FIFO pipeline" width="440" /> | <img src="docs/assets/screenshots/drive-explorer.jpg" alt="Google Drive Explorer" width="440" /> |
+| *Live FIFO pipeline, queue progress & safe `Queued`/`Paused` reordering* | *In-folder search, sorting, on-demand preview & batch download* |
+
+| History & Lifetime Statistics | Transfer Details & Checksums |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/history-stats.jpg" alt="History and lifetime stats" width="440" /> | <img src="docs/assets/screenshots/transfer-details.jpg" alt="Transfer details modal" width="440" /> |
+| *Lifetime totals, filters, Unicode sort & SHA-256 verification status* | *Exact byte counts, timestamps & one-click copyable SHA-256 hashes* |
+
+| Global Speed Graph | Windows System Tray |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/speed-graph.jpg" alt="Global speed graph" width="440" /> | <img src="docs/assets/screenshots/system-tray.jpg" alt="Windows system tray" width="440" /> |
+| *qBittorrent-style upload/download graph (`1m`–`3h`)* | *Minimize-to-tray background transfers with live progress tooltip* |
 
 ---
 
@@ -27,8 +65,10 @@ Verified in real-world usage with multi-day, multi-reboot **273+ GiB** Google Dr
   - Right-click context menu (`New folder`, `Rename`, `Move to trash`, `Set as Upload Destination`, `Download`, `Preview`, `Open in Google Drive`).
   - Persists your chosen upload destination across restarts (with automatic fallback to `My Drive` if removed).
 - **History, Lifetime Stats & Desktop Safety:**
-  - Paginated `History` tab with keyword search, Direction/Status filters, Unicode sorting, copyable `Details` modal, and persistent **Lifetime Statistics**.
-  - Windows system tray hide-on-close (`X` minimizes to tray; `Quit` in tray exits), single-instance guard, DPAPI-encrypted OAuth tokens, pre-download free space & FAT32 4 GiB checks, filename conflict modal (`Rename` / `Replace` / `Cancel`), and manual GitHub Release update check.
+  - Paginated `History`, `Transfers`, `Queue`, and `Google Drive` views with a shared `PaginationBar` (including direct page jump).
+  - Dedicated `Queue` tab with live FIFO pipeline visualization, global `Pause all` / `Resume all`, single-transaction bulk `Cancel` / `Remove` / `Clear queue` (paused-only safety gate), safe `Queued`/`Paused` reordering, and queue completion notifications (taskbar flash, toast, optional chime).
+  - `History` tab with keyword search, Direction/Status filters, Unicode sorting, copyable `Details` modal, and persistent **Lifetime Statistics**.
+  - Windows system tray hide-on-close (`X` minimizes to tray; `Quit` in tray exits), single-instance guard, DPAPI-encrypted OAuth tokens, pre-download free space & FAT32 4 GiB checks, configurable batch download conflict policy (`Auto-rename` / `Skip` / `Replace`), and manual GitHub Release update check.
 
 ---
 
