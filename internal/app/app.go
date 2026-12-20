@@ -71,7 +71,9 @@ type App struct {
 	stats            persistedStats
 	countedCompleted map[transfer.JobID]bool
 	replaceJobs      map[transfer.JobID]bool
-	initErr          string
+	initErr             string
+	pendingCleanupCount int
+	pendingCleanupErr   string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
 	downloadClient  transfer.DownloadDriveClient
@@ -172,8 +174,25 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	for _, q := range quarantinedIntents {
 		_ = store.UpdateCleanupIntent(ctx, q)
 	}
+	var replayErr error
 	if len(ownedIntents) > 0 {
-		_ = a.processCleanupIntents(ctx, ownedIntents)
+		replayErr = a.processCleanupIntents(ctx, ownedIntents)
+	}
+	if remaining, listErr := store.ListCleanupIntents(ctx); listErr == nil && len(remaining) > 0 {
+		a.mu.Lock()
+		a.pendingCleanupCount = len(remaining)
+		if replayErr != nil {
+			a.pendingCleanupErr = "pending cleanup recovery required"
+		} else {
+			a.pendingCleanupErr = "pending cleanup items require resolution"
+		}
+		a.mu.Unlock()
+		log.Printf("Startup cleanup recovery: %d pending item(s) remain unresolved", len(remaining))
+	} else if replayErr != nil {
+		a.mu.Lock()
+		a.pendingCleanupErr = "startup cleanup replay reported an error"
+		a.mu.Unlock()
+		log.Printf("Startup cleanup recovery reported an error")
 	}
 	a.applyBandwidthLimits(a.prefs)
 	a.loadOrSeedStats(ctx, store)
@@ -475,6 +494,13 @@ func (a *App) ClearLocalData() error {
 			transfer.StateRetryWaiting, transfer.StateVerifying, transfer.StatePausing, transfer.StateCancelling:
 			return errors.New("pause or cancel active transfers before clearing local data")
 		}
+	}
+	intents, err := store.ListCleanupIntents(context.Background())
+	if err != nil {
+		return err
+	}
+	if len(intents) > 0 {
+		return errors.New("unresolved cleanup recovery items exist; resolve them before clearing local data")
 	}
 
 	a.mu.Lock()

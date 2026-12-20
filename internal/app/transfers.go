@@ -570,10 +570,11 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 		}
 
 		if len(remaining.EncryptedSessionURI) > 0 {
-			rawURI, err := a.protector.Unprotect(remaining.EncryptedSessionURI)
-			if err != nil {
+			if a.driveCli == nil {
+				itemErrs = append(itemErrs, errors.New("remote cleanup client unavailable"))
+			} else if rawURI, err := a.protector.Unprotect(remaining.EncryptedSessionURI); err != nil {
 				itemErrs = append(itemErrs, errors.New("session cleanup unavailable"))
-			} else if a.driveCli != nil {
+			} else {
 				abortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				abortErr := a.driveCli.AbortUploadSession(abortCtx, string(rawURI))
 				cancel()
@@ -582,20 +583,20 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 				} else {
 					remaining.EncryptedSessionURI = nil
 				}
-			} else {
-				remaining.EncryptedSessionURI = nil
 			}
 		}
 
 		if len(itemErrs) > 0 {
 			joined := errors.Join(itemErrs...)
 			remaining.LastError = joined.Error()
-			_ = a.store.UpdateCleanupIntent(ctx, remaining)
+			if updErr := a.store.UpdateCleanupIntent(ctx, remaining); updErr != nil {
+				joined = errors.Join(joined, fmt.Errorf("persist pending cleanup: %w", updErr))
+			}
 			errs = append(errs, fmt.Errorf("job %s: %w", in.JobID, joined))
 			continue
 		}
 		if err := a.store.DeleteCleanupIntent(ctx, in.JobID); err != nil {
-			errs = append(errs, fmt.Errorf("job %s: %w", in.JobID, err))
+			errs = append(errs, fmt.Errorf("job %s: acknowledge cleanup: %w", in.JobID, err))
 			continue
 		}
 		a.paths.Release(in.JobID)

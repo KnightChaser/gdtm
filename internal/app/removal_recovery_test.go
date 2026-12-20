@@ -618,3 +618,127 @@ func TestCleanupReservationConflictOnStartup(t *testing.T) {
 		Shutdown(ax, ctx)
 	}
 }
+
+func TestCleanupIntentUpdateFailure(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "intent_update_fail.db")
+	dlDir := filepath.Join(dir, "downloads")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := NewApp()
+	a.ctx = ctx
+	a.emit = func(context.Context, string, ...any) {}
+	a.protector = testSecrets{}
+	if err := a.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath() = %v", err)
+	}
+
+	encURI, err := a.protector.Protect([]byte("https://example.invalid/upload/secret-session-uri"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unavailable driveCli must preserve EncryptedSessionURI and return error.
+	if err := a.store.CommitRemovalWithIntents(ctx, nil, []checkpoint.CleanupIntent{
+		{JobID: "j-nil-cli", EncryptedSessionURI: encURI, PartSize: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	origCli := a.driveCli
+	a.driveCli = nil
+	intents, _ := a.store.ListCleanupIntents(ctx)
+	if err := a.processCleanupIntents(ctx, intents); err == nil {
+		t.Fatal("processCleanupIntents(nil driveCli) = nil, want error")
+	}
+	afterNil, _ := a.store.ListCleanupIntents(ctx)
+	if len(afterNil) != 1 || len(afterNil[0].EncryptedSessionURI) == 0 {
+		t.Fatalf("EncryptedSessionURI must be preserved when driveCli is nil: %+v", afterNil)
+	}
+
+	// ClearLocalData must be blocked while unresolved cleanup intents exist.
+	if err := a.ClearLocalData(); err == nil {
+		t.Fatal("ClearLocalData() with pending cleanup intents = nil, want error")
+	}
+
+	// 2. Failed UpdateCleanupIntent must be propagated along with remote abort error.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failSrv.Close()
+	a.driveCli = origCli
+	a.driveCli.BaseURL = failSrv.URL
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `CREATE TRIGGER fail_intent_update BEFORE UPDATE ON cleanup_intents BEGIN SELECT RAISE(ABORT, 'injected update fail'); END;`); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	updErr := a.processCleanupIntents(ctx, afterNil)
+	_, _ = rawDB.ExecContext(ctx, `DROP TRIGGER fail_intent_update;`)
+	if updErr == nil {
+		_ = rawDB.Close()
+		t.Fatal("expected joined remote abort + update persistence error")
+	}
+	_ = a.store.DeleteCleanupIntent(ctx, "j-nil-cli")
+
+	// 3. Failed DeleteCleanupIntent after successful file deletion must retain ownership & replay safely on restart.
+	partPath := platform.PartFilePath(filepath.Join(dlDir, "ack.bin"), "j-ack")
+	if err := os.WriteFile(partPath, []byte("ack-data"), 0o600); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	partInfo, _ := os.Stat(partPath)
+	partID, err := platform.StablePathIdentity(partPath)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := a.paths.ReserveDownload("j-ack", "", partPath); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := a.store.CommitRemovalWithIntents(ctx, nil, []checkpoint.CleanupIntent{
+		{JobID: "j-ack", PartPath: partPath, PartIdentity: partID, PartSize: partInfo.Size(), PartModTime: partInfo.ModTime().UTC().UnixNano()},
+	}); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `CREATE TRIGGER fail_intent_delete BEFORE DELETE ON cleanup_intents BEGIN SELECT RAISE(ABORT, 'injected delete fail'); END;`); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	ackIntents, _ := a.store.ListCleanupIntents(ctx)
+	delErr := a.processCleanupIntents(ctx, ackIntents)
+	_, _ = rawDB.ExecContext(ctx, `DROP TRIGGER fail_intent_delete;`)
+	_ = rawDB.Close()
+	if delErr == nil {
+		t.Fatal("expected error when DeleteCleanupIntent fails")
+	}
+	if _, err := os.Stat(partPath); !os.IsNotExist(err) {
+		t.Fatalf("part file should already be deleted: err=%v", err)
+	}
+	if !a.paths.IsTargetReserved(partPath) {
+		t.Fatal("path ownership must remain held until DeleteCleanupIntent succeeds")
+	}
+	Shutdown(a, ctx)
+
+	// Restart: replaying j-ack after file deletion must succeed idempotently and clear the intent.
+	a2 := NewApp()
+	a2.ctx = ctx
+	a2.emit = func(context.Context, string, ...any) {}
+	a2.protector = testSecrets{}
+	if err := a2.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath(2) = %v", err)
+	}
+	defer Shutdown(a2, ctx)
+	rem, err := a2.store.ListCleanupIntents(ctx)
+	if err != nil || len(rem) != 0 {
+		t.Fatalf("remaining intents after restart replay = %+v (err=%v), want 0", rem, err)
+	}
+}
