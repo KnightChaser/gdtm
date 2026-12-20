@@ -35,9 +35,10 @@ type Downloader struct {
 	retrySet    bool
 	cooldown    *CooldownGate
 	budget      *RequestBudget
-	now         func() time.Time
-	preFinalize func(partPath, targetPath string) error
-	onPartOpen  func(partPath string, info os.FileInfo) error
+	now            func() time.Time
+	preFinalize    func(partPath, targetPath string) error
+	onPartOpen     func(partPath string, info os.FileInfo) error
+	stableIdentity func(*os.File) (string, error)
 }
 
 // SetBandwidthLimiter attaches a dynamic rate limiter to network range downloads.
@@ -215,11 +216,7 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 	if fresh {
 		f, err = os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if errors.Is(err, os.ErrExist) {
-			if existing, statErr := os.Lstat(partPath); statErr == nil && existing.Mode().IsRegular() && existing.Size() == 0 {
-				f, err = os.OpenFile(partPath, os.O_RDWR, 0600)
-			} else {
-				return mismatch(ctx, d.store, job, "local_corrupt", "Unexpected existing partial file")
-			}
+			return mismatch(ctx, d.store, job, "local_corrupt", "Unexpected existing partial file")
 		}
 	} else {
 		f, err = os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
@@ -238,20 +235,26 @@ func (d *Downloader) receive(ctx context.Context, job *Job, partPath string, ret
 	if target, err := os.Stat(job.LocalPath); err == nil && os.SameFile(stat, target) {
 		return mismatch(ctx, d.store, job, "target_exists", "Partial file aliases the destination")
 	}
+	idFn := d.stableIdentity
+	if idFn == nil {
+		idFn = platform.StableFileIdentity
+	}
+	fileID, idErr := idFn(f)
+	if idErr != nil || fileID == "" {
+		return mismatch(ctx, d.store, job, "local_corrupt", "Cannot verify partial file identity")
+	}
+	if job.LocalFileIdentity != "" && job.LocalFileIdentity != fileID {
+		return mismatch(ctx, d.store, job, "local_corrupt", "Partial file identity changed")
+	}
 	if d.onPartOpen != nil {
 		if err := d.onPartOpen(partPath, stat); err != nil {
 			return mismatch(ctx, d.store, job, "path_conflict", err.Error())
 		}
 	}
-	if fileID, idErr := platform.StableFileIdentity(f); idErr == nil && fileID != "" {
-		if job.LocalFileIdentity != "" && job.LocalFileIdentity != fileID {
-			return mismatch(ctx, d.store, job, "local_corrupt", "Partial file identity changed")
-		}
-		if job.LocalFileIdentity == "" {
-			job.LocalFileIdentity = fileID
-			if err := d.store.SaveEvidence(ctx, job); err != nil {
-				return err
-			}
+	if job.LocalFileIdentity == "" {
+		job.LocalFileIdentity = fileID
+		if err := d.store.SaveEvidence(ctx, job); err != nil {
+			return err
 		}
 	}
 	offset := job.ConfirmedOffset
