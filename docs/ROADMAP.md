@@ -83,3 +83,13 @@ All `v1.2.0` items (1–4, 6–7) are complete:
 3. **Queue Reordering & Batch Download Conflict Policy:**
    - `Move Up` / `Move Down` controls for `Queued` jobs.
    - Configurable conflict policy for batch downloads (`Auto-rename` / `Skip` / `Replace`).
+
+---
+
+## `v1.4.0` — Bounded Parallel Transfers for Small Files (Implemented, Pending Release)
+
+1. **Preferences & Compatibility:** `maxConcurrentFiles` (1–16, default 4), `parallelFileMaxMiB` (1–64, default 4), `maxRequestRetries` (0–8, default 3), `retryBaseSeconds` (1–10, default 1), `retryCapSeconds` (1–300, default 60).
+2. **Retry Policy, Shared Cooldown & Request Budget:** Configurable full-jitter backoff, `Retry-After` (seconds + HTTP-date), shared monotonic `CooldownGate`, rolling 60s `RequestBudget` (227,500 units/min), and separate PUT retry vs. stalled counters.
+3. **Generation-Scoped Execution Registry & Path Reservations:** `active map[JobID]*execution` with generation checks, `pathRegistry` (case-insensitive Windows target/part/upload-source protection), `PauseAll` barrier, and shared concurrent 401 token refresh.
+4. **Bounded Parallel Dispatch & Hash Permits:** FIFO head-only admission for small files (`<= threshold`), exclusive execution for larger/unknown files, and max 2 concurrent whole-file hash passes.
+5. **Batch Enqueue & Multi-Active UI:** `EnqueueUploadBatch` (single non-root `ValidateFolder` per batch) and multi-active `QueueOverview` telemetry.

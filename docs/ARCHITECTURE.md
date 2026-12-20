@@ -57,3 +57,10 @@ sequenceDiagram
 | **Transient** | In-memory only | `Activity.InFlightBytes`, `LocalBPS`, `UsefulBPS`, `HashProgress` (`fingerprint`, `revalidate`, `verify_upload`, `verify_download`) |
 
 Transient local I/O and hashing progress never mutate `ConfirmedOffset` and are never presented as resumable checkpoints.
+
+## Bounded Parallel Transfers (`v1.4.0`)
+
+- **Generation-Scoped Registry:** `transfer.Manager` tracks active executions in `active map[JobID]*execution` with monotonic generation IDs so stale callbacks from paused/superseded runs cannot mutate newer runs.
+- **FIFO Head-Only Admission:** Small files (`TotalBytes <= parallelFileMaxMiB`) run concurrently up to `maxConcurrentFiles` (default `4`), while larger or unknown-size files drain active slots and run exclusively without being bypassed.
+- **Hash & API Gates:** Whole-file hashing is bounded to 2 concurrent passes via cancellable permits; rate-limit responses coordinate through a shared `CooldownGate` and a rolling 60-second `RequestBudget` (`227,500` units/min).
+- **Path Reservations & Batch Entry:** `pathRegistry` reserves download targets, `.part` files, and upload sources across queued/active/paused jobs, while `EnqueueUploadBatch` validates non-root Drive destinations once per batch.
