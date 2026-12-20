@@ -186,6 +186,7 @@ func TestEnqueueUploadBatch1400FilesValidatesFolderOnce(t *testing.T) {
 	paths = append(paths, subDir)
 
 	var folderCalls atomic.Int32
+	var unexpectedCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/files/folder" {
 			folderCalls.Add(1)
@@ -193,6 +194,7 @@ func TestEnqueueUploadBatch1400FilesValidatesFolderOnce(t *testing.T) {
 			fmt.Fprint(w, `{"id":"folder","name":"Target","mimeType":"application/vnd.google-apps.folder","trashed":false}`)
 			return
 		}
+		unexpectedCalls.Add(1)
 		http.NotFound(w, r)
 	}))
 	defer srv.Close()
@@ -204,17 +206,30 @@ func TestEnqueueUploadBatch1400FilesValidatesFolderOnce(t *testing.T) {
 	if err := a.initWithDBPath(ctx, dbPath); err != nil {
 		t.Fatalf("initWithDBPath() = %v", err)
 	}
-	defer Shutdown(a, ctx)
-
-	acctJSON, _ := json.Marshal(&auth.Account{ID: "acct-1", DisplayEmail: "user@example.com"})
-	tokJSON, _ := json.Marshal(&auth.Token{AccessToken: "tok", RefreshToken: "ref", Expiry: time.Now().Add(time.Hour)})
-	_ = a.store.SaveSecret(ctx, "oauth_account", acctJSON)
-	_ = a.store.SaveSecret(ctx, "oauth_token", tokJSON)
-	a.driveCli.BaseURL = srv.URL
-
-	// Pause queue first so 1,400 jobs stay queued without hitting fake Drive for uploads.
-	_ = a.PauseAllJobs()
+	// Replace the default manager with an inert runner so this enqueue-only test
+	// never dispatches network uploads against the fake Drive server.
+	a.manager.Shutdown()
+	a.manager = transfer.NewPersistentManager(a.store, a.authSvc.ValidateAccount, func(ctx context.Context, _ *transfer.Job, _ func(int64)) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, a.publishTransfer)
 	a.manager.SetConcurrency(1, 4<<20)
+
+	acctJSON, err := json.Marshal(&auth.Account{ID: "acct-1", DisplayEmail: "user@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokJSON, err := json.Marshal(&auth.Token{AccessToken: "tok", RefreshToken: "ref", Expiry: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.SaveSecret(ctx, "oauth_account", acctJSON); err != nil {
+		t.Fatalf("SaveSecret(account) = %v", err)
+	}
+	if err := a.store.SaveSecret(ctx, "oauth_token", tokJSON); err != nil {
+		t.Fatalf("SaveSecret(token) = %v", err)
+	}
+	a.driveCli.BaseURL = srv.URL
 
 	res, err := a.EnqueueUploadBatch(paths, "folder")
 	if err != nil {
@@ -223,10 +238,25 @@ func TestEnqueueUploadBatch1400FilesValidatesFolderOnce(t *testing.T) {
 	if folderCalls.Load() != 1 {
 		t.Fatalf("ValidateFolder HTTP calls = %d, want 1", folderCalls.Load())
 	}
+	if unexpectedCalls.Load() != 0 {
+		t.Fatalf("unexpected Drive HTTP calls = %d, want 0", unexpectedCalls.Load())
+	}
 	if len(res.Jobs) != 1400 || len(res.Errors) != 1 {
 		t.Fatalf("len(Jobs)=%d len(Errors)=%d, want 1400 and 1", len(res.Jobs), len(res.Errors))
 	}
 	if res.Jobs[0].OriginalName != "img-0000.jpg" || res.Jobs[1399].OriginalName != "img-1399.jpg" {
 		t.Fatalf("order not preserved: first=%s last=%s", res.Jobs[0].OriginalName, res.Jobs[1399].OriginalName)
 	}
+
+	// Join workers, timers, and event publishers, then explicitly verify DB closes cleanly before TempDir cleanup.
+	a.manager.Shutdown()
+	a.transfers.Wait()
+	if err := a.store.Close(); err != nil {
+		t.Fatalf("store.Close() = %v", err)
+	}
+	a.mu.Lock()
+	a.closing = true
+	a.manager = nil
+	a.store = nil
+	a.mu.Unlock()
 }
