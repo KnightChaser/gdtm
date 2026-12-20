@@ -75,6 +75,7 @@ type App struct {
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
 	downloadClient  transfer.DownloadDriveClient
+	checkDestSpace  func(destDir string, needed int64) error
 	uploadLimiter   *transfer.BandwidthLimiter
 	downloadLimiter *transfer.BandwidthLimiter
 }
@@ -86,6 +87,7 @@ func NewApp() *App {
 		protector:       platform.NewDPAPIProtector(),
 		prefs:           metrics.DefaultPreferences(),
 		windowTitle:     "gdtm — Google Drive Transfer Manager",
+		checkDestSpace:  platform.CheckDestinationSpace,
 		uploadLimiter:   transfer.NewBandwidthLimiter(0),
 		downloadLimiter: transfer.NewBandwidthLimiter(0),
 	}

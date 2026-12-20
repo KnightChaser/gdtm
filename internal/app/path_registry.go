@@ -67,6 +67,35 @@ func (r *pathRegistry) isDownloadCollisionLocked(jobID transfer.JobID, key strin
 	return false
 }
 
+type downloadCandidate struct {
+	JobID        transfer.JobID
+	TargetPath   string
+	PartPath     string
+	OriginalName string
+}
+
+func newDownloadCandidate(jobID transfer.JobID, destDir, name string) (downloadCandidate, error) {
+	if jobID == "" {
+		return downloadCandidate{}, ErrPathReserved
+	}
+	targetPath, err := platform.SafeTargetPath(destDir, name)
+	if err != nil {
+		return downloadCandidate{}, err
+	}
+	partPath := platform.PartFilePath(targetPath, string(jobID))
+	tKey := normalizePathKey(targetPath)
+	pKey := normalizePathKey(partPath)
+	if tKey == "" || pKey == "" || tKey == pKey {
+		return downloadCandidate{}, ErrPathReserved
+	}
+	return downloadCandidate{
+		JobID:        jobID,
+		TargetPath:   targetPath,
+		PartPath:     partPath,
+		OriginalName: filepath.Base(targetPath),
+	}, nil
+}
+
 // ReserveDownload reserves targetPath and partPath for jobID.
 func (r *pathRegistry) ReserveDownload(jobID transfer.JobID, targetPath, partPath string) error {
 	if r == nil {
@@ -74,6 +103,9 @@ func (r *pathRegistry) ReserveDownload(jobID transfer.JobID, targetPath, partPat
 	}
 	tKey := normalizePathKey(targetPath)
 	pKey := normalizePathKey(partPath)
+	if tKey != "" && pKey != "" && tKey == pKey {
+		return ErrPathReserved
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.isDownloadCollisionLocked(jobID, tKey) || r.isDownloadCollisionLocked(jobID, pKey) {
@@ -88,49 +120,85 @@ func (r *pathRegistry) ReserveDownload(jobID transfer.JobID, targetPath, partPat
 	return nil
 }
 
+// ReserveNewDownload validates and atomically reserves a canonical download candidate.
+func (r *pathRegistry) ReserveNewDownload(jobID transfer.JobID, destDir, desiredName string, rejectExistingTarget bool) (downloadCandidate, error) {
+	cand, err := newDownloadCandidate(jobID, destDir, desiredName)
+	if err != nil {
+		return downloadCandidate{}, err
+	}
+	tKey := normalizePathKey(cand.TargetPath)
+	pKey := normalizePathKey(cand.PartPath)
+
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.isDownloadCollisionLocked(jobID, tKey) || r.isDownloadCollisionLocked(jobID, pKey) {
+			return downloadCandidate{}, ErrPathReserved
+		}
+	}
+	if rejectExistingTarget {
+		if _, err := os.Stat(cand.TargetPath); err == nil {
+			return downloadCandidate{}, fmt.Errorf("%w: %s", platform.ErrTargetExists, cand.OriginalName)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return downloadCandidate{}, err
+		}
+	}
+	if _, err := os.Stat(cand.PartPath); err == nil {
+		return downloadCandidate{}, fmt.Errorf("%w: %s", platform.ErrTargetExists, filepath.Base(cand.PartPath))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return downloadCandidate{}, err
+	}
+	if r != nil {
+		r.downloadTargets[tKey] = jobID
+		r.partPaths[pKey] = jobID
+	}
+	return cand, nil
+}
+
 // ReserveUniqueDownload finds a name not present on disk and not reserved in pathRegistry,
-// and atomically reserves both targetPath and partPath for jobID.
-func (r *pathRegistry) ReserveUniqueDownload(jobID transfer.JobID, destDir, desiredName string) (string, string, error) {
+// and atomically reserves both targetPath and canonical partPath for jobID.
+func (r *pathRegistry) ReserveUniqueDownload(jobID transfer.JobID, destDir, desiredName string) (downloadCandidate, error) {
 	if _, err := platform.SafeTargetPath(destDir, desiredName); err != nil {
-		return "", "", err
+		return downloadCandidate{}, err
 	}
 	ext := filepath.Ext(desiredName)
 	stem := strings.TrimSuffix(desiredName, ext)
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+	}
 	for i := 0; i < 10000; i++ {
-		candidate := desiredName
+		candidateName := desiredName
 		if i > 0 {
-			candidate = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+			candidateName = fmt.Sprintf("%s (%d)%s", stem, i, ext)
 		}
-		targetPath, err := platform.SafeTargetPath(destDir, candidate)
+		cand, err := newDownloadCandidate(jobID, destDir, candidateName)
 		if err != nil {
-			return "", "", err
+			return downloadCandidate{}, err
 		}
-		partPath := targetPath + ".part"
-		tKey := normalizePathKey(targetPath)
-		pKey := normalizePathKey(partPath)
+		tKey := normalizePathKey(cand.TargetPath)
+		pKey := normalizePathKey(cand.PartPath)
 		if r != nil && (r.isDownloadCollisionLocked(jobID, tKey) || r.isDownloadCollisionLocked(jobID, pKey)) {
 			continue
 		}
-		if _, err := os.Stat(targetPath); err == nil {
+		if _, err := os.Stat(cand.TargetPath); err == nil {
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", "", err
+			return downloadCandidate{}, err
 		}
-		if _, err := os.Stat(partPath); err == nil {
+		if _, err := os.Stat(cand.PartPath); err == nil {
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", "", err
+			return downloadCandidate{}, err
 		}
 		if r != nil {
 			r.downloadTargets[tKey] = jobID
 			r.partPaths[pKey] = jobID
 		}
-		return targetPath, partPath, nil
+		return cand, nil
 	}
-	return "", "", fmt.Errorf("could not allocate unique filename for %q", desiredName)
+	return downloadCandidate{}, fmt.Errorf("could not allocate unique filename for %q", desiredName)
 }
 
 // ReserveUpload registers localPath as an active upload source, rejecting if it is
@@ -219,7 +287,7 @@ func (r *pathRegistry) RebuildFromJobs(jobs []*transfer.Job) {
 		} else {
 			part := j.PartPath
 			if part == "" && j.LocalPath != "" {
-				part = j.LocalPath + ".part"
+				part = platform.PartFilePath(j.LocalPath, string(j.ID))
 			}
 			_ = r.ReserveDownload(j.ID, j.LocalPath, part)
 		}

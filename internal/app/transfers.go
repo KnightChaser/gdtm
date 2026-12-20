@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -218,74 +217,64 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 	if meta.UnsupportedReason != "" {
 		return JobView{}, errors.New(meta.UnsupportedReason)
 	}
-	finalName := meta.Name
-	var targetPath string
 	id := transfer.JobID(uuid.NewString())
-	var partPath string
+	var cand downloadCandidate
 	switch conflictPolicy {
 	case "rename":
-		trimmed := strings.TrimSpace(customName)
-		if trimmed != "" {
-			p, err := platform.SafeTargetPath(destDir, trimmed)
-			if err != nil {
-				return JobView{}, err
-			}
-			if _, err := os.Stat(p); err == nil {
-				return JobView{}, fmt.Errorf("%w: %s", platform.ErrTargetExists, trimmed)
-			}
-			targetPath = p
-			partPath = platform.PartFilePath(targetPath, string(id))
-			if err := a.paths.ReserveDownload(id, targetPath, partPath); err != nil {
-				return JobView{}, err
-			}
-			finalName = trimmed
+		if trimmed := strings.TrimSpace(customName); trimmed != "" {
+			cand, err = a.paths.ReserveNewDownload(id, destDir, trimmed, true)
 		} else {
-			p, _, err := a.paths.ReserveUniqueDownload(id, destDir, meta.Name)
-			if err != nil {
-				return JobView{}, err
-			}
-			targetPath = p
-			partPath = platform.PartFilePath(targetPath, string(id))
-			finalName = filepath.Base(targetPath)
+			cand, err = a.paths.ReserveUniqueDownload(id, destDir, meta.Name)
 		}
+	case "skip":
+		cand, err = a.paths.ReserveNewDownload(id, destDir, meta.Name, true)
+	case "replace":
+		cand, err = a.paths.ReserveNewDownload(id, destDir, meta.Name, false)
 	default:
-		p, err := platform.SafeTargetPath(destDir, meta.Name)
-		if err != nil {
-			return JobView{}, err
-		}
-		targetPath = p
-		partPath = platform.PartFilePath(targetPath, string(id))
-		if err := a.paths.ReserveDownload(id, targetPath, partPath); err != nil {
-			return JobView{}, err
-		}
+		cand, err = a.paths.ReserveNewDownload(id, destDir, meta.Name, false)
 	}
-	if err := platform.CheckDestinationSpace(destDir, meta.Size); err != nil {
+	if err != nil {
+		return JobView{}, err
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
 		a.paths.Release(id)
+		a.mu.Lock()
+		delete(a.replaceJobs, id)
+		a.mu.Unlock()
+	}()
+
+	checkSpace := a.checkDestSpace
+	if checkSpace == nil {
+		checkSpace = platform.CheckDestinationSpace
+	}
+	if err := checkSpace(destDir, meta.Size); err != nil {
 		return JobView{}, err
 	}
 
 	a.mu.Lock()
 	chunkSize := a.prefs.ChunkSizeBytes
-	a.mu.Unlock()
-
 	if conflictPolicy == "replace" {
-		a.mu.Lock()
 		if a.replaceJobs == nil {
 			a.replaceJobs = make(map[transfer.JobID]bool)
 		}
 		a.replaceJobs[id] = true
-		a.mu.Unlock()
 	}
+	a.mu.Unlock()
+
 	now := time.Now().UTC()
 	job := &transfer.Job{
 		ID:            id,
 		Direction:     transfer.DirectionDownload,
 		AccountID:     acct.ID,
-		LocalPath:     targetPath,
-		PartPath:      partPath,
+		LocalPath:     cand.TargetPath,
+		PartPath:      cand.PartPath,
 		RemoteFileID:  meta.ID,
 		RemoteVersion: meta.Version,
-		OriginalName:  finalName,
+		OriginalName:  cand.OriginalName,
 		MimeType:      meta.MimeType,
 		TotalBytes:    meta.Size,
 		ChunkSize:     chunkSize,
@@ -296,12 +285,9 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 	if err := a.manager.EnqueueWithCommit(job, func() error {
 		return a.store.CreateJob(context.Background(), job)
 	}); err != nil {
-		a.paths.Release(id)
-		a.mu.Lock()
-		delete(a.replaceJobs, id)
-		a.mu.Unlock()
 		return JobView{}, err
 	}
+	committed = true
 	return a.toJobView(job), nil
 }
 
