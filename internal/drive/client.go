@@ -36,6 +36,21 @@ type Client struct {
 	UploadBaseURL string
 	TokenSource   auth.TokenSource
 	HTTPClient    *http.Client
+	// BeforeRequest, if set, gates every outbound Drive HTTP request (excluding OAuth token endpoints)
+	// with synchronized cooldown and estimated rolling-window request budget admission.
+	BeforeRequest func(ctx context.Context, op string, cost int) error
+}
+
+// HandlesRequestBudget reports whether Client centralizes request budget admission at its HTTP boundary.
+func (c *Client) HandlesRequestBudget() bool {
+	return c != nil && c.BeforeRequest != nil
+}
+
+func (c *Client) admitRequest(ctx context.Context, op string, cost int) error {
+	if c == nil || c.BeforeRequest == nil {
+		return nil
+	}
+	return c.BeforeRequest(ctx, op, cost)
 }
 
 // NewClient creates a Drive v3 Client with safe redirect handling.
@@ -372,6 +387,19 @@ func (c *Client) GenerateID(ctx context.Context) (string, error) {
 }
 
 func (c *Client) doJSON(req *http.Request, out any) error {
+	cost := 1
+	op := "metadata"
+	switch req.Method {
+	case http.MethodPost:
+		cost = 3
+		op = "create"
+	case http.MethodDelete:
+		cost = 1
+		op = "abort"
+	}
+	if err := c.admitRequest(req.Context(), op, cost); err != nil {
+		return err
+	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrCrossHostRedirect) {
@@ -490,6 +518,9 @@ func (c *Client) FetchThumbnail(ctx context.Context, fileID string) (ThumbnailRe
 	hc := c.HTTPClient
 	if hc == nil {
 		hc = http.DefaultClient
+	}
+	if err := c.admitRequest(ctx, "thumbnail", 1); err != nil {
+		return ThumbnailResult{}, err
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

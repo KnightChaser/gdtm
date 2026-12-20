@@ -116,7 +116,7 @@ func (r *uploadRun) checkParent(ctx context.Context, e *drive.RemoteEntry) error
 	}
 	// Drive expands the root alias to an account-specific opaque ID.
 	if parent == "root" {
-		root, err := retryRead(ctx, r.retry, StateVerifying, func() (*drive.RemoteEntry, error) { return r.drive.GetFileMetadata(ctx, "root") })
+		root, err := retryReadCost(ctx, r.retry, StateVerifying, CostMetadata, func() (*drive.RemoteEntry, error) { return r.drive.GetFileMetadata(ctx, "root") })
 		if err != nil {
 			return r.retry.fail(ctx, err)
 		}

@@ -173,7 +173,7 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		return mismatch(ctx, d.store, j, "local_corrupt", "Local content changed")
 	}
 	j.SourceChecksum = sha
-	latest, err := retryRead(ctx, retry, StateVerifying, metadata)
+	latest, err := retryReadCost(ctx, retry, StateVerifying, CostMetadata, metadata)
 	if err != nil {
 		return retry.fail(ctx, err)
 	}

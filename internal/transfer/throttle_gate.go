@@ -168,16 +168,41 @@ func (b *RequestBudget) Limit() int {
 
 // Acquire reserves units in FIFO order, waiting cancellably if the window is full.
 func (b *RequestBudget) Acquire(ctx context.Context, units int) error {
-	if b == nil || units <= 0 {
+	return b.AcquireWithCooldown(ctx, units, nil, 0)
+}
+
+// AcquireWithCooldown synchronizes shared cooldown and rolling-window budget admission:
+// it rechecks cooldown after any budget wait and never consumes budget while a cooldown is active.
+func (b *RequestBudget) AcquireWithCooldown(ctx context.Context, units int, cooldown *CooldownGate, jitterCap time.Duration) error {
+	if b == nil {
+		if cooldown != nil {
+			return cooldown.Wait(ctx, jitterCap)
+		}
+		return nil
+	}
+	if units <= 0 {
+		if cooldown != nil {
+			return cooldown.Wait(ctx, jitterCap)
+		}
 		return nil
 	}
 	var myCh chan struct{}
 	for {
+		if cooldown != nil && cooldown.Remaining() > 0 {
+			if err := cooldown.Wait(ctx, jitterCap); err != nil {
+				b.removeWaiter(myCh)
+				return err
+			}
+		}
 		b.mu.Lock()
 		if ctx.Err() != nil {
 			b.removeWaiterLocked(myCh)
 			b.mu.Unlock()
 			return ctx.Err()
+		}
+		if cooldown != nil && cooldown.Remaining() > 0 {
+			b.mu.Unlock()
+			continue
 		}
 		now := b.now()
 		b.pruneLocked(now)

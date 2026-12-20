@@ -110,6 +110,9 @@ func (c *Client) InitiateResumableUpload(ctx context.Context, req InitUploadRequ
 	httpReq.Header.Set("X-Upload-Content-Type", mimeType)
 	httpReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(req.TotalBytes, 10))
 
+	if err := c.admitRequest(ctx, "initiate_upload", 3); err != nil {
+		return "", err
+	}
 	resp, err := c.HTTPClient.Do(httpReq)
 	if err != nil {
 		return "", ErrTransient

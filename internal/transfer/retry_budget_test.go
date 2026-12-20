@@ -323,3 +323,98 @@ func TestBudgetWaiterWakeup(t *testing.T) {
 		t.Fatalf("waiters leaked after expiry = %d, want 0", leaked)
 	}
 }
+
+func TestCooldownExtendsWhileBudgetBlocked(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	budgetWake := make(chan struct{})
+	cooldownEntered := make(chan struct{}, 1)
+	cooldownWake := make(chan struct{})
+
+	b := NewRequestBudget(100, 5*time.Second)
+	b.now = getNow
+	b.sleep = func(ctx context.Context, _ time.Duration) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-budgetWake:
+			return nil
+		}
+	}
+
+	cd := NewCooldownGate()
+	cd.now = getNow
+	cd.randFloat = func() float64 { return 0 }
+	cd.sleep = func(ctx context.Context, _ time.Duration) error {
+		select {
+		case cooldownEntered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-cooldownWake:
+			return nil
+		}
+	}
+
+	// Fill budget to 100/100 so next AcquireWithCooldown blocks on budget.
+	if err := b.Acquire(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- b.AcquireWithCooldown(context.Background(), 10, cd, 0)
+	}()
+	for {
+		b.mu.Lock()
+		n := len(b.waiters)
+		b.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Inject a 429 cooldown (30s) while caller is blocked on budget, then expire budget first (+10s).
+	cd.RecordRateLimit(30 * time.Second)
+	clockMu.Lock()
+	now = now.Add(10 * time.Second)
+	clockMu.Unlock()
+	close(budgetWake)
+
+	// Caller must enter cooldown wait instead of dispatching early!
+	select {
+	case <-cooldownEntered:
+	case err := <-done:
+		t.Fatalf("dispatched early while cooldown active: err=%v", err)
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for caller to recheck cooldown after budget expiry")
+	}
+	if used := b.Used(); used != 0 {
+		t.Fatalf("budget was consumed before cooldown expired: used=%d, want 0", used)
+	}
+
+	// Advance clock past cooldown and release cooldown sleep -> caller now completes and debits 10.
+	clockMu.Lock()
+	now = now.Add(25 * time.Second)
+	clockMu.Unlock()
+	close(cooldownWake)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("AcquireWithCooldown() = %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for AcquireWithCooldown after cooldown expired")
+	}
+	if used := b.Used(); used != 10 {
+		t.Fatalf("Used() after admission = %d, want 10", used)
+	}
+}

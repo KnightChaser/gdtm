@@ -74,16 +74,17 @@ func (r *requestRetry) effectivePolicy() RetryPolicy {
 }
 
 func (r *requestRetry) beforeRequest(ctx context.Context, cost int) error {
-	p := r.effectivePolicy()
-	if r.cooldown != nil {
-		if err := r.cooldown.Wait(ctx, p.BaseDelay); err != nil {
-			return err
-		}
+	// If the underlying Drive client enforces centralized request admission at the HTTP boundary,
+	// avoid a second budget debit in the runner.
+	if selfBudgeted, ok := r.client.(interface{ HandlesRequestBudget() bool }); ok && selfBudgeted.HandlesRequestBudget() {
+		return nil
 	}
+	p := r.effectivePolicy()
 	if r.budget != nil && cost > 0 {
-		if err := r.budget.Acquire(ctx, cost); err != nil {
-			return err
-		}
+		return r.budget.AcquireWithCooldown(ctx, cost, r.cooldown, p.BaseDelay)
+	}
+	if r.cooldown != nil {
+		return r.cooldown.Wait(ctx, p.BaseDelay)
 	}
 	return nil
 }

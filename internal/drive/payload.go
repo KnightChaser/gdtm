@@ -104,6 +104,13 @@ func (b watchedBody) Close() error {
 
 // Metadata retains the total timeout. Payloads renew the idle budget on body I/O.
 func (c *Client) payload(req *http.Request) (*http.Response, error) {
+	op, cost := "payload_estimated", 2
+	if req.Method == http.MethodDelete {
+		op, cost = "abort", 1
+	}
+	if err := c.admitRequest(req.Context(), op, cost); err != nil {
+		return nil, err
+	}
 	client := *c.HTTPClient
 	idle := client.Timeout
 	if idle <= 0 {
