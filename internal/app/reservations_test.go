@@ -372,30 +372,45 @@ func TestRegistryAliasConflict(t *testing.T) {
 		}
 	}
 
-	// 2. Hard links: two read-only uploads allowed, competing download rejected.
-	linkB := filepath.Join(realDir, "hardlink.jpg")
-	if err := os.Link(fileA, linkB); err != nil {
-		t.Logf("skipping hard-link subtest (os.Link unavailable): %v", err)
-	} else {
-		if err := reg.ReserveUpload("up-hardlink", linkB); err != nil {
+	// 2. Hard links: isolated named subtest; fails by default on os.Link setup errors.
+	t.Run("HardLink", func(t *testing.T) {
+		hlDir := t.TempDir()
+		hlA := filepath.Join(hlDir, "source.jpg")
+		hlB := filepath.Join(hlDir, "hardlink.jpg")
+		if err := os.WriteFile(hlA, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(hlA, hlB); err != nil {
+			if os.Getenv("GDTM_ALLOW_SANDBOX_HARDLINK_SKIP") == "1" && errors.Is(err, os.ErrPermission) {
+				t.Skipf("restricted dev sandbox denied os.Link: %v", err)
+			}
+			t.Fatalf("os.Link(%s, %s) = %v", hlA, hlB, err)
+		}
+		hlReg := newPathRegistry()
+		if err := hlReg.ReserveUpload("up-src", hlA); err != nil {
+			t.Fatalf("ReserveUpload(hlA) = %v", err)
+		}
+		if err := hlReg.ReserveUpload("up-hardlink", hlB); err != nil {
 			t.Fatalf("multiple read-only uploads via hard link must be allowed, got %v", err)
 		}
-		if err := reg.ReserveDownload("dl-hardlink", linkB, linkB+".part"); !errors.Is(err, ErrPathReserved) {
+		if err := hlReg.ReserveDownload("dl-hardlink", hlB, hlB+".part"); !errors.Is(err, ErrPathReserved) {
 			t.Fatalf("ReserveDownload(hardlink) = %v, want ErrPathReserved", err)
 		}
-		if err := reg.RecheckDownload("dl-recheck", linkB, linkB+".part"); !errors.Is(err, ErrPathReserved) {
+		if err := hlReg.RecheckDownload("dl-recheck", hlB, hlB+".part"); !errors.Is(err, ErrPathReserved) {
 			t.Fatalf("RecheckDownload(hardlink) = %v, want ErrPathReserved", err)
 		}
-		reg.Release("up-hardlink")
-	}
+		hlReg.Release("up-hardlink")
+		hlReg.Release("up-src")
+	})
 	reg.Release("up-case")
 
 	// 3. Directory junction on Windows: both existing file and absent future target.
 	if runtime.GOOS == "windows" {
-		juncDir := filepath.Join(dir, "junc")
-		if out, err := exec.Command("cmd", "/c", "mklink", "/J", juncDir, realDir).CombinedOutput(); err != nil {
-			t.Logf("skipping junction subtest (mklink /J failed: %v, out=%s)", err, string(out))
-		} else {
+		t.Run("DirectoryJunction", func(t *testing.T) {
+			juncDir := filepath.Join(dir, "junc")
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", juncDir, realDir).CombinedOutput(); err != nil {
+				t.Fatalf("mklink /J failed: %v, out=%s", err, string(out))
+			}
 			futureReal := filepath.Join(realDir, "future.bin")
 			futureJunc := filepath.Join(juncDir, "future.bin")
 			if err := reg.ReserveDownload("dl-real", futureReal, futureReal+".part"); err != nil {
@@ -408,7 +423,7 @@ func TestRegistryAliasConflict(t *testing.T) {
 				t.Fatalf("RecheckUpload(futureJunc) = %v, want ErrPathReserved", err)
 			}
 			reg.Release("dl-real")
-		}
+		})
 	}
 }
 
