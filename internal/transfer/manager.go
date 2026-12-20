@@ -70,6 +70,7 @@ type Manager struct {
 	hashSem          chan struct{}
 	runner           RunnerFunc
 	onSnapshot   func(TelemetrySnapshot)
+	onTerminal   func(Job)
 	emitInterval time.Duration
 	events       []TelemetrySnapshot
 	delivering   bool
@@ -182,6 +183,14 @@ func (m *Manager) setLocked(ctx context.Context, j *Job, to State, category, mes
 	}
 	j.State, j.ErrorCategory, j.SanitizedError = to, category, message
 	return nil
+}
+
+// SetOnTerminal registers a lifecycle callback invoked outside Manager.mu
+// whenever a job commits a terminal state (Completed or Cancelled) after any writer has stopped.
+func (m *Manager) SetOnTerminal(fn func(Job)) {
+	m.mu.Lock()
+	m.onTerminal = fn
+	m.mu.Unlock()
 }
 
 // SetConcurrency updates the combined small-file concurrency limit and threshold.
@@ -374,7 +383,12 @@ func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 		m.queue = slices.DeleteFunc(m.queue, func(q JobID) bool { return q == id })
 		err = m.setLocked(ctx, j, final, "", "")
 		m.snapshotLocked(j)
+		termFn := m.onTerminal
+		cp := *j
 		m.unlockAndDeliver()
+		if err == nil && IsTerminal(final) && termFn != nil {
+			termFn(cp)
+		}
 		return err
 	}
 	m.snapshotLocked(j)
@@ -768,13 +782,23 @@ func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]Jo
 			return errors.Join(ErrRecoveryRequired, err)
 		}
 	}
+	var cancelledCopies []Job
+	termFn := m.onTerminal
 	for _, j := range eligibleJobs {
 		j.State = StateCancelled
 		j.ErrorCategory = ""
 		j.SanitizedError = ""
 		m.snapshotLocked(j)
+		if termFn != nil {
+			cancelledCopies = append(cancelledCopies, *j)
+		}
 	}
 	m.unlockAndDeliver()
+	if termFn != nil {
+		for _, cp := range cancelledCopies {
+			termFn(cp)
+		}
+	}
 	return nil
 }
 
@@ -998,6 +1022,15 @@ func (m *Manager) runOne(r *execution, job Job) {
 		delete(m.active, r.id)
 	}
 	close(r.done)
+	termFn := m.onTerminal
+	var termCopy Job
+	notifyTerm := j != nil && IsTerminal(j.State) && termFn != nil
+	if notifyTerm {
+		termCopy = *j
+	}
 	m.unlockAndDeliver()
+	if notifyTerm {
+		termFn(termCopy)
+	}
 	m.signal()
 }

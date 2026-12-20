@@ -521,9 +521,47 @@ func (a *App) CancelJobs(ids []string) error {
 		if err := a.abortIncomplete(ctx, j); err != nil {
 			errs = append(errs, fmt.Errorf("job %s: %w", id, err))
 		}
-		a.paths.Release(id)
 	}
 	return errors.Join(errs...)
+}
+
+// releaseJobOwnership idempotently releases path reservations and replace consent for id.
+func (a *App) releaseJobOwnership(id transfer.JobID) {
+	if a.paths != nil {
+		a.paths.Release(id)
+	}
+	a.mu.Lock()
+	delete(a.replaceJobs, id)
+	a.mu.Unlock()
+}
+
+// handleJobTerminal runs outside Manager.mu when a job commits Completed or Cancelled
+// after its writer has stopped, completely independent of Wails UI event delivery.
+func (a *App) handleJobTerminal(j transfer.Job) {
+	if j.State == transfer.StateCompleted {
+		a.recordCompletedJob(j.ID, j.Direction, j.TotalBytes)
+		a.releaseJobOwnership(j.ID)
+		return
+	}
+	if j.State == transfer.StateCancelled {
+		// Always revoke replace consent on cancellation.
+		a.mu.Lock()
+		delete(a.replaceJobs, j.ID)
+		a.mu.Unlock()
+		// Keep .part reservation if a partial file still exists on disk pending removal,
+		// while releasing the destination target so a new transfer can use the filename.
+		if j.Direction == transfer.DirectionDownload && j.PartPath != "" {
+			if _, err := os.Stat(j.PartPath); err == nil {
+				if a.paths != nil {
+					a.paths.ReleaseTarget(j.ID)
+				}
+				return
+			}
+		}
+		if a.paths != nil {
+			a.paths.Release(j.ID)
+		}
+	}
 }
 
 func (a *App) buildCleanupIntent(j *transfer.Job) (checkpoint.CleanupIntent, bool, error) {
@@ -608,7 +646,7 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 			errs = append(errs, fmt.Errorf("job %s: acknowledge cleanup: %w", in.JobID, err))
 			continue
 		}
-		a.paths.Release(in.JobID)
+		a.releaseJobOwnership(in.JobID)
 	}
 	return errors.Join(errs...)
 }
@@ -670,7 +708,7 @@ func (a *App) RemoveJobs(ids []string) error {
 		return err
 	}
 	for _, id := range noIntentIDs {
-		a.paths.Release(id)
+		a.releaseJobOwnership(id)
 	}
 	return a.processCleanupIntents(ctx, intents)
 }
@@ -712,7 +750,7 @@ func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {
 		return err
 	}
 	if len(intents) == 0 {
-		a.paths.Release(id)
+		a.releaseJobOwnership(id)
 		return nil
 	}
 	return a.processCleanupIntents(ctx, intents)

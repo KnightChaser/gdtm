@@ -171,6 +171,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 		}
 	}
 	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
+	a.manager.SetOnTerminal(a.handleJobTerminal)
 	a.manager.SetConcurrency(a.prefs.MaxConcurrentFiles, a.prefs.ParallelFileMaxBytes())
 	a.mu.Unlock()
 	for _, q := range quarantinedIntents {

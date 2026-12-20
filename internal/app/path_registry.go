@@ -426,6 +426,22 @@ func (r *pathRegistry) ReserveUpload(jobID transfer.JobID, localPath string) err
 	return nil
 }
 
+// ReleaseTarget removes download target reservations owned by jobID while preserving
+// any .part path reservation still awaiting cleanup after cancellation.
+func (r *pathRegistry) ReleaseTarget(jobID transfer.JobID) {
+	if r == nil || jobID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, owner := range r.downloadTargets {
+		if owner == jobID {
+			delete(r.downloadTargets, k)
+			delete(r.targetInfos, k)
+		}
+	}
+}
+
 // Release removes all path reservations owned by jobID.
 func (r *pathRegistry) Release(jobID transfer.JobID) {
 	if r == nil || jobID == "" {
