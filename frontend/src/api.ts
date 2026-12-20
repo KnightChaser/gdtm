@@ -283,6 +283,11 @@ export const defaultBackend: BackendAPI = {
         localeGrouping: true,
         etaFormat: "hhmmss",
         chunkSizeBytes: 64 * 1024 * 1024,
+        maxConcurrentFiles: 4,
+        parallelFileMaxMiB: 4,
+        maxRequestRetries: 3,
+        retryBaseSeconds: 1,
+        retryCapSeconds: 60,
         theme: "system"
       };
     }

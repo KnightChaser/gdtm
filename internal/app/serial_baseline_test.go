@@ -347,4 +347,11 @@ func TestSerialBaselineV130PreferencesFixture(t *testing.T) {
 	if got.UnitSystem != metrics.UnitIEC || got.SizeUnit != metrics.SizeMiB || got.BatchDownloadConflictPolicy != "skip" || !got.NotifyOnQueueComplete || !got.PlaySoundOnQueueComplete || got.Theme != "dark" {
 		t.Fatalf("reloaded v1.3.0 preferences = %+v", got)
 	}
+	if got.MaxConcurrentFiles != metrics.DefaultMaxConcurrentFiles ||
+		got.ParallelFileMaxMiB != metrics.DefaultParallelFileMaxMiB ||
+		got.MaxRequestRetries != metrics.DefaultMaxRequestRetries ||
+		got.RetryBaseSeconds != metrics.DefaultRetryBaseSeconds ||
+		got.RetryCapSeconds != metrics.DefaultRetryCapSeconds {
+		t.Fatalf("v1.3.0 fixture did not inherit v1.4.0 defaults: %+v", got)
+	}
 }

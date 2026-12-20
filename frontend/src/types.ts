@@ -144,6 +144,11 @@ export interface Preferences {
   localeGrouping: boolean;
   etaFormat: "hhmmss" | "compact";
   chunkSizeBytes: number;
+  maxConcurrentFiles?: number;
+  parallelFileMaxMiB?: number;
+  maxRequestRetries?: number;
+  retryBaseSeconds?: number;
+  retryCapSeconds?: number;
   uploadLimitBps?: number;
   downloadLimitBps?: number;
   uploadDestId?: string;

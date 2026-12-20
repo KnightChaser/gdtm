@@ -1147,4 +1147,28 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(getDriveThumbnail).toHaveBeenCalledTimes(2));
   });
+
+  it("edits concurrency and retry settings including explicit zero retries", async () => {
+    const savePreferences = vi.fn().mockResolvedValue(undefined);
+    const api = makeMockAPI({ savePreferences });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText("Settings")).toBeTruthy());
+    fireEvent.click(screen.getByText("Settings"));
+
+    fireEvent.change(screen.getByLabelText(/Max concurrent small files/), { target: { value: "8" } });
+    fireEvent.change(screen.getByLabelText(/Parallel small-file threshold/), { target: { value: "16" } });
+    fireEvent.change(screen.getByLabelText(/Max automatic request retries/), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Preferences" }));
+
+    await waitFor(() =>
+      expect(savePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxConcurrentFiles: 8,
+          parallelFileMaxMiB: 16,
+          maxRequestRetries: 0
+        })
+      )
+    );
+  });
 });

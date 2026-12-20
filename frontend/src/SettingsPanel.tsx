@@ -235,6 +235,68 @@ export function SettingsPanel({
               Applies to new transfers only; paused jobs keep their original size.
             </span>
           </label>
+          <label>
+            Max concurrent small files (1–16)
+            <input
+              type="number"
+              min={1}
+              max={16}
+              value={prefs.maxConcurrentFiles ?? 4}
+              onChange={(e) => onChangePrefs({ ...prefs, maxConcurrentFiles: Number(e.target.value) })}
+            />
+            <span className="settings-note" style={{ fontSize: "0.8em" }}>
+              Combined upload + download slots. 1 = serial; larger files run exclusively.
+            </span>
+          </label>
+          <label>
+            Parallel small-file threshold (MiB, 1–64)
+            <input
+              type="number"
+              min={1}
+              max={64}
+              value={prefs.parallelFileMaxMiB ?? 4}
+              onChange={(e) => onChangePrefs({ ...prefs, parallelFileMaxMiB: Number(e.target.value) })}
+            />
+            <span className="settings-note" style={{ fontSize: "0.8em" }}>
+              Files up to this size may run in parallel; independent of chunk size.
+            </span>
+          </label>
+          <label>
+            Max automatic request retries (0–8)
+            <input
+              type="number"
+              min={0}
+              max={8}
+              value={prefs.maxRequestRetries ?? 3}
+              onChange={(e) => onChangePrefs({ ...prefs, maxRequestRetries: Number(e.target.value) })}
+            />
+            <span className="settings-note" style={{ fontSize: "0.8em" }}>
+              0 disables automatic transient retries.
+            </span>
+          </label>
+          <label>
+            Retry base delay (s, 1–10)
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={prefs.retryBaseSeconds ?? 1}
+              onChange={(e) => onChangePrefs({ ...prefs, retryBaseSeconds: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Retry max cap (s, 1–300)
+            <input
+              type="number"
+              min={1}
+              max={300}
+              value={prefs.retryCapSeconds ?? 60}
+              onChange={(e) => onChangePrefs({ ...prefs, retryCapSeconds: Number(e.target.value) })}
+            />
+            <span className="settings-note" style={{ fontSize: "0.8em" }}>
+              Must be &gt;= base. Server delays above cap pause for manual resume.
+            </span>
+          </label>
           <SpeedLimitInput
             label="Upload speed limit"
             bps={prefs.uploadLimitBps ?? 0}
