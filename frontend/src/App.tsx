@@ -1075,6 +1075,7 @@ export function App({ api = defaultBackend }: AppProps) {
           breadcrumbs={breadcrumbs}
           entries={driveEntries}
           loading={driveLoading}
+          accountKey={auth.connected ? (auth.accountId ?? auth.displayEmail ?? "") : ""}
           prefs={prefs}
           onNavigate={(next, id) => {
             const currentId = breadcrumbs[breadcrumbs.length - 1]?.id;

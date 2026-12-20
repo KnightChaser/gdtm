@@ -1094,4 +1094,57 @@ describe("App", () => {
     expect((screen.getByRole("menuitem", { name: "Rename" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("menuitem", { name: "Move to trash" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("clears Drive thumbnail cache when disconnecting or switching accounts", async () => {
+    const getDriveThumbnail = vi.fn().mockResolvedValue({
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      mimeType: "image/png"
+    });
+    const signIn = vi.fn().mockResolvedValue({ connected: true, accountId: "acct-2", displayEmail: "two@example.com" });
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, accountId: "acct-1", displayEmail: "one@example.com" }),
+      signIn,
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            id: "img-1",
+            name: "photo.png",
+            mimeType: "image/png",
+            sizeText: "100 B",
+            isFolder: false,
+            canDownload: true,
+            hasThumbnail: true
+          }
+        ],
+        nextPageToken: ""
+      }),
+      getDriveThumbnail
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/one@example\.com/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("photo.png")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(getDriveThumbnail).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    // Re-opening preview on same account uses cache.
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(getDriveThumbnail).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    // Disconnect and sign in as another account -> cache cleared, fetches again.
+    fireEvent.click(screen.getByText("Settings"));
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" }));
+    await waitFor(() => expect(screen.getByText(/two@example\.com/)).toBeTruthy());
+
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("photo.png")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(getDriveThumbnail).toHaveBeenCalledTimes(2));
+  });
 });

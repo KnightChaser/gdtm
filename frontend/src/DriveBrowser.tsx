@@ -70,6 +70,7 @@ interface Props {
   breadcrumbs: Breadcrumb[];
   entries: RemoteEntry[];
   loading?: boolean;
+  accountKey?: string;
   prefs?: Pick<Preferences, "unitSystem" | "sizeUnit" | "bytePrecision" | "localeGrouping">;
   onNavigate: (nextBreadcrumbs: Breadcrumb[], folderId: string) => void;
   onSetDestination: (folder: Breadcrumb, pathCrumbs?: Breadcrumb[]) => void;
@@ -87,6 +88,7 @@ export function DriveBrowser({
   breadcrumbs,
   entries,
   loading = false,
+  accountKey = "",
   prefs,
   onNavigate,
   onSetDestination,
@@ -124,8 +126,13 @@ export function DriveBrowser({
   const [thumbError, setThumbError] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
-  const thumbCacheRef = useRef<Record<string, string>>({});
+  const thumbCacheRef = useRef<Map<string, string>>(new Map());
   const previewReqRef = useRef(0);
+  const MAX_THUMB_CACHE = 40;
+
+  useEffect(() => {
+    thumbCacheRef.current.clear();
+  }, [accountKey]);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -202,8 +209,11 @@ export function DriveBrowser({
       const reqId = ++previewReqRef.current;
       setPreviewEntry(entry);
       setThumbError(null);
-      const cached = thumbCacheRef.current[entry.id];
+      const cache = thumbCacheRef.current;
+      const cached = cache.get(entry.id);
       if (cached) {
+        cache.delete(entry.id);
+        cache.set(entry.id, cached);
         setThumbUrl(cached);
         setThumbLoading(false);
         return;
@@ -213,7 +223,13 @@ export function DriveBrowser({
       onGetThumbnail(entry.id)
         .then((res) => {
           if (previewReqRef.current !== reqId) return;
-          thumbCacheRef.current[entry.id] = res.dataUrl;
+          cache.delete(entry.id);
+          cache.set(entry.id, res.dataUrl);
+          while (cache.size > MAX_THUMB_CACHE) {
+            const oldest = cache.keys().next().value;
+            if (oldest === undefined) break;
+            cache.delete(oldest);
+          }
           setThumbUrl(res.dataUrl);
           setThumbLoading(false);
         })
