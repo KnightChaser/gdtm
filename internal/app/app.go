@@ -54,6 +54,8 @@ type App struct {
 	emit      func(context.Context, string, ...any)
 	mu        sync.Mutex
 	cancelMu  sync.Mutex
+	controlMu sync.Mutex
+	paths     *pathRegistry
 	store     *checkpoint.SQLiteStore
 	protector platform.SecretProtector
 	authSvc   *auth.Service
@@ -125,6 +127,10 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.authSvc = auth.NewService(store, a.protector)
 	a.driveCli = drive.NewClient(a.authSvc)
 	a.downloadClient = a.driveCli
+	a.paths = newPathRegistry()
+	if jobs, err := store.ListJobs(ctx); err == nil {
+		a.paths.RebuildFromJobs(jobs)
+	}
 	a.cooldown = transfer.NewCooldownGate()
 	a.reqBudget = transfer.NewRequestBudget(transfer.DefaultRequestBudgetUnits, transfer.RequestBudgetWindow)
 	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {
@@ -234,6 +240,11 @@ func (a *App) SignIn() (AuthStatus, error) {
 
 // Disconnect clears stored OAuth tokens while preserving job checkpoints.
 func (a *App) Disconnect() error {
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
+	if a.manager != nil && a.manager.HasRunnable() {
+		return errors.New("pause or cancel active transfers before disconnecting")
+	}
 	if a.authSvc == nil {
 		return nil
 	}

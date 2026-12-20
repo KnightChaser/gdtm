@@ -29,6 +29,9 @@ type LifecycleStore interface {
 
 var ErrRecoveryRequired = errors.New("transfer state unavailable; recovery required")
 
+// ErrManagerBusy is returned when an enqueue races a PauseAll barrier.
+var ErrManagerBusy = errors.New("transfer queue is busy pausing; retry shortly")
+
 type execution struct {
 	live     activityWindow
 	hash     hashWindow
@@ -54,6 +57,7 @@ type Manager struct {
 	store        LifecycleStore
 	validate     func(context.Context, string) error
 	stopped      bool
+	barrier      bool
 	runner       RunnerFunc
 	onSnapshot   func(TelemetrySnapshot)
 	emitInterval time.Duration
@@ -106,6 +110,10 @@ func (m *Manager) EnqueueWithCommit(job *Job, commit func() error) error {
 		j.State = StateQueued
 	}
 	m.mu.Lock()
+	if m.barrier {
+		m.mu.Unlock()
+		return ErrManagerBusy
+	}
 	if m.stopped || m.jobs[j.ID] != nil || j.State != StateQueued {
 		m.mu.Unlock()
 		return ErrInvalidTransition
@@ -485,6 +493,13 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 		m.mu.Unlock()
 		return ErrInvalidTransition
 	}
+	m.barrier = true
+	defer func() {
+		m.mu.Lock()
+		m.barrier = false
+		m.mu.Unlock()
+		m.signal()
+	}()
 	queuedSet := make(map[JobID]bool, len(m.queue))
 	queuedIDs := make([]JobID, 0, len(m.queue))
 	for _, qid := range m.queue {
@@ -693,7 +708,7 @@ func (m *Manager) workerLoop() {
 		case <-m.notifyCh:
 			for {
 				m.mu.Lock()
-				if m.stopped || len(m.active) >= 1 || len(m.queue) == 0 {
+				if m.stopped || m.barrier || len(m.active) >= 1 || len(m.queue) == 0 {
 					m.mu.Unlock()
 					break
 				}

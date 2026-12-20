@@ -49,9 +49,14 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 	chunkSize := a.prefs.ChunkSizeBytes
 	a.mu.Unlock()
 
+	jobID := transfer.JobID(uuid.NewString())
+	if err := a.paths.ReserveUpload(jobID, localPath); err != nil {
+		return JobView{}, err
+	}
+
 	now := time.Now().UTC()
 	job := &transfer.Job{
-		ID:                transfer.JobID(uuid.NewString()),
+		ID:                jobID,
 		Direction:         transfer.DirectionUpload,
 		AccountID:         acct.ID,
 		LocalPath:         localPath,
@@ -68,6 +73,7 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 	if err := a.manager.EnqueueWithCommit(job, func() error {
 		return a.store.CreateJob(context.Background(), job)
 	}); err != nil {
+		a.paths.Release(job.ID)
 		return JobView{}, err
 	}
 	return a.toJobView(job), nil
@@ -86,9 +92,9 @@ func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict,
 	if err != nil {
 		return DownloadConflict{}, err
 	}
-	if _, err := os.Stat(targetPath); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(targetPath); errors.Is(err, os.ErrNotExist) && !a.paths.IsTargetReserved(targetPath) {
 		return DownloadConflict{Exists: false, TargetPath: targetPath}, nil
-	} else if err != nil {
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return DownloadConflict{}, err
 	}
 	_, suggested, err := platform.UniqueTargetPath(destDir, fileName)
@@ -130,6 +136,8 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 	}
 	finalName := meta.Name
 	var targetPath string
+	id := transfer.JobID(uuid.NewString())
+	var partPath string
 	switch conflictPolicy {
 	case "rename":
 		trimmed := strings.TrimSpace(customName)
@@ -142,14 +150,19 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 				return JobView{}, fmt.Errorf("%w: %s", platform.ErrTargetExists, trimmed)
 			}
 			targetPath = p
+			partPath = platform.PartFilePath(targetPath, string(id))
+			if err := a.paths.ReserveDownload(id, targetPath, partPath); err != nil {
+				return JobView{}, err
+			}
 			finalName = trimmed
 		} else {
-			p, unique, err := platform.UniqueTargetPath(destDir, meta.Name)
+			p, _, err := a.paths.ReserveUniqueDownload(id, destDir, meta.Name)
 			if err != nil {
 				return JobView{}, err
 			}
 			targetPath = p
-			finalName = unique
+			partPath = platform.PartFilePath(targetPath, string(id))
+			finalName = filepath.Base(targetPath)
 		}
 	default:
 		p, err := platform.SafeTargetPath(destDir, meta.Name)
@@ -157,8 +170,13 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 			return JobView{}, err
 		}
 		targetPath = p
+		partPath = platform.PartFilePath(targetPath, string(id))
+		if err := a.paths.ReserveDownload(id, targetPath, partPath); err != nil {
+			return JobView{}, err
+		}
 	}
 	if err := platform.CheckDestinationSpace(destDir, meta.Size); err != nil {
+		a.paths.Release(id)
 		return JobView{}, err
 	}
 
@@ -166,7 +184,6 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 	chunkSize := a.prefs.ChunkSizeBytes
 	a.mu.Unlock()
 
-	id := transfer.JobID(uuid.NewString())
 	if conflictPolicy == "replace" {
 		a.mu.Lock()
 		if a.replaceJobs == nil {
@@ -181,7 +198,7 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 		Direction:     transfer.DirectionDownload,
 		AccountID:     acct.ID,
 		LocalPath:     targetPath,
-		PartPath:      platform.PartFilePath(targetPath, string(id)),
+		PartPath:      partPath,
 		RemoteFileID:  meta.ID,
 		RemoteVersion: meta.Version,
 		OriginalName:  finalName,
@@ -195,6 +212,10 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 	if err := a.manager.EnqueueWithCommit(job, func() error {
 		return a.store.CreateJob(context.Background(), job)
 	}); err != nil {
+		a.paths.Release(id)
+		a.mu.Lock()
+		delete(a.replaceJobs, id)
+		a.mu.Unlock()
 		return JobView{}, err
 	}
 	return a.toJobView(job), nil
@@ -336,6 +357,8 @@ func (a *App) PauseAllJobs() error {
 		return transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
@@ -351,6 +374,8 @@ func (a *App) ResumeAllJobs() error {
 		return transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
@@ -387,11 +412,17 @@ func (a *App) CancelJobs(ids []string) error {
 		return nil
 	}
 	ctx := context.Background()
-	a.cancelMu.Lock()
-	defer a.cancelMu.Unlock()
-	return a.manager.CancelBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
+	if err := a.manager.CancelBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
 		return a.store.BatchUpdateJobState(ctx, batch, transfer.StateCancelled)
-	})
+	}); err != nil {
+		return err
+	}
+	for _, id := range jobIDs {
+		a.paths.Release(id)
+	}
+	return nil
 }
 
 // RemoveJobs removes multiple jobs in a single SQLite transaction. Requires all transfers to be paused first.
@@ -411,8 +442,8 @@ func (a *App) RemoveJobs(ids []string) error {
 		return nil
 	}
 	ctx := context.Background()
-	a.cancelMu.Lock()
-	defer a.cancelMu.Unlock()
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
 	for _, id := range jobIDs {
 		if j, err := a.store.GetJob(ctx, id); err == nil {
 			if j.Direction == transfer.DirectionDownload && j.State != transfer.StateCompleted && j.PartPath != "" {
