@@ -1148,15 +1148,31 @@ export function App({ api = defaultBackend }: AppProps) {
             showToast(`Renamed to "${newName}"`);
           }}
           onTrashEntries={async (list) => {
+            const trashedIds = new Set<string>();
+            const failedNames: string[] = [];
             for (const item of list) {
-              await api.trashDriveEntry(item.id);
+              try {
+                await api.trashDriveEntry(item.id);
+                trashedIds.add(item.id);
+              } catch {
+                failedNames.push(item.name);
+              }
             }
-            const trashedIds = new Set(list.map((i) => i.id));
-            const currentCrumbs = savedPrefs.uploadDestBreadcrumbs ?? [];
-            if (trashedIds.has(destFolder.id) || currentCrumbs.some((b) => trashedIds.has(b.id))) {
-              revertDestinationToRoot("Upload destination was moved to Trash; reverted to My Drive.");
+            if (trashedIds.size > 0) {
+              const currentCrumbs = savedPrefs.uploadDestBreadcrumbs ?? [];
+              if (trashedIds.has(destFolder.id) || currentCrumbs.some((b) => trashedIds.has(b.id))) {
+                revertDestinationToRoot("Upload destination was moved to Trash; reverted to My Drive.");
+              }
+              await loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
             }
-            await loadDrive(breadcrumbs[breadcrumbs.length - 1].id);
+            if (failedNames.length > 0) {
+              setActionError(
+                trashedIds.size > 0
+                  ? `Moved ${trashedIds.size} item(s) to trash, but failed to trash ${failedNames.length} item(s).`
+                  : `Could not move ${failedNames.length} item(s) to trash.`
+              );
+              return;
+            }
             showToast(list.length === 1 ? `Moved "${list[0].name}" to trash` : `Moved ${list.length} items to trash`);
           }}
           onDownload={(e) => void handleDownloadEntry(e)}

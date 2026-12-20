@@ -1026,4 +1026,40 @@ describe("App", () => {
     expect(screen.getByText("file-51.txt")).toBeTruthy();
     expect(screen.queryByText("file-50.txt")).toBeNull();
   });
+
+  it("refreshes folder and reports partial failure when trashing multiple Drive items", async () => {
+    const listDriveFolder = vi.fn().mockResolvedValue({
+      entries: [
+        { id: "t1", name: "trash-ok.txt", mimeType: "text/plain", sizeText: "10 B", isFolder: false, canDownload: true },
+        { id: "t2", name: "trash-fail.txt", mimeType: "text/plain", sizeText: "20 B", isFolder: false, canDownload: true }
+      ],
+      nextPageToken: ""
+    });
+    const trashDriveEntry = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("permission denied"));
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder,
+      trashDriveEntry
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("trash-ok.txt")).toBeTruthy());
+
+    const rows = document.querySelectorAll("tbody tr");
+    fireEvent.click(rows[0]);
+    fireEvent.click(rows[1], { ctrlKey: true });
+    fireEvent.contextMenu(rows[1]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to trash (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() =>
+      expect(screen.getByText("Moved 1 item(s) to trash, but failed to trash 1 item(s).")).toBeTruthy()
+    );
+    expect(listDriveFolder.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
 });
