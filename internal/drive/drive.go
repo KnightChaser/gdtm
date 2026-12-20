@@ -26,6 +26,9 @@ type RemoteEntry struct {
 	MD5Checksum       string    `json:"md5Checksum,omitempty"`
 	SHA256Checksum    string    `json:"sha256Checksum,omitempty"`
 	CanDownload       bool      `json:"canDownload"`
+	CanAddChildren    *bool     `json:"canAddChildren,omitempty"`
+	CanRename         *bool     `json:"canRename,omitempty"`
+	CanTrash          *bool     `json:"canTrash,omitempty"`
 	Trashed           bool      `json:"trashed"`
 	IsFolder          bool      `json:"isFolder"`
 	IsGoogleNative    bool      `json:"isGoogleNative"`

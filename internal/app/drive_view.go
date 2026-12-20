@@ -20,6 +20,9 @@ type DriveEntry struct {
 	MD5Checksum       string   `json:"md5Checksum,omitempty"`
 	SHA256Checksum    string   `json:"sha256Checksum,omitempty"`
 	CanDownload       bool     `json:"canDownload"`
+	CanAddChildren    *bool    `json:"canAddChildren,omitempty"`
+	CanRename         *bool    `json:"canRename,omitempty"`
+	CanTrash          *bool    `json:"canTrash,omitempty"`
 	Trashed           bool     `json:"trashed"`
 	IsFolder          bool     `json:"isFolder"`
 	IsGoogleNative    bool     `json:"isGoogleNative"`
@@ -42,6 +45,9 @@ func driveEntryView(entry drive.RemoteEntry) DriveEntry {
 		MD5Checksum:       entry.MD5Checksum,
 		SHA256Checksum:    entry.SHA256Checksum,
 		CanDownload:       entry.CanDownload,
+		CanAddChildren:    entry.CanAddChildren,
+		CanRename:         entry.CanRename,
+		CanTrash:          entry.CanTrash,
 		Trashed:           entry.Trashed,
 		IsFolder:          entry.IsFolder,
 		IsGoogleNative:    entry.IsGoogleNative,

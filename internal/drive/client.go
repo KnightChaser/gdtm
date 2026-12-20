@@ -106,7 +106,7 @@ func (c *Client) GetAboutUser(ctx context.Context) (*auth.Account, error) {
 	return c.FetchUser(ctx, tok)
 }
 
-const driveFileFields = "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload)"
+const driveFileFields = "id,parents,name,mimeType,size,modifiedTime,version,headRevisionId,md5Checksum,sha256Checksum,hasThumbnail,thumbnailLink,trashed,capabilities(canDownload,canAddChildren,canRename,canTrash)"
 
 type driveFileJSON struct {
 	Parents        []string `json:"parents"`
@@ -123,7 +123,10 @@ type driveFileJSON struct {
 	ThumbnailLink  string   `json:"thumbnailLink"`
 	Trashed        bool     `json:"trashed"`
 	Capabilities   struct {
-		CanDownload bool `json:"canDownload"`
+		CanDownload    bool  `json:"canDownload"`
+		CanAddChildren *bool `json:"canAddChildren"`
+		CanRename      *bool `json:"canRename"`
+		CanTrash       *bool `json:"canTrash"`
 	} `json:"capabilities"`
 }
 
@@ -436,6 +439,9 @@ func toRemoteEntry(f driveFileJSON) (RemoteEntry, error) {
 		MD5Checksum:       f.MD5Checksum,
 		SHA256Checksum:    f.SHA256Checksum,
 		CanDownload:       f.Capabilities.CanDownload,
+		CanAddChildren:    f.Capabilities.CanAddChildren,
+		CanRename:         f.Capabilities.CanRename,
+		CanTrash:          f.Capabilities.CanTrash,
 		Trashed:           f.Trashed,
 		IsFolder:          isFolder,
 		IsGoogleNative:    isGoogleNative,

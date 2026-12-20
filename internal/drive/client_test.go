@@ -225,3 +225,40 @@ func TestValidateFolderAncestorAndTrashedChecks(t *testing.T) {
 		t.Fatalf("ValidateFolder(missing-id) = %v, want ErrNotFound", err)
 	}
 }
+
+func TestListChildrenParsesCapabilities(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"files": []map[string]any{
+				{
+					"id":       "ro-fld",
+					"name":     "ReadOnly",
+					"mimeType": FolderMimeType,
+					"capabilities": map[string]bool{
+						"canDownload":    false,
+						"canAddChildren": false,
+						"canRename":      false,
+						"canTrash":       false,
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client := NewClient(staticTokenSource("test-tok"))
+	client.BaseURL = srv.URL
+	entries, _, err := client.ListChildren(ctx, "root", "")
+	if err != nil {
+		t.Fatalf("ListChildren() = %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("len(entries) = %d, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.CanAddChildren == nil || *e.CanAddChildren || e.CanRename == nil || *e.CanRename || e.CanTrash == nil || *e.CanTrash {
+		t.Fatalf("capabilities = (%v, %v, %v), want all false", e.CanAddChildren, e.CanRename, e.CanTrash)
+	}
+}

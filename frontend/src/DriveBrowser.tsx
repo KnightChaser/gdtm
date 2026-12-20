@@ -667,6 +667,8 @@ export function DriveBrowser({
                 type="button"
                 className="context-menu-item"
                 role="menuitem"
+                disabled={contextMenu.entry.canAddChildren === false}
+                title={contextMenu.entry.canAddChildren === false ? "Read-only folder" : undefined}
                 onClick={() => {
                   const target = contextMenu.entry!;
                   setContextMenu(null);
@@ -683,6 +685,8 @@ export function DriveBrowser({
                 type="button"
                 className="context-menu-item"
                 role="menuitem"
+                disabled={contextMenu.entry.canRename === false}
+                title={contextMenu.entry.canRename === false ? "No permission to rename" : undefined}
                 onClick={() => {
                   const target = contextMenu.entry!;
                   setContextMenu(null);
@@ -697,6 +701,8 @@ export function DriveBrowser({
                 type="button"
                 className="context-menu-item danger"
                 role="menuitem"
+                disabled={contextMenu.entry.canTrash === false}
+                title={contextMenu.entry.canTrash === false ? "No permission to trash" : undefined}
                 onClick={() => {
                   const target = contextMenu.entry!;
                   setContextMenu(null);
@@ -759,6 +765,8 @@ export function DriveBrowser({
                   type="button"
                   className="context-menu-item"
                   role="menuitem"
+                  disabled={contextMenu.entry.canRename === false}
+                  title={contextMenu.entry.canRename === false ? "No permission to rename" : undefined}
                   onClick={() => {
                     const target = contextMenu.entry!;
                     setContextMenu(null);
@@ -770,24 +778,28 @@ export function DriveBrowser({
                   Rename
                 </button>
               )}
-              <button
-                type="button"
-                className="context-menu-item danger"
-                role="menuitem"
-                onClick={() => {
-                  const target = contextMenu.entry!;
-                  setContextMenu(null);
-                  if (selectedEntries.length > 1 && selectedIds.has(target.id)) {
-                    setTrashTargets(selectedEntries);
-                  } else {
-                    setTrashTargets([target]);
-                  }
-                }}
-              >
-                {selectedEntries.length > 1 && selectedIds.has(contextMenu.entry.id)
-                  ? `Move to trash (${selectedEntries.length})`
-                  : "Move to trash"}
-              </button>
+              {(() => {
+                const target = contextMenu.entry!;
+                const trashList = selectedEntries.length > 1 && selectedIds.has(target.id) ? selectedEntries : [target];
+                const cannotTrash = trashList.some((item) => item.canTrash === false);
+                return (
+                  <button
+                    type="button"
+                    className="context-menu-item danger"
+                    role="menuitem"
+                    disabled={cannotTrash}
+                    title={cannotTrash ? "No permission to trash" : undefined}
+                    onClick={() => {
+                      setContextMenu(null);
+                      setTrashTargets(trashList);
+                    }}
+                  >
+                    {selectedEntries.length > 1 && selectedIds.has(target.id)
+                      ? `Move to trash (${selectedEntries.length})`
+                      : "Move to trash"}
+                  </button>
+                );
+              })()}
             </>
           )}
         </div>

@@ -1062,4 +1062,36 @@ describe("App", () => {
     );
     expect(listDriveFolder.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("disables Set as Upload Destination, Rename, and Move to trash on read-only Drive folders", async () => {
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            id: "ro-fld",
+            name: "SharedReadOnly",
+            mimeType: "application/vnd.google-apps.folder",
+            sizeText: "—",
+            isFolder: true,
+            canDownload: false,
+            canAddChildren: false,
+            canRename: false,
+            canTrash: false
+          }
+        ],
+        nextPageToken: ""
+      })
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getAllByTitle("SharedReadOnly").length).toBeGreaterThan(0));
+
+    fireEvent.contextMenu(document.querySelector("tbody tr")!);
+    expect((screen.getByRole("menuitem", { name: "Set as Upload Destination" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("menuitem", { name: "Rename" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("menuitem", { name: "Move to trash" }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });

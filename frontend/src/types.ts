@@ -107,6 +107,9 @@ export interface RemoteEntry {
   size: number;
   modifiedTime: string;
   canDownload: boolean;
+  canAddChildren?: boolean;
+  canRename?: boolean;
+  canTrash?: boolean;
   isFolder: boolean;
   isGoogleNative: boolean;
   isShortcut: boolean;
