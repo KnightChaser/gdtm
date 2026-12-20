@@ -141,21 +141,13 @@ func TestAutoRenamePartReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var holdMu sync.Mutex
-	held := make(chan struct{})
+	held := make(chan struct{}, 2)
 	release := make(chan struct{})
-	var heldCount int
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.RawQuery, "alt=media") {
-			holdMu.Lock()
-			heldCount++
-			if heldCount <= 2 {
-				select {
-				case held <- struct{}{}:
-				default:
-				}
-			}
-			holdMu.Unlock()
+			held <- struct{}{}
 			<-release
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write([]byte("0123456789"))
@@ -181,11 +173,7 @@ func TestAutoRenamePartReservation(t *testing.T) {
 		t.Fatalf("initWithDBPath() = %v", err)
 	}
 	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
+		closeRelease()
 		Shutdown(a, ctx)
 	}()
 
@@ -214,14 +202,21 @@ func TestAutoRenamePartReservation(t *testing.T) {
 		t.Fatalf("concurrent EnqueueDownloadWithPolicy errors = (%v, %v)", r1.err, r2.err)
 	}
 
-	// Wait for at least one download to open its .part file.
-	select {
-	case <-held:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for download worker to enter media fetch")
+	// Wait for BOTH download workers to open their .part files and enter media fetch.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-held:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for download worker %d/2 to enter media fetch", i+1)
+		}
 	}
 
 	// Inspect registry, DB, and actual opened paths for both IDs.
+	seenParts := make(map[string]transfer.JobID, 2)
+	unrelatedRes, err := resolvePathIdentity(unrelatedPart)
+	if err != nil {
+		t.Fatalf("resolvePathIdentity(unrelatedPart) = %v", err)
+	}
 	for _, idStr := range []string{r1.view.ID, r2.view.ID} {
 		id := transfer.JobID(idStr)
 		job, err := a.store.GetJob(ctx, id)
@@ -232,22 +227,44 @@ func TestAutoRenamePartReservation(t *testing.T) {
 		if job.PartPath != wantPart {
 			t.Fatalf("job %s PartPath = %s, want %s", id, job.PartPath, wantPart)
 		}
+		if _, err := os.Stat(job.PartPath); err != nil {
+			t.Fatalf("expected opened part file %s to exist on disk: %v", job.PartPath, err)
+		}
+		tRes, err := resolvePathIdentity(job.LocalPath)
+		if err != nil {
+			t.Fatalf("resolvePathIdentity(LocalPath) = %v", err)
+		}
+		pRes, err := resolvePathIdentity(job.PartPath)
+		if err != nil {
+			t.Fatalf("resolvePathIdentity(PartPath) = %v", err)
+		}
+		if prev, dup := seenParts[pRes.key]; dup {
+			t.Fatalf("duplicate part path %s shared by %s and %s", pRes.key, prev, id)
+		}
+		seenParts[pRes.key] = id
+
 		a.paths.mu.Lock()
-		regTargetOwner := a.paths.downloadTargets[normalizePathKey(job.LocalPath)]
-		regPartOwner := a.paths.partPaths[normalizePathKey(job.PartPath)]
-		_, legacyReserved := a.paths.partPaths[normalizePathKey(unrelatedPart)]
+		regTargetOwner := a.paths.downloadTargets[tRes.key]
+		regPartOwner := a.paths.partPaths[pRes.key]
+		_, legacyReserved := a.paths.partPaths[unrelatedRes.key]
 		a.paths.mu.Unlock()
 		if regTargetOwner != id || regPartOwner != id {
-			t.Fatalf("registry owners for %s = (target:%s, part:%s), want %s", id, regTargetOwner, regPartOwner, id)
+			t.Fatalf("registry owners for %s = (target:%q, part:%q), want %q (rawTarget=%q resolvedTarget=%q rawPart=%q resolvedPart=%q)",
+				id, regTargetOwner, regPartOwner, id,
+				normalizePathKey(job.LocalPath), tRes.key, normalizePathKey(job.PartPath), pRes.key)
 		}
 		if legacyReserved {
 			t.Fatal("unrelated photo.jpg.part must not be reserved")
 		}
-		if err := a.paths.ReserveUpload("competing-up", job.PartPath); !errors.Is(err, ErrPathReserved) {
-			t.Fatalf("ReserveUpload on %s = %v, want ErrPathReserved", job.PartPath, err)
+		altPartSpelling := filepath.Join(dlDir, ".", filepath.Base(job.PartPath))
+		if runtime.GOOS == "windows" {
+			altPartSpelling = strings.ToUpper(altPartSpelling)
 		}
-		if err := a.paths.ReserveDownload("competing-dl", job.PartPath, job.PartPath+".other"); !errors.Is(err, ErrPathReserved) {
-			t.Fatalf("ReserveDownload targeting %s = %v, want ErrPathReserved", job.PartPath, err)
+		if err := a.paths.ReserveUpload("competing-up", altPartSpelling); !errors.Is(err, ErrPathReserved) {
+			t.Fatalf("ReserveUpload on %s = %v, want ErrPathReserved", altPartSpelling, err)
+		}
+		if err := a.paths.ReserveDownload("competing-dl", altPartSpelling, job.PartPath+".other"); !errors.Is(err, ErrPathReserved) {
+			t.Fatalf("ReserveDownload targeting %s = %v, want ErrPathReserved", altPartSpelling, err)
 		}
 	}
 
@@ -258,7 +275,7 @@ func TestAutoRenamePartReservation(t *testing.T) {
 	}
 
 	// Release media fetches and pause/cancel remaining work.
-	close(release)
+	closeRelease()
 	_ = a.PauseAllJobs()
 	_ = a.CancelJobs([]string{r1.view.ID, r2.view.ID})
 
