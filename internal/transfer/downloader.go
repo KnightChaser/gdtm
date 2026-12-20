@@ -83,8 +83,10 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if j.Direction != DirectionDownload {
 		return fmt.Errorf("job %s is not a download job", id)
 	}
-	if err = d.store.UpdateJobState(ctx, id, StatePreparing, "", ""); err != nil {
-		return err
+	if j.State != StatePreparing {
+		if err = d.store.UpdateJobState(ctx, id, StatePreparing, "", ""); err != nil {
+			return err
+		}
 	}
 	retry := &requestRetry{
 		store:     d.store,

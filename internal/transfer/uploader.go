@@ -93,8 +93,10 @@ func (u *Uploader) RunUpload(ctx context.Context, id JobID, src UploadSource) (*
 	if job.Direction != DirectionUpload {
 		return nil, fmt.Errorf("job %s is not an upload job", id)
 	}
-	if err := u.store.UpdateJobState(ctx, id, StatePreparing, "", ""); err != nil {
-		return nil, err
+	if job.State != StatePreparing {
+		if err := u.store.UpdateJobState(ctx, id, StatePreparing, "", ""); err != nil {
+			return nil, err
+		}
 	}
 
 	total := src.Size()

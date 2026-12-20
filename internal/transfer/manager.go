@@ -76,6 +76,7 @@ type Manager struct {
 	notifyCh     chan struct{}
 	stopCh       chan struct{}
 	wg           sync.WaitGroup
+	onBeforeRun  func(id JobID, gen uint64)
 }
 
 func NewManager(runner RunnerFunc, sink func(TelemetrySnapshot)) *Manager {
@@ -208,6 +209,9 @@ func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, 
 	if j.State == StatePausing || j.State == StateCancelling {
 		return context.Canceled
 	}
+	if to == StatePreparing && j.State == StatePreparing && category == "" && message == "" {
+		return nil
+	}
 	r.err = m.setLocked(ctx, j, to, category, message)
 	// Final outcomes are published after runOne has joined the writer and
 	// reloaded its durable offset. Intermediate states flush immediately.
@@ -271,6 +275,10 @@ func AllowedActions(j *Job, hasValidator bool) ActionFlags {
 
 func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string) error {
 	m.mu.Lock()
+	if m.barrier {
+		m.mu.Unlock()
+		return ErrManagerBusy
+	}
 	if m.stopped || m.active[id] != nil {
 		m.mu.Unlock()
 		return ErrInvalidTransition
@@ -534,7 +542,7 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 		}
 	}
 	for id, j := range m.jobs {
-		if j.State == StateQueued && !queuedSet[id] {
+		if j.State == StateQueued && m.active[id] == nil && !queuedSet[id] {
 			queuedSet[id] = true
 			queuedIDs = append(queuedIDs, id)
 		}
@@ -590,6 +598,10 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 // ResumeAll transitions paused jobs back to Queued in a single batch and wakes the worker.
 func (m *Manager) ResumeAll(ctx context.Context, pausedIDs []JobID, batchResume func([]JobID) error) error {
 	m.mu.Lock()
+	if m.barrier {
+		m.mu.Unlock()
+		return ErrManagerBusy
+	}
 	if m.stopped {
 		m.mu.Unlock()
 		return ErrInvalidTransition
@@ -766,6 +778,21 @@ func (m *Manager) workerLoop() {
 					break
 				}
 				m.queue = m.queue[1:]
+				if m.store != nil {
+					admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					admitErr := m.setLocked(admitCtx, j, StatePreparing, j.ErrorCategory, "")
+					admitCancel()
+					if admitErr != nil {
+						j.State = StateFailedRecoverable
+						j.ErrorCategory = CategoryRecoveryRequired
+						j.SanitizedError = ErrRecoveryRequired.Error()
+						m.snapshotLocked(j)
+						m.unlockAndDeliver()
+						continue
+					}
+				} else {
+					j.State = StateTransferring
+				}
 				ctx, cancel := context.WithCancel(context.Background())
 				m.nextGen++
 				r := &execution{
@@ -785,10 +812,7 @@ func (m *Manager) workerLoop() {
 				})
 				r.ctx = context.WithValue(context.WithValue(ctx, activityKey{}, start), hashKey{}, startHash)
 				m.active[id] = r
-				if m.store == nil {
-					j.State = StateTransferring
-					m.snapshotLocked(j)
-				}
+				m.snapshotLocked(j)
 				cp := *j
 				m.workers.Add(1)
 				m.unlockAndDeliver()
@@ -800,6 +824,9 @@ func (m *Manager) workerLoop() {
 
 func (m *Manager) runOne(r *execution, job Job) {
 	defer m.workers.Done()
+	if m.onBeforeRun != nil {
+		m.onBeforeRun(r.id, r.gen)
+	}
 	err := r.ctx.Err()
 	if err == nil {
 		err = m.runner(r.ctx, &job, func(n int64) { m.progress(r, n) })
