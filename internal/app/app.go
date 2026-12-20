@@ -127,6 +127,10 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	if err != nil {
 		return errors.Join(transfer.ErrRecoveryRequired, err, store.Close())
 	}
+	pendingIntents, err := store.ListCleanupIntents(ctx)
+	if err != nil {
+		return errors.Join(transfer.ErrRecoveryRequired, err, store.Close())
+	}
 
 	a.mu.Lock()
 	a.dataDir = filepath.Dir(dbPath)
@@ -136,6 +140,11 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.downloadClient = a.driveCli
 	a.paths = newPathRegistry()
 	a.paths.RebuildFromJobs(jobs)
+	for _, in := range pendingIntents {
+		if in.PartPath != "" {
+			_ = a.paths.ReserveDownload(in.JobID, "", in.PartPath)
+		}
+	}
 	a.cooldown = transfer.NewCooldownGate()
 	a.reqBudget = transfer.NewRequestBudget(transfer.DefaultRequestBudgetUnits, transfer.RequestBudgetWindow)
 	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {
@@ -147,6 +156,9 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
 	a.manager.SetConcurrency(a.prefs.MaxConcurrentFiles, a.prefs.ParallelFileMaxBytes())
 	a.mu.Unlock()
+	if len(pendingIntents) > 0 {
+		_ = a.processCleanupIntents(ctx, pendingIntents)
+	}
 	a.applyBandwidthLimits(a.prefs)
 	a.loadOrSeedStats(ctx, store)
 	return nil

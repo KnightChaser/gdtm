@@ -482,6 +482,7 @@ func (a *App) ResumeAllJobs() error {
 }
 
 // CancelJobs cancels multiple jobs in a single SQLite transaction. Requires all transfers to be paused first.
+// Stale Completed IDs are skipped and never overwritten.
 func (a *App) CancelJobs(ids []string) error {
 	if !a.beginTransfer() {
 		return transfer.ErrInvalidTransition
@@ -490,9 +491,6 @@ func (a *App) CancelJobs(ids []string) error {
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
-	if a.manager.HasRunnable() {
-		return errors.New("pause all transfers before running bulk cancel or clear queue")
-	}
 	jobIDs := dedupeJobIDs(ids)
 	if len(jobIDs) == 0 {
 		return nil
@@ -500,18 +498,110 @@ func (a *App) CancelJobs(ids []string) error {
 	ctx := context.Background()
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
+	var cancelledIDs []transfer.JobID
 	if err := a.manager.CancelBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
-		return a.store.BatchUpdateJobState(ctx, batch, transfer.StateCancelled)
+		cancelledIDs = append([]transfer.JobID(nil), batch...)
+		return a.store.BatchCancelJobs(ctx, batch)
 	}); err != nil {
 		return err
 	}
-	for _, id := range jobIDs {
+	var errs []error
+	for _, id := range cancelledIDs {
+		if j, err := a.store.GetJob(ctx, id); err == nil {
+			if err := a.abortIncomplete(ctx, j); err != nil {
+				errs = append(errs, fmt.Errorf("job %s: %w", id, err))
+			}
+		}
 		a.paths.Release(id)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
-// RemoveJobs removes multiple jobs in a single SQLite transaction. Requires all transfers to be paused first.
+func buildCleanupIntent(j *transfer.Job) (checkpoint.CleanupIntent, bool) {
+	if j == nil || j.State == transfer.StateCompleted {
+		return checkpoint.CleanupIntent{}, false
+	}
+	var intent checkpoint.CleanupIntent
+	intent.JobID = j.ID
+	intent.PartSize = -1
+	intent.CreatedAt = time.Now().UTC()
+	needed := false
+	if j.Direction == transfer.DirectionDownload && j.PartPath != "" {
+		intent.PartPath = j.PartPath
+		if info, err := os.Stat(j.PartPath); err == nil {
+			intent.PartSize = info.Size()
+			intent.PartModTime = info.ModTime().UTC().UnixNano()
+		}
+		needed = true
+	}
+	if j.Direction == transfer.DirectionUpload && len(j.EncryptedSessionURI) > 0 {
+		intent.EncryptedSessionURI = append([]byte(nil), j.EncryptedSessionURI...)
+		needed = true
+	}
+	return intent, needed
+}
+
+func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.CleanupIntent) error {
+	var errs []error
+	for _, in := range intents {
+		remaining := in
+		var itemErrs []error
+
+		if remaining.PartPath != "" {
+			info, err := os.Stat(remaining.PartPath)
+			if errors.Is(err, os.ErrNotExist) {
+				remaining.PartPath = ""
+				remaining.PartSize = -1
+				remaining.PartModTime = 0
+			} else if err != nil {
+				itemErrs = append(itemErrs, fmt.Errorf("stat part %s: %w", remaining.PartPath, err))
+			} else if remaining.PartSize >= 0 && (info.Size() != remaining.PartSize || info.ModTime().UTC().UnixNano() != remaining.PartModTime) {
+				itemErrs = append(itemErrs, fmt.Errorf("part file %s identity changed; refusing to delete", remaining.PartPath))
+			} else if err := os.Remove(remaining.PartPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				itemErrs = append(itemErrs, fmt.Errorf("remove part %s: %w", remaining.PartPath, err))
+			} else {
+				remaining.PartPath = ""
+				remaining.PartSize = -1
+				remaining.PartModTime = 0
+			}
+		}
+
+		if len(remaining.EncryptedSessionURI) > 0 {
+			rawURI, err := a.protector.Unprotect(remaining.EncryptedSessionURI)
+			if err != nil {
+				itemErrs = append(itemErrs, errors.New("session cleanup unavailable"))
+			} else if a.driveCli != nil {
+				abortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				abortErr := a.driveCli.AbortUploadSession(abortCtx, string(rawURI))
+				cancel()
+				if abortErr != nil {
+					itemErrs = append(itemErrs, errors.New("remote cleanup failed"))
+				} else {
+					remaining.EncryptedSessionURI = nil
+				}
+			} else {
+				remaining.EncryptedSessionURI = nil
+			}
+		}
+
+		if len(itemErrs) > 0 {
+			joined := errors.Join(itemErrs...)
+			remaining.LastError = joined.Error()
+			_ = a.store.UpdateCleanupIntent(ctx, remaining)
+			errs = append(errs, fmt.Errorf("job %s: %w", in.JobID, joined))
+			continue
+		}
+		if err := a.store.DeleteCleanupIntent(ctx, in.JobID); err != nil {
+			errs = append(errs, fmt.Errorf("job %s: %w", in.JobID, err))
+			continue
+		}
+		a.paths.Release(in.JobID)
+	}
+	return errors.Join(errs...)
+}
+
+// RemoveJobs removes multiple jobs in a single SQLite transaction, committing durable
+// cleanup intents before any filesystem or remote side effects.
 func (a *App) RemoveJobs(ids []string) error {
 	if !a.beginTransfer() {
 		return transfer.ErrInvalidTransition
@@ -520,9 +610,6 @@ func (a *App) RemoveJobs(ids []string) error {
 	if a.manager == nil || a.store == nil {
 		return errors.New("transfer manager not initialized")
 	}
-	if a.manager.HasRunnable() {
-		return errors.New("pause all transfers before running bulk cancel or clear queue")
-	}
 	jobIDs := dedupeJobIDs(ids)
 	if len(jobIDs) == 0 {
 		return nil
@@ -530,16 +617,35 @@ func (a *App) RemoveJobs(ids []string) error {
 	ctx := context.Background()
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
-	for _, id := range jobIDs {
-		if j, err := a.store.GetJob(ctx, id); err == nil {
-			if j.Direction == transfer.DirectionDownload && j.State != transfer.StateCompleted && j.PartPath != "" {
-				_ = os.Remove(j.PartPath)
+
+	var (
+		intents      []checkpoint.CleanupIntent
+		noIntentIDs  []transfer.JobID
+	)
+	if err := a.manager.RemoveBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
+		intents = nil
+		noIntentIDs = nil
+		validIDs := make([]transfer.JobID, 0, len(batch))
+		for _, id := range batch {
+			j, err := a.store.GetJob(ctx, id)
+			if err != nil {
+				continue
+			}
+			validIDs = append(validIDs, id)
+			if in, ok := buildCleanupIntent(j); ok {
+				intents = append(intents, in)
+			} else {
+				noIntentIDs = append(noIntentIDs, id)
 			}
 		}
+		return a.store.CommitRemovalWithIntents(ctx, validIDs, intents)
+	}); err != nil {
+		return err
 	}
-	return a.manager.RemoveBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
-		return a.store.BatchDeleteJobs(ctx, batch)
-	})
+	for _, id := range noIntentIDs {
+		a.paths.Release(id)
+	}
+	return a.processCleanupIntents(ctx, intents)
 }
 
 func dedupeJobIDs(ids []string) []transfer.JobID {
@@ -558,18 +664,27 @@ func dedupeJobIDs(ids []string) []transfer.JobID {
 func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {
 	a.cancelMu.Lock()
 	defer a.cancelMu.Unlock()
-	job, err := a.cancelAndClean(ctx, id)
+	if err := a.manager.Cancel(ctx, id); err != nil {
+		return err
+	}
+	job, err := a.store.GetJob(ctx, id)
 	if err != nil {
 		return err
 	}
-	if job.Direction == transfer.DirectionDownload && job.State != transfer.StateCompleted && job.PartPath != "" {
-		if err := os.Remove(job.PartPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	var intents []checkpoint.CleanupIntent
+	if in, ok := buildCleanupIntent(job); ok {
+		intents = append(intents, in)
 	}
-	return a.manager.RemoveWithCommit(ctx, id, func() error {
-		return a.store.DeleteJob(ctx, id)
-	})
+	if err := a.manager.RemoveWithCommit(ctx, id, func() error {
+		return a.store.CommitRemovalWithIntents(ctx, []transfer.JobID{id}, intents)
+	}); err != nil {
+		return err
+	}
+	if len(intents) == 0 {
+		a.paths.Release(id)
+		return nil
+	}
+	return a.processCleanupIntents(ctx, intents)
 }
 
 // workerStore delegates checkpoint data to SQLite and lifecycle decisions to Manager.

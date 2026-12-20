@@ -709,6 +709,7 @@ func (m *Manager) ResumeAll(ctx context.Context, pausedIDs []JobID, batchResume 
 }
 
 // CancelBatch cancels multiple non-running jobs in one transaction. Requires no active/queued jobs.
+// Stale Completed or already-Cancelled IDs are skipped so Completed is never overwritten.
 func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]JobID) error) error {
 	m.mu.Lock()
 	if m.barrier {
@@ -723,17 +724,34 @@ func (m *Manager) CancelBatch(ctx context.Context, ids []JobID, commit func([]Jo
 		m.mu.Unlock()
 		return errors.New("pause all active transfers before bulk cancel")
 	}
+	eligible := make([]JobID, 0, len(ids))
+	eligibleJobs := make([]*Job, 0, len(ids))
+	for _, id := range ids {
+		j, err := m.loadLocked(ctx, id)
+		if err != nil {
+			continue
+		}
+		if j.State == StateCompleted || j.State == StateCancelled {
+			continue
+		}
+		eligible = append(eligible, id)
+		eligibleJobs = append(eligibleJobs, j)
+	}
+	if len(eligible) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
 	if commit != nil {
-		if err := commit(ids); err != nil {
+		if err := commit(eligible); err != nil {
 			m.mu.Unlock()
 			return errors.Join(ErrRecoveryRequired, err)
 		}
 	}
-	for _, id := range ids {
-		if j, ok := m.jobs[id]; ok {
-			j.State = StateCancelled
-			m.snapshotLocked(j)
-		}
+	for _, j := range eligibleJobs {
+		j.State = StateCancelled
+		j.ErrorCategory = ""
+		j.SanitizedError = ""
+		m.snapshotLocked(j)
 	}
 	m.unlockAndDeliver()
 	return nil

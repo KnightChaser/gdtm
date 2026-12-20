@@ -158,17 +158,41 @@ func (s *SQLiteStore) Migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 2;`).Scan(&v2Count); err != nil {
 			return err
 		}
-		if v2Count > 0 {
-			return nil
+		if v2Count == 0 {
+			const v2Schema = `
+				ALTER TABLE jobs ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0;
+				UPDATE jobs SET queue_order = created_at WHERE queue_order = 0;
+			`
+			if _, err := tx.ExecContext(ctx, v2Schema); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?);`, time.Now().UnixNano()); err != nil {
+				return err
+			}
 		}
-		const v2Schema = `
-			ALTER TABLE jobs ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0;
-			UPDATE jobs SET queue_order = created_at WHERE queue_order = 0;
-		`
-		if _, err := tx.ExecContext(ctx, v2Schema); err != nil {
+
+		var v3Count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 3;`).Scan(&v3Count); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?);`, time.Now().UnixNano())
+		if v3Count > 0 {
+			return nil
+		}
+		const v3Schema = `
+			CREATE TABLE cleanup_intents (
+				job_id TEXT PRIMARY KEY,
+				part_path TEXT NOT NULL DEFAULT '',
+				part_size INTEGER NOT NULL DEFAULT -1,
+				part_mod_time INTEGER NOT NULL DEFAULT 0,
+				encrypted_session_uri BLOB,
+				last_error TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL
+			);
+		`
+		if _, err := tx.ExecContext(ctx, v3Schema); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?);`, time.Now().UnixNano())
 		return err
 	})
 }
@@ -546,6 +570,129 @@ func (s *SQLiteStore) BatchUpdateJobState(ctx context.Context, ids []transfer.Jo
 		}
 		return nil
 	})
+}
+
+// CleanupIntent records durable post-commit file/session cleanup work for a removed job.
+type CleanupIntent struct {
+	JobID               transfer.JobID
+	PartPath            string
+	PartSize            int64
+	PartModTime         int64
+	EncryptedSessionURI []byte
+	LastError           string
+	CreatedAt           time.Time
+}
+
+// BatchCancelJobs transitions eligible non-terminal jobs to Cancelled in a single transaction.
+func (s *SQLiteStore) BatchCancelJobs(ctx context.Context, ids []transfer.JobID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	now := time.Now().UTC().UnixNano()
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `
+			UPDATE jobs
+			SET state = ?, error_category = '', sanitized_error = '', updated_at = ?
+			WHERE id = ? AND state NOT IN ('Completed', 'Cancelled');
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, id := range ids {
+			if _, err := stmt.ExecContext(ctx, string(transfer.StateCancelled), now, string(id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CommitRemovalWithIntents atomically records cleanup intents and deletes the job rows.
+func (s *SQLiteStore) CommitRemovalWithIntents(ctx context.Context, ids []transfer.JobID, intents []CleanupIntent) error {
+	if len(ids) == 0 && len(intents) == 0 {
+		return nil
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if len(intents) > 0 {
+			ins, err := tx.PrepareContext(ctx, `
+				INSERT OR REPLACE INTO cleanup_intents (
+					job_id, part_path, part_size, part_mod_time, encrypted_session_uri, last_error, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?);
+			`)
+			if err != nil {
+				return err
+			}
+			defer ins.Close()
+			for _, in := range intents {
+				created := in.CreatedAt
+				if created.IsZero() {
+					created = time.Now().UTC()
+				}
+				if _, err := ins.ExecContext(ctx,
+					string(in.JobID), in.PartPath, in.PartSize, in.PartModTime,
+					in.EncryptedSessionURI, in.LastError, created.UnixNano(),
+				); err != nil {
+					return err
+				}
+			}
+		}
+		if len(ids) > 0 {
+			del, err := tx.PrepareContext(ctx, `DELETE FROM jobs WHERE id = ?;`)
+			if err != nil {
+				return err
+			}
+			defer del.Close()
+			for _, id := range ids {
+				if _, err := del.ExecContext(ctx, string(id)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// ListCleanupIntents returns all pending cleanup intents ordered by creation time.
+func (s *SQLiteStore) ListCleanupIntents(ctx context.Context) ([]CleanupIntent, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT job_id, part_path, part_size, part_mod_time, encrypted_session_uri, last_error, created_at
+		FROM cleanup_intents
+		ORDER BY created_at ASC, job_id ASC;
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CleanupIntent
+	for rows.Next() {
+		var in CleanupIntent
+		var id string
+		var created int64
+		if err := rows.Scan(&id, &in.PartPath, &in.PartSize, &in.PartModTime, &in.EncryptedSessionURI, &in.LastError, &created); err != nil {
+			return nil, err
+		}
+		in.JobID = transfer.JobID(id)
+		in.CreatedAt = time.Unix(0, created).UTC()
+		out = append(out, in)
+	}
+	return out, rows.Err()
+}
+
+// UpdateCleanupIntent updates remaining pending work and error state for an existing cleanup intent.
+func (s *SQLiteStore) UpdateCleanupIntent(ctx context.Context, in CleanupIntent) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE cleanup_intents
+		SET part_path = ?, part_size = ?, part_mod_time = ?, encrypted_session_uri = ?, last_error = ?
+		WHERE job_id = ?;
+	`, in.PartPath, in.PartSize, in.PartModTime, in.EncryptedSessionURI, in.LastError, string(in.JobID))
+	return err
+}
+
+// DeleteCleanupIntent removes a resolved cleanup intent.
+func (s *SQLiteStore) DeleteCleanupIntent(ctx context.Context, jobID transfer.JobID) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM cleanup_intents WHERE job_id = ?;`, string(jobID))
+	return err
 }
 
 // BatchDeleteJobs deletes multiple jobs in a single SQLite transaction.
