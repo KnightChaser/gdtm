@@ -318,3 +318,85 @@ func TestCleanupRecovery(t *testing.T) {
 		t.Fatalf("incomplete download part should be removed: err=%v", err)
 	}
 }
+
+func TestCleanupMissingIdentityRefusesDeletion(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "legacy_neg1.db")
+	dlDir := filepath.Join(dir, "downloads")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Legacy -1 intent must never delete unrelated bytes across restarts.
+	unrelatedPath := filepath.Join(dlDir, "unrelated.bin.j-old.part")
+	unrelatedContent := []byte("unrelated-user-bytes-must-survive")
+
+	a1 := NewApp()
+	a1.ctx = ctx
+	a1.emit = func(context.Context, string, ...any) {}
+	a1.protector = testSecrets{}
+	if err := a1.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath(1) = %v", err)
+	}
+	if err := a1.store.CommitRemovalWithIntents(ctx, nil, []checkpoint.CleanupIntent{
+		{JobID: "j-old", PartPath: unrelatedPath, PartSize: -1, PartModTime: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	Shutdown(a1, ctx)
+
+	// Create unrelated bytes at that path after the legacy -1 intent was stored.
+	if err := os.WriteFile(unrelatedPath, unrelatedContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart twice: unrelated bytes must survive both restarts and intent remains pending.
+	for restart := 1; restart <= 2; restart++ {
+		ax := NewApp()
+		ax.ctx = ctx
+		ax.emit = func(context.Context, string, ...any) {}
+		ax.protector = testSecrets{}
+		if err := ax.initWithDBPath(ctx, dbPath); err != nil {
+			t.Fatalf("initWithDBPath(restart=%d) = %v", restart, err)
+		}
+		got, err := os.ReadFile(unrelatedPath)
+		if err != nil || string(got) != string(unrelatedContent) {
+			Shutdown(ax, ctx)
+			t.Fatalf("restart %d: unrelated bytes altered/deleted: err=%v data=%q", restart, err, got)
+		}
+		intents, err := ax.store.ListCleanupIntents(ctx)
+		if err != nil || len(intents) != 1 || intents[0].JobID != "j-old" {
+			Shutdown(ax, ctx)
+			t.Fatalf("restart %d: pending intents = %+v (err=%v), want j-old", restart, intents, err)
+		}
+		Shutdown(ax, ctx)
+	}
+
+	// 2. Permission error during stat before commit must abort removal without deleting DB row.
+	aPerm := NewApp()
+	aPerm.ctx = ctx
+	aPerm.emit = func(context.Context, string, ...any) {}
+	aPerm.protector = testSecrets{}
+	if err := aPerm.initWithDBPath(ctx, dbPath); err != nil {
+		t.Fatalf("initWithDBPath(perm) = %v", err)
+	}
+	defer Shutdown(aPerm, ctx)
+
+	now := time.Now().UTC()
+	permPart := filepath.Join(dlDir, "perm.bin.j-perm.part")
+	if err := aPerm.store.CreateJob(ctx, &transfer.Job{
+		ID: "j-perm", Direction: transfer.DirectionDownload, State: transfer.StatePaused,
+		AccountID: "acct-1", LocalPath: filepath.Join(dlDir, "perm.bin"), PartPath: permPart,
+		OriginalName: "perm.bin", TotalBytes: 10, ChunkSize: 10, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	aPerm.statPart = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
+	if err := aPerm.RemoveJobs([]string{"j-perm"}); err == nil {
+		t.Fatal("RemoveJobs with stat permission error = nil, want error")
+	}
+	if _, err := aPerm.store.GetJob(ctx, "j-perm"); err != nil {
+		t.Fatalf("j-perm row must remain in DB when stat fails before commit: %v", err)
+	}
+}

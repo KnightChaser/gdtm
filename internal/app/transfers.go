@@ -517,9 +517,9 @@ func (a *App) CancelJobs(ids []string) error {
 	return errors.Join(errs...)
 }
 
-func buildCleanupIntent(j *transfer.Job) (checkpoint.CleanupIntent, bool) {
+func (a *App) buildCleanupIntent(j *transfer.Job) (checkpoint.CleanupIntent, bool, error) {
 	if j == nil || j.State == transfer.StateCompleted {
-		return checkpoint.CleanupIntent{}, false
+		return checkpoint.CleanupIntent{}, false, nil
 	}
 	var intent checkpoint.CleanupIntent
 	intent.JobID = j.ID
@@ -527,18 +527,26 @@ func buildCleanupIntent(j *transfer.Job) (checkpoint.CleanupIntent, bool) {
 	intent.CreatedAt = time.Now().UTC()
 	needed := false
 	if j.Direction == transfer.DirectionDownload && j.PartPath != "" {
-		intent.PartPath = j.PartPath
-		if info, err := os.Stat(j.PartPath); err == nil {
+		statFn := a.statPart
+		if statFn == nil {
+			statFn = os.Stat
+		}
+		info, err := statFn(j.PartPath)
+		if err == nil {
+			intent.PartPath = j.PartPath
 			intent.PartSize = info.Size()
 			intent.PartModTime = info.ModTime().UTC().UnixNano()
+			needed = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return checkpoint.CleanupIntent{}, false, fmt.Errorf("stat part %s: %w", j.PartPath, err)
 		}
-		needed = true
+		// Confirmed os.ErrNotExist: no future file deletion obligation.
 	}
 	if j.Direction == transfer.DirectionUpload && len(j.EncryptedSessionURI) > 0 {
 		intent.EncryptedSessionURI = append([]byte(nil), j.EncryptedSessionURI...)
 		needed = true
 	}
-	return intent, needed
+	return intent, needed, nil
 }
 
 func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.CleanupIntent) error {
@@ -548,21 +556,25 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 		var itemErrs []error
 
 		if remaining.PartPath != "" {
-			info, err := os.Stat(remaining.PartPath)
-			if errors.Is(err, os.ErrNotExist) {
-				remaining.PartPath = ""
-				remaining.PartSize = -1
-				remaining.PartModTime = 0
-			} else if err != nil {
-				itemErrs = append(itemErrs, fmt.Errorf("stat part %s: %w", remaining.PartPath, err))
-			} else if remaining.PartSize >= 0 && (info.Size() != remaining.PartSize || info.ModTime().UTC().UnixNano() != remaining.PartModTime) {
-				itemErrs = append(itemErrs, fmt.Errorf("part file %s identity changed; refusing to delete", remaining.PartPath))
-			} else if err := os.Remove(remaining.PartPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				itemErrs = append(itemErrs, fmt.Errorf("remove part %s: %w", remaining.PartPath, err))
+			if remaining.PartSize < 0 {
+				itemErrs = append(itemErrs, fmt.Errorf("part file %s has unverified identity; refusing to delete", remaining.PartPath))
 			} else {
-				remaining.PartPath = ""
-				remaining.PartSize = -1
-				remaining.PartModTime = 0
+				info, err := os.Stat(remaining.PartPath)
+				if errors.Is(err, os.ErrNotExist) {
+					remaining.PartPath = ""
+					remaining.PartSize = -1
+					remaining.PartModTime = 0
+				} else if err != nil {
+					itemErrs = append(itemErrs, fmt.Errorf("stat part %s: %w", remaining.PartPath, err))
+				} else if info.Size() != remaining.PartSize || info.ModTime().UTC().UnixNano() != remaining.PartModTime {
+					itemErrs = append(itemErrs, fmt.Errorf("part file %s identity changed; refusing to delete", remaining.PartPath))
+				} else if err := os.Remove(remaining.PartPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					itemErrs = append(itemErrs, fmt.Errorf("remove part %s: %w", remaining.PartPath, err))
+				} else {
+					remaining.PartPath = ""
+					remaining.PartSize = -1
+					remaining.PartModTime = 0
+				}
 			}
 		}
 
@@ -632,7 +644,11 @@ func (a *App) RemoveJobs(ids []string) error {
 				continue
 			}
 			validIDs = append(validIDs, id)
-			if in, ok := buildCleanupIntent(j); ok {
+			in, ok, err := a.buildCleanupIntent(j)
+			if err != nil {
+				return err
+			}
+			if ok {
 				intents = append(intents, in)
 			} else {
 				noIntentIDs = append(noIntentIDs, id)
@@ -672,7 +688,11 @@ func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {
 		return err
 	}
 	var intents []checkpoint.CleanupIntent
-	if in, ok := buildCleanupIntent(job); ok {
+	in, ok, err := a.buildCleanupIntent(job)
+	if err != nil {
+		return err
+	}
+	if ok {
 		intents = append(intents, in)
 	}
 	if err := a.manager.RemoveWithCommit(ctx, id, func() error {
