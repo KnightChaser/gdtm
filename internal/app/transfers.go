@@ -9,11 +9,40 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KnightChaser/gdtm/internal/auth"
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
 	"github.com/KnightChaser/gdtm/internal/platform"
 	"github.com/KnightChaser/gdtm/internal/transfer"
 	"github.com/google/uuid"
 )
+
+func (a *App) preflightGate(step string) {
+	a.mu.Lock()
+	fn := a.onPreflightStep
+	a.mu.Unlock()
+	if fn != nil {
+		fn(step)
+	}
+}
+
+// admitBoundJob atomically revalidates closing state and the captured (accountID, expectedGen)
+// snapshot under controlMu immediately before admitting job into Manager and SQLite.
+func (a *App) admitBoundJob(ctx context.Context, accountID string, expectedGen uint64, job *transfer.Job) error {
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
+	a.mu.Lock()
+	closing := a.closing
+	a.mu.Unlock()
+	if closing {
+		return transfer.ErrInvalidTransition
+	}
+	if err := a.authSvc.ValidateAccountGeneration(ctx, accountID, expectedGen); err != nil {
+		return err
+	}
+	return a.manager.EnqueueWithCommit(job, func() error {
+		return a.store.CreateJob(ctx, job)
+	})
+}
 
 // EnqueueUpload queues a local file for upload to remoteParentID.
 func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
@@ -25,10 +54,12 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 	if a.store == nil || a.manager == nil {
 		return JobView{}, errors.New("transfer manager not initialized")
 	}
-	acct, err := a.authSvc.CurrentAccount(context.Background())
+	ctx := context.Background()
+	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(ctx)
 	if err != nil {
 		return JobView{}, err
 	}
+	a.preflightGate("after_capture")
 	info, err := os.Stat(localPath)
 	if err != nil {
 		return JobView{}, err
@@ -40,10 +71,11 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 		remoteParentID = "root"
 	}
 	if a.driveCli != nil && remoteParentID != "root" {
-		if _, err := a.driveCli.ValidateFolder(context.Background(), remoteParentID); err != nil {
+		if _, err := a.driveCli.ValidateFolder(boundCtx, remoteParentID); err != nil {
 			return JobView{}, err
 		}
 	}
+	a.preflightGate("before_admit")
 
 	a.mu.Lock()
 	chunkSize := a.prefs.ChunkSizeBytes
@@ -70,9 +102,7 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := a.manager.EnqueueWithCommit(job, func() error {
-		return a.store.CreateJob(context.Background(), job)
-	}); err != nil {
+	if err := a.admitBoundJob(ctx, acct.ID, gen, job); err != nil {
 		a.paths.Release(job.ID)
 		return JobView{}, err
 	}
@@ -102,18 +132,20 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 		return BatchEnqueueResult{}, errors.New("transfer manager not initialized")
 	}
 	ctx := context.Background()
-	acct, err := a.authSvc.CurrentAccount(ctx)
+	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(ctx)
 	if err != nil {
 		return BatchEnqueueResult{}, err
 	}
+	a.preflightGate("after_capture")
 	if remoteParentID == "" {
 		remoteParentID = "root"
 	}
 	if a.driveCli != nil && remoteParentID != "root" {
-		if _, err := a.driveCli.ValidateFolder(ctx, remoteParentID); err != nil {
+		if _, err := a.driveCli.ValidateFolder(boundCtx, remoteParentID); err != nil {
 			return BatchEnqueueResult{}, err
 		}
 	}
+	a.preflightGate("before_admit")
 
 	a.mu.Lock()
 	chunkSize := a.prefs.ChunkSizeBytes
@@ -123,7 +155,10 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 	defer endProducer()
 
 	res := BatchEnqueueResult{Jobs: make([]JobView, 0, len(localPaths))}
-	for _, localPath := range localPaths {
+	for i, localPath := range localPaths {
+		if i > 0 {
+			a.preflightGate("between_batch_items")
+		}
 		info, err := os.Stat(localPath)
 		if err != nil {
 			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
@@ -154,11 +189,15 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		}
-		if err := a.manager.EnqueueWithCommit(job, func() error {
-			return a.store.CreateJob(ctx, job)
-		}); err != nil {
+		if err := a.admitBoundJob(ctx, acct.ID, gen, job); err != nil {
 			a.paths.Release(job.ID)
 			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
+			if errors.Is(err, auth.ErrAccountMismatch) || errors.Is(err, auth.ErrNotSignedIn) || errors.Is(err, transfer.ErrInvalidTransition) {
+				for _, rem := range localPaths[i+1:] {
+					res.Errors = append(res.Errors, BatchEnqueueItemError{Path: rem, Error: err.Error()})
+				}
+				break
+			}
 			continue
 		}
 		res.Jobs = append(res.Jobs, a.toJobView(job))
@@ -241,17 +280,20 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 	if a.store == nil || a.manager == nil {
 		return JobView{}, errors.New("transfer manager not initialized")
 	}
-	acct, err := a.authSvc.CurrentAccount(context.Background())
+	ctx := context.Background()
+	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(ctx)
 	if err != nil {
 		return JobView{}, err
 	}
-	meta, err := a.driveCli.GetFileMetadata(context.Background(), remoteFileID)
+	a.preflightGate("after_capture")
+	meta, err := a.driveCli.GetFileMetadata(boundCtx, remoteFileID)
 	if err != nil {
 		return JobView{}, err
 	}
 	if meta.UnsupportedReason != "" {
 		return JobView{}, errors.New(meta.UnsupportedReason)
 	}
+	a.preflightGate("before_admit")
 	id := transfer.JobID(uuid.NewString())
 	var cand downloadCandidate
 	switch conflictPolicy {
@@ -342,9 +384,7 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if err := a.manager.EnqueueWithCommit(job, func() error {
-		return a.store.CreateJob(context.Background(), job)
-	}); err != nil {
+	if err := a.admitBoundJob(ctx, acct.ID, gen, job); err != nil {
 		return JobView{}, err
 	}
 	committed = true
@@ -393,17 +433,29 @@ func (a *App) ResumeJob(id string) error {
 	if reason := a.paths.ConflictReason(transfer.JobID(id)); reason != "" {
 		return fmt.Errorf("%w: %s", ErrPathReserved, reason)
 	}
-	return a.runCommand(id, a.manager.Resume)
+	return a.runCommand(id, func(ctx context.Context, jid transfer.JobID) error {
+		a.controlMu.Lock()
+		defer a.controlMu.Unlock()
+		return a.manager.Resume(ctx, jid)
+	})
 }
 
 // RestartExpiredUpload authorizes a new session for the same Drive ID.
 func (a *App) RestartExpiredUpload(id string) error {
-	return a.runCommand(id, a.manager.RestartExpiredUpload)
+	return a.runCommand(id, func(ctx context.Context, jid transfer.JobID) error {
+		a.controlMu.Lock()
+		defer a.controlMu.Unlock()
+		return a.manager.RestartExpiredUpload(ctx, jid)
+	})
 }
 
 // AcknowledgeUnverified requests revalidation before accepting a missing checksum.
 func (a *App) AcknowledgeUnverified(id string) error {
-	return a.runCommand(id, a.manager.AcknowledgeUnverified)
+	return a.runCommand(id, func(ctx context.Context, jid transfer.JobID) error {
+		a.controlMu.Lock()
+		defer a.controlMu.Unlock()
+		return a.manager.AcknowledgeUnverified(ctx, jid)
+	})
 }
 
 func (a *App) CancelJob(id string) error {
@@ -633,6 +685,7 @@ func (a *App) buildCleanupIntent(j *transfer.Job) (checkpoint.CleanupIntent, boo
 	}
 	var intent checkpoint.CleanupIntent
 	intent.JobID = j.ID
+	intent.AccountID = j.AccountID
 	intent.PartSize = -1
 	intent.CreatedAt = time.Now().UTC()
 	needed := false
@@ -682,10 +735,14 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 		if len(remaining.EncryptedSessionURI) > 0 {
 			if a.driveCli == nil {
 				itemErrs = append(itemErrs, errors.New("remote cleanup client unavailable"))
+			} else if remaining.AccountID == "" {
+				itemErrs = append(itemErrs, errors.New("remote cleanup skipped: missing account identity"))
+			} else if boundCtx, bindErr := a.authSvc.BindAccount(ctx, remaining.AccountID); bindErr != nil {
+				itemErrs = append(itemErrs, errors.New("remote cleanup skipped due to account mismatch"))
 			} else if rawURI, err := a.protector.Unprotect(remaining.EncryptedSessionURI); err != nil {
 				itemErrs = append(itemErrs, errors.New("session cleanup unavailable"))
 			} else {
-				abortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				abortCtx, cancel := context.WithTimeout(boundCtx, 10*time.Second)
 				abortErr := a.driveCli.AbortUploadSession(abortCtx, string(rawURI))
 				cancel()
 				if abortErr != nil {
@@ -729,11 +786,11 @@ func (a *App) RemoveJobs(ids []string) error {
 		return nil
 	}
 	ctx := context.Background()
-	a.controlMu.Lock()
-	defer a.controlMu.Unlock()
 	if a.onBeforeRemoveCommit != nil {
 		a.onBeforeRemoveCommit()
 	}
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
 
 	var (
 		intents     []checkpoint.CleanupIntent

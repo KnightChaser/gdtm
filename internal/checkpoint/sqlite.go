@@ -199,16 +199,32 @@ func (s *SQLiteStore) Migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 4;`).Scan(&v4Count); err != nil {
 			return err
 		}
-		if v4Count > 0 {
-			return nil
+		if v4Count == 0 {
+			const v4Schema = `
+				ALTER TABLE cleanup_intents ADD COLUMN part_identity TEXT NOT NULL DEFAULT '';
+			`
+			if _, err := tx.ExecContext(ctx, v4Schema); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?);`, time.Now().UnixNano()); err != nil {
+				return err
+			}
 		}
-		const v4Schema = `
-			ALTER TABLE cleanup_intents ADD COLUMN part_identity TEXT NOT NULL DEFAULT '';
-		`
-		if _, err := tx.ExecContext(ctx, v4Schema); err != nil {
+
+		var v5Count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 5;`).Scan(&v5Count); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?);`, time.Now().UnixNano())
+		if v5Count > 0 {
+			return nil
+		}
+		const v5Schema = `
+			ALTER TABLE cleanup_intents ADD COLUMN account_id TEXT NOT NULL DEFAULT '';
+		`
+		if _, err := tx.ExecContext(ctx, v5Schema); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?);`, time.Now().UnixNano())
 		return err
 	})
 }
@@ -637,6 +653,7 @@ func (s *SQLiteStore) BatchUpdateJobState(ctx context.Context, ids []transfer.Jo
 // CleanupIntent records durable post-commit file/session cleanup work for a removed job.
 type CleanupIntent struct {
 	JobID               transfer.JobID
+	AccountID           string
 	PartPath            string
 	PartIdentity        string
 	PartSize            int64
@@ -680,8 +697,8 @@ func (s *SQLiteStore) CommitRemovalWithIntents(ctx context.Context, ids []transf
 		if len(intents) > 0 {
 			ins, err := tx.PrepareContext(ctx, `
 				INSERT OR REPLACE INTO cleanup_intents (
-					job_id, part_path, part_identity, part_size, part_mod_time, encrypted_session_uri, last_error, created_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+					job_id, account_id, part_path, part_identity, part_size, part_mod_time, encrypted_session_uri, last_error, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 			`)
 			if err != nil {
 				return err
@@ -693,7 +710,7 @@ func (s *SQLiteStore) CommitRemovalWithIntents(ctx context.Context, ids []transf
 					created = time.Now().UTC()
 				}
 				if _, err := ins.ExecContext(ctx,
-					string(in.JobID), in.PartPath, in.PartIdentity, in.PartSize, in.PartModTime,
+					string(in.JobID), in.AccountID, in.PartPath, in.PartIdentity, in.PartSize, in.PartModTime,
 					in.EncryptedSessionURI, in.LastError, created.UnixNano(),
 				); err != nil {
 					return err
@@ -719,7 +736,7 @@ func (s *SQLiteStore) CommitRemovalWithIntents(ctx context.Context, ids []transf
 // ListCleanupIntents returns all pending cleanup intents ordered by creation time.
 func (s *SQLiteStore) ListCleanupIntents(ctx context.Context) ([]CleanupIntent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT job_id, part_path, part_identity, part_size, part_mod_time, encrypted_session_uri, last_error, created_at
+		SELECT job_id, account_id, part_path, part_identity, part_size, part_mod_time, encrypted_session_uri, last_error, created_at
 		FROM cleanup_intents
 		ORDER BY created_at ASC, job_id ASC;
 	`)
@@ -732,7 +749,7 @@ func (s *SQLiteStore) ListCleanupIntents(ctx context.Context) ([]CleanupIntent, 
 		var in CleanupIntent
 		var id string
 		var created int64
-		if err := rows.Scan(&id, &in.PartPath, &in.PartIdentity, &in.PartSize, &in.PartModTime, &in.EncryptedSessionURI, &in.LastError, &created); err != nil {
+		if err := rows.Scan(&id, &in.AccountID, &in.PartPath, &in.PartIdentity, &in.PartSize, &in.PartModTime, &in.EncryptedSessionURI, &in.LastError, &created); err != nil {
 			return nil, err
 		}
 		in.JobID = transfer.JobID(id)
@@ -746,9 +763,9 @@ func (s *SQLiteStore) ListCleanupIntents(ctx context.Context) ([]CleanupIntent, 
 func (s *SQLiteStore) UpdateCleanupIntent(ctx context.Context, in CleanupIntent) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE cleanup_intents
-		SET part_path = ?, part_identity = ?, part_size = ?, part_mod_time = ?, encrypted_session_uri = ?, last_error = ?
+		SET account_id = ?, part_path = ?, part_identity = ?, part_size = ?, part_mod_time = ?, encrypted_session_uri = ?, last_error = ?
 		WHERE job_id = ?;
-	`, in.PartPath, in.PartIdentity, in.PartSize, in.PartModTime, in.EncryptedSessionURI, in.LastError, string(in.JobID))
+	`, in.AccountID, in.PartPath, in.PartIdentity, in.PartSize, in.PartModTime, in.EncryptedSessionURI, in.LastError, string(in.JobID))
 	return err
 }
 

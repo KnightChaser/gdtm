@@ -75,6 +75,7 @@ type App struct {
 	pendingReplaceApprovals map[string]replaceConsent
 	replaceJobs             map[transfer.JobID]replaceConsent
 	onDownloadFinalizeStep  func(id transfer.JobID, step string)
+	onPreflightStep         func(step string)
 	initErr             string
 	pendingCleanupCount int
 	pendingCleanupErr   string

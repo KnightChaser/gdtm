@@ -895,18 +895,18 @@ func (m *Manager) ResumeAll(ctx context.Context, pausedIDs []JobID, batchResume 
 	}
 	validIDs := make([]JobID, 0, len(pausedIDs))
 	validJobs := make([]*Job, 0, len(pausedIDs))
-	acctChecked := false
+	validatedAccts := make(map[string]bool)
 	for _, id := range pausedIDs {
 		j, err := m.loadLocked(ctx, id)
 		if err != nil || j.State != StatePaused {
 			continue
 		}
-		if m.validate != nil && !acctChecked {
+		if m.validate != nil && !validatedAccts[j.AccountID] {
 			if err := m.validate(ctx, j.AccountID); err != nil {
 				m.mu.Unlock()
 				return err
 			}
-			acctChecked = true
+			validatedAccts[j.AccountID] = true
 		}
 		validIDs = append(validIDs, id)
 		validJobs = append(validJobs, j)

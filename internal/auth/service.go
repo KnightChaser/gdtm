@@ -143,6 +143,39 @@ func (s *Service) AccountGeneration() uint64 {
 	return s.accountGen
 }
 
+// CaptureAccount returns the active account ID, its monotonic generation, and a context
+// bound to that exact (accountID, accountGen) snapshot in one synchronized lock acquisition.
+func (s *Service) CaptureAccount(ctx context.Context) (*Account, uint64, context.Context, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acct, err := s.loadAccountLocked(ctx)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	gen := s.accountGen
+	cp := *acct
+	return &cp, gen, WithAccountBinding(ctx, cp.ID, gen), nil
+}
+
+// ValidateAccountGeneration verifies that the active account and monotonic generation
+// still match the snapshot captured before preflight. Even an A -> B -> A switch fails
+// because accountGen has advanced.
+func (s *Service) ValidateAccountGeneration(ctx context.Context, expectedAccountID string, expectedGen uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if expectedGen != 0 && s.accountGen != expectedGen {
+		return fmt.Errorf("%w: credential generation changed", ErrAccountMismatch)
+	}
+	acct, err := s.loadAccountLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if acct.ID != expectedAccountID {
+		return fmt.Errorf("%w: active=%s job=%s", ErrAccountMismatch, acct.ID, expectedAccountID)
+	}
+	return nil
+}
+
 // BindAccount verifies expectedAccountID against the active account and returns a context
 // bound to both the account ID and current account generation in one synchronized check.
 func (s *Service) BindAccount(ctx context.Context, expectedAccountID string) (context.Context, error) {
