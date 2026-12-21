@@ -147,14 +147,28 @@ func TestDownloaderChecksumMismatchNeverCompletedAndIdempotentRename(t *testing.
 	}
 
 	// Crash-after-rename: .part is gone, target already exists with matching content.
+	// Without FinalizationIntent + matching stable file identity, remote hash alone must NOT adopt.
 	okTarget := filepath.Join(dir, "already-renamed.bin")
 	if err := os.WriteFile(okTarget, payload, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	storeNoIntent := newMemUploadStore(&Job{
+		ID: "drec-no-intent", Direction: DirectionDownload, RemoteFileID: "rf-ok", LocalPath: okTarget,
+		PartPath: platform.PartFilePath(okTarget, "drec-no-intent"), ConfirmedOffset: int64(len(payload)),
+		TotalBytes: int64(len(payload)), ChunkSize: 16, State: StatePaused,
+	})
+	if err := NewDownloader(storeNoIntent, &mockDownloadDrive{data: payload, sha256Hex: sha256Hex(payload)}).RunDownload(context.Background(), "drec-no-intent", false); err == nil {
+		t.Fatal("RunDownload() adopted existing target without FinalizationIntent/identity, want error")
+	}
+	okTargetID, idErr := platform.StablePathIdentity(okTarget)
+	if idErr != nil {
+		t.Fatalf("StablePathIdentity(okTarget) = %v", idErr)
 	}
 	storeReconcile := newMemUploadStore(&Job{
 		ID: "drec", Direction: DirectionDownload, RemoteFileID: "rf-ok", LocalPath: okTarget,
 		PartPath: platform.PartFilePath(okTarget, "drec"), ConfirmedOffset: int64(len(payload)),
 		TotalBytes: int64(len(payload)), ChunkSize: 16, State: StatePaused,
+		FinalizationIntent: true, SourceChecksum: sha256Hex(payload), LocalFileIdentity: okTargetID,
 	})
 	if err := NewDownloader(storeReconcile, &mockDownloadDrive{data: payload, sha256Hex: sha256Hex(payload)}).RunDownload(context.Background(), "drec", false); err != nil {
 		t.Fatalf("idempotent rename reconciliation error = %v", err)

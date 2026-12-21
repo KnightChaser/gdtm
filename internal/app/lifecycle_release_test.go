@@ -38,7 +38,7 @@ func TestBulkRemoveReleasesPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.mu.Lock()
-		a.replaceJobs = map[transfer.JobID]bool{"dl-paused": true}
+		a.replaceJobs = map[transfer.JobID]replaceConsent{"dl-paused": {}}
 		a.mu.Unlock()
 		now := time.Now().UTC()
 		if err := a.store.CreateJob(ctx, &transfer.Job{
@@ -53,7 +53,7 @@ func TestBulkRemoveReleasesPaths(t *testing.T) {
 			t.Fatalf("RemoveJobs() = %v", err)
 		}
 		a.mu.Lock()
-		staleReplace := a.replaceJobs["dl-paused"]
+		_, staleReplace := a.replaceJobs["dl-paused"]
 		a.mu.Unlock()
 		if staleReplace {
 			t.Fatal("replaceJobs consent was not evicted on bulk remove")
@@ -141,7 +141,7 @@ func TestBulkRemoveReleasesPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.mu.Lock()
-		a.replaceJobs = map[transfer.JobID]bool{"dl-done": true}
+		a.replaceJobs = map[transfer.JobID]replaceConsent{"dl-done": {}}
 		a.mu.Unlock()
 		now := time.Now().UTC()
 		job := &transfer.Job{
@@ -165,7 +165,7 @@ func TestBulkRemoveReleasesPaths(t *testing.T) {
 			t.Fatal("path reservation leaked when UI sink is disabled")
 		}
 		a.mu.Lock()
-		stale := a.replaceJobs["dl-done"]
+		_, stale := a.replaceJobs["dl-done"]
 		a.mu.Unlock()
 		if stale {
 			t.Fatal("replaceJobs leaked when UI sink is disabled")
@@ -252,7 +252,7 @@ func TestBulkRemoveReleasesPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.mu.Lock()
-		a.replaceJobs = map[transfer.JobID]bool{"j-keep": true}
+		a.replaceJobs = map[transfer.JobID]replaceConsent{"j-keep": {TargetPath: target}}
 		a.mu.Unlock()
 		now := time.Now().UTC()
 		if err := a.store.CreateJob(ctx, &transfer.Job{
@@ -283,7 +283,7 @@ func TestBulkRemoveReleasesPaths(t *testing.T) {
 			t.Fatal("target reservation was lost on failed removal")
 		}
 		a.mu.Lock()
-		keptReplace := a.replaceJobs["j-keep"]
+		_, keptReplace := a.replaceJobs["j-keep"]
 		a.mu.Unlock()
 		if !keptReplace {
 			t.Fatal("replaceJobs consent was lost on failed removal")

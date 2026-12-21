@@ -26,6 +26,7 @@ export interface DownloadConflict {
   exists: boolean;
   targetPath: string;
   suggestedName?: string;
+  approvalToken?: string;
 }
 
 export interface AuthStatus {

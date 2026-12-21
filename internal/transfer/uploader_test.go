@@ -56,6 +56,9 @@ func (m *memUploadStore) SaveEvidence(_ context.Context, j *Job) error {
 	current.SourceChecksum, current.RemoteChecksum = j.SourceChecksum, j.RemoteChecksum
 	current.VerificationLevel, current.VerificationResult = j.VerificationLevel, j.VerificationResult
 	current.FinalizationIntent, current.RemoteVersion = j.FinalizationIntent, j.RemoteVersion
+	if j.LocalFileIdentity != "" {
+		current.LocalFileIdentity = j.LocalFileIdentity
+	}
 	return nil
 }
 

@@ -269,6 +269,14 @@ func TestCancelDuringFinalization(t *testing.T) {
 			if err := os.WriteFile(target, priorTarget, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			var approved *platform.TargetIdentity
+			if tc.allowRepl {
+				ident, idErr := platform.CaptureTargetIdentity(target)
+				if idErr != nil {
+					t.Fatalf("CaptureTargetIdentity() = %v", idErr)
+				}
+				approved = &ident
+			}
 			part := platform.PartFilePath(target, "j-fin")
 			job := &Job{
 				ID: "j-fin", Direction: DirectionDownload, RemoteFileID: "rf-1",
@@ -289,6 +297,12 @@ func TestCancelDuringFinalization(t *testing.T) {
 					func(c context.Context) error { return mgr.BeginFinalization(c, j.ID) },
 					func() error { return mgr.CompleteFinalization(j.ID) },
 				)
+				dl.SetAbortFinalizationHook(func(to State, category, message string) error {
+					return mgr.AbortFinalization(j.ID, to, category, message)
+				})
+				if approved != nil {
+					dl.SetApprovedReplace(approved)
+				}
 				dl.onFinalizeStep = func(step string) {
 					if step == tc.gate {
 						once.Do(func() { close(entered) })

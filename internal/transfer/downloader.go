@@ -38,10 +38,13 @@ type Downloader struct {
 	now            func() time.Time
 	preFinalize    func(partPath, targetPath string) error
 	onPartOpen     func(partPath string, info os.FileInfo) error
-	beginFinalize  func(ctx context.Context) error
-	commitComplete func() error
-	onFinalizeStep func(step string)
-	stableIdentity func(*os.File) (string, error)
+	beginFinalize   func(ctx context.Context) error
+	commitComplete  func() error
+	abortFinalize   func(to State, category, message string) error
+	approvedReplace *platform.TargetIdentity
+	onReplaceRevoke func()
+	onFinalizeStep  func(step string)
+	stableIdentity  func(*os.File) (string, error)
 }
 
 // SetBandwidthLimiter attaches a dynamic rate limiter to network range downloads.
@@ -80,6 +83,32 @@ func (d *Downloader) SetOnPartOpen(fn func(partPath string, info os.FileInfo) er
 func (d *Downloader) SetFinalizationHooks(begin func(ctx context.Context) error, commit func() error) {
 	d.beginFinalize = begin
 	d.commitComplete = commit
+}
+
+// SetAbortFinalizationHook registers a manager-owned bounded hook to record
+// ActionRequired when publication fails after BeginFinalization.
+func (d *Downloader) SetAbortFinalizationHook(abort func(to State, category, message string) error) {
+	d.abortFinalize = abort
+}
+
+// SetApprovedReplace binds the backend-captured target identity authorized for replacement.
+func (d *Downloader) SetApprovedReplace(approved *platform.TargetIdentity) {
+	if approved == nil {
+		d.approvedReplace = nil
+		return
+	}
+	cp := *approved
+	d.approvedReplace = &cp
+}
+
+// SetOnReplaceRevoked registers a callback invoked when stale replace consent is revoked on conflict.
+func (d *Downloader) SetOnReplaceRevoked(fn func()) {
+	d.onReplaceRevoke = fn
+}
+
+// SetOnFinalizeStep registers a deterministic step barrier hook for tests.
+func (d *Downloader) SetOnFinalizeStep(fn func(step string)) {
+	d.onFinalizeStep = fn
 }
 
 // NewDownloader creates a Downloader wired to store and driveClient.
@@ -132,13 +161,16 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		part = platform.PartFilePath(j.LocalPath, string(id))
 	}
 	path := part
-	// Reconcile a prior rename only with digest evidence. A same-size
-	// existing destination without a checkpoint is never treated as ours.
+	// Reconcile a prior rename only with durable finalization intent, verified digest,
+	// and matching stable file identity. A remote hash alone establishes content equality, not ownership.
 	if _, err := os.Lstat(part); errors.Is(err, os.ErrNotExist) && j.ConfirmedOffset == j.TotalBytes {
 		if info, err := os.Lstat(j.LocalPath); err == nil && !allowReplace {
-			hasEvidence := j.RemoteChecksum != "" || (j.FinalizationIntent && j.SourceChecksum != "")
-			if !info.Mode().IsRegular() || info.Size() != j.TotalBytes || !hasEvidence {
-				return mismatch(ctx, d.store, j, "target_exists", "Cannot identify existing target")
+			if !info.Mode().IsRegular() || info.Size() != j.TotalBytes || !j.FinalizationIntent || j.SourceChecksum == "" || j.LocalFileIdentity == "" {
+				return mismatch(ctx, d.store, j, "target_exists", "Cannot verify ownership of existing target")
+			}
+			actualID, idErr := platform.StablePathIdentity(j.LocalPath)
+			if idErr != nil || actualID != j.LocalFileIdentity {
+				return mismatch(ctx, d.store, j, "target_exists", "Existing target identity does not match verified transfer")
 			}
 			path = j.LocalPath
 		}
@@ -213,13 +245,36 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		d.onFinalizeStep("after_intent")
 	}
 	if path == part {
+		recordFinalizeConflict := func(category, msg string) error {
+			if d.onReplaceRevoke != nil {
+				d.onReplaceRevoke()
+			}
+			if d.abortFinalize != nil {
+				return d.abortFinalize(StateActionRequired, category, msg)
+			}
+			cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer ccancel()
+			return d.store.UpdateJobState(cctx, id, StateActionRequired, category, msg)
+		}
 		if d.preFinalize != nil {
 			if err := d.preFinalize(part, j.LocalPath); err != nil {
-				return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "path_conflict", err.Error()))
+				return errors.Join(err, recordFinalizeConflict("path_conflict", err.Error()))
 			}
 		}
-		if err := platform.FinalizePartFile(part, j.LocalPath, allowReplace); err != nil {
-			return errors.Join(err, d.store.UpdateJobState(ctx, id, StateActionRequired, "target_exists", "Cannot publish download without replacing the target"))
+		var approved *platform.TargetIdentity
+		if allowReplace {
+			if d.approvedReplace == nil {
+				err := platform.ErrIdentityMismatch
+				return errors.Join(err, recordFinalizeConflict("target_exists", "Replacement requires a fresh conflict approval for the current destination file"))
+			}
+			approved = d.approvedReplace
+		}
+		if err := platform.FinalizePartFileConditional(part, j.LocalPath, j.LocalFileIdentity, approved); err != nil {
+			msg := "Cannot publish download without replacing the target"
+			if allowReplace {
+				msg = "Destination changed or became unavailable; fresh replacement decision required"
+			}
+			return errors.Join(err, recordFinalizeConflict("target_exists", msg))
 		}
 	}
 	if d.onFinalizeStep != nil {

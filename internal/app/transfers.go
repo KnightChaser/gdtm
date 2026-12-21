@@ -171,27 +171,58 @@ type DownloadConflict struct {
 	Exists        bool   `json:"exists"`
 	TargetPath    string `json:"targetPath"`
 	SuggestedName string `json:"suggestedName,omitempty"`
+	ApprovalToken string `json:"approvalToken,omitempty"`
 }
 
-// CheckDownloadConflict checks whether fileName already exists in destDir and suggests a unique name.
+// CheckDownloadConflict checks whether fileName already exists in destDir,
+// captures backend-owned target identity for any eligible existing file,
+// and suggests a unique name.
 func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict, error) {
 	targetPath, err := platform.SafeTargetPath(destDir, fileName)
 	if err != nil {
 		return DownloadConflict{}, err
 	}
-	if _, err := os.Stat(targetPath); errors.Is(err, os.ErrNotExist) && !a.paths.IsTargetReserved(targetPath) {
+	reserved := a.paths != nil && a.paths.IsTargetReserved(targetPath)
+	ident, idErr := platform.CaptureTargetIdentity(targetPath)
+	if errors.Is(idErr, os.ErrNotExist) && !reserved {
 		return DownloadConflict{Exists: false, TargetPath: targetPath}, nil
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return DownloadConflict{}, err
+	}
+	if idErr != nil && !errors.Is(idErr, os.ErrNotExist) && !errors.Is(idErr, platform.ErrIdentityMismatch) {
+		return DownloadConflict{}, idErr
 	}
 	_, suggested, err := a.paths.SuggestUniqueName(destDir, fileName)
 	if err != nil {
 		return DownloadConflict{}, err
 	}
+	var token string
+	if idErr == nil && !reserved {
+		token = uuid.NewString()
+		a.mu.Lock()
+		if a.pendingReplaceApprovals == nil {
+			a.pendingReplaceApprovals = make(map[string]replaceConsent)
+		}
+		if len(a.pendingReplaceApprovals) >= 256 {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range a.pendingReplaceApprovals {
+				if oldestKey == "" || v.CreatedAt.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.CreatedAt
+				}
+			}
+			delete(a.pendingReplaceApprovals, oldestKey)
+		}
+		a.pendingReplaceApprovals[token] = replaceConsent{
+			TargetPath: targetPath,
+			Identity:   ident,
+			CreatedAt:  time.Now().UTC(),
+		}
+		a.mu.Unlock()
+	}
 	return DownloadConflict{
 		Exists:        true,
 		TargetPath:    targetPath,
 		SuggestedName: suggested,
+		ApprovalToken: token,
 	}, nil
 }
 
@@ -259,13 +290,38 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 		return JobView{}, err
 	}
 
+	var approvedConsent *replaceConsent
+	if conflictPolicy == "replace" {
+		token := strings.TrimSpace(customName)
+		if token == "" {
+			return JobView{}, fmt.Errorf("%w: replace requires a fresh conflict approval for the current destination file", platform.ErrIdentityMismatch)
+		}
+		a.mu.Lock()
+		consent, ok := a.pendingReplaceApprovals[token]
+		if ok {
+			delete(a.pendingReplaceApprovals, token) // single-use approval
+		}
+		a.mu.Unlock()
+		if !ok {
+			return JobView{}, fmt.Errorf("%w: replacement approval is missing or already used", platform.ErrIdentityMismatch)
+		}
+		currentIdent, idErr := platform.CaptureTargetIdentity(cand.TargetPath)
+		if idErr != nil {
+			return JobView{}, fmt.Errorf("%w: destination changed or became unavailable while prompt was open", platform.ErrIdentityMismatch)
+		}
+		if currentIdent != consent.Identity {
+			return JobView{}, fmt.Errorf("%w: destination file changed while conflict prompt was open", platform.ErrIdentityMismatch)
+		}
+		approvedConsent = &consent
+	}
+
 	a.mu.Lock()
 	chunkSize := a.prefs.ChunkSizeBytes
-	if conflictPolicy == "replace" {
+	if approvedConsent != nil {
 		if a.replaceJobs == nil {
-			a.replaceJobs = make(map[transfer.JobID]bool)
+			a.replaceJobs = make(map[transfer.JobID]replaceConsent)
 		}
-		a.replaceJobs[id] = true
+		a.replaceJobs[id] = *approvedConsent
 	}
 	a.mu.Unlock()
 
@@ -871,9 +927,26 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 			return a.manager.CompleteFinalization(job.ID)
 		},
 	)
+	dl.SetAbortFinalizationHook(func(to transfer.State, category, message string) error {
+		return a.manager.AbortFinalization(job.ID, to, category, message)
+	})
+	dl.SetOnReplaceRevoked(func() {
+		a.mu.Lock()
+		delete(a.replaceJobs, job.ID)
+		a.mu.Unlock()
+	})
 	a.mu.Lock()
-	allowReplace := a.replaceJobs[job.ID]
+	consent, allowReplace := a.replaceJobs[job.ID]
+	stepHook := a.onDownloadFinalizeStep
 	a.mu.Unlock()
+	if allowReplace {
+		dl.SetApprovedReplace(&consent.Identity)
+	}
+	if stepHook != nil {
+		dl.SetOnFinalizeStep(func(step string) {
+			stepHook(job.ID, step)
+		})
+	}
 	return dl.RunDownload(boundCtx, job.ID, allowReplace)
 }
 

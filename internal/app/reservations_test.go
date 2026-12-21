@@ -100,9 +100,9 @@ func TestPathReservationsAndRestartRecovery(t *testing.T) {
 	// 4. Restart rebuilds reservations from unfinished jobs and does NOT restore replaceJobs.
 	a.mu.Lock()
 	if a.replaceJobs == nil {
-		a.replaceJobs = make(map[transfer.JobID]bool)
+		a.replaceJobs = make(map[transfer.JobID]replaceConsent)
 	}
-	a.replaceJobs["dl-persisted"] = true
+	a.replaceJobs["dl-persisted"] = replaceConsent{TargetPath: filepath.Join(dlDir, "persisted.bin")}
 	a.mu.Unlock()
 	Shutdown(a, ctx)
 
@@ -118,7 +118,7 @@ func TestPathReservationsAndRestartRecovery(t *testing.T) {
 		t.Fatal("expected srcFile reservation to be rebuilt on restart")
 	}
 	a2.mu.Lock()
-	restoredReplace := a2.replaceJobs["dl-persisted"]
+	_, restoredReplace := a2.replaceJobs["dl-persisted"]
 	a2.mu.Unlock()
 	if restoredReplace {
 		t.Fatal("replaceJobs consent must not be restored after restart")
@@ -299,10 +299,19 @@ func TestAutoRenamePartReservation(t *testing.T) {
 		_ = rawDB.Close()
 		t.Fatalf("create trigger = %v", err)
 	}
-	if _, err := a.EnqueueDownloadWithPolicy("rf-photo", dlDir, "replace", ""); err == nil {
+	existingForTrigger := filepath.Join(dlDir, "photo.jpg")
+	if err := os.WriteFile(existingForTrigger, []byte("trigger-prior"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conflictForTrigger, err := a.CheckDownloadConflict(dlDir, "photo.jpg")
+	if err != nil || !conflictForTrigger.Exists || conflictForTrigger.ApprovalToken == "" {
+		t.Fatalf("CheckDownloadConflict(trigger) = %+v, err=%v", conflictForTrigger, err)
+	}
+	if _, err := a.EnqueueDownloadWithPolicy("rf-photo", dlDir, "replace", conflictForTrigger.ApprovalToken); err == nil {
 		_ = rawDB.Close()
 		t.Fatal("expected CreateJob failure")
 	}
+	_ = os.Remove(existingForTrigger)
 	if _, err := rawDB.ExecContext(ctx, `DROP TRIGGER fail_job_insert;`); err != nil {
 		_ = rawDB.Close()
 		t.Fatalf("drop trigger = %v", err)

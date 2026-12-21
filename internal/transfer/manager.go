@@ -357,6 +357,30 @@ func (m *Manager) CompleteFinalization(id JobID) error {
 	return nil
 }
 
+// AbortFinalization persists a post-cutoff ActionRequired or failure outcome using a
+// manager-owned bounded context so a finalization conflict is durably recorded even if
+// the worker context was concurrently cancelled after BeginFinalization.
+func (m *Manager) AbortFinalization(id JobID, to State, category, message string) error {
+	m.mu.Lock()
+	defer m.unlockAndDeliver()
+	r := m.active[id]
+	if r == nil || !r.finalizing {
+		return ErrInvalidTransition
+	}
+	j := m.jobs[id]
+	if j == nil {
+		return ErrJobNotFound
+	}
+	finCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := m.setLocked(finCtx, j, to, category, message); err != nil {
+		r.err = errors.Join(ErrRecoveryRequired, err)
+		return r.err
+	}
+	m.stopTimerLocked(r)
+	return nil
+}
+
 // Transition is the only worker lifecycle write path in the application.
 // The runner receives the exact context created for this execution.
 func (m *Manager) Transition(ctx context.Context, id JobID, to State, category, message string) error {

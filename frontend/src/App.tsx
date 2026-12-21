@@ -76,6 +76,7 @@ export function App({ api = defaultBackend }: AppProps) {
     destDir: string;
     targetPath: string;
     renameValue: string;
+    approvalToken?: string;
   } | null>(null);
   const [appVersion, setAppVersion] = useState("1.3.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -416,7 +417,8 @@ export function App({ api = defaultBackend }: AppProps) {
           entry,
           destDir: dir,
           targetPath: conflict.targetPath,
-          renameValue: conflict.suggestedName || entry.name
+          renameValue: conflict.suggestedName || entry.name,
+          approvalToken: conflict.approvalToken
         });
         return;
       }
@@ -445,7 +447,12 @@ export function App({ api = defaultBackend }: AppProps) {
             skippedCount++;
             continue;
           }
-          await api.enqueueDownloadWithPolicy(entry.id, dir, policy, "");
+          await api.enqueueDownloadWithPolicy(
+            entry.id,
+            dir,
+            policy,
+            policy === "replace" ? conflict.approvalToken || "" : ""
+          );
           queuedCount++;
         } else {
           await api.enqueueDownload(entry.id, dir);
@@ -1455,11 +1462,17 @@ export function App({ api = defaultBackend }: AppProps) {
               <button
                 type="button"
                 className="btn-danger"
+                disabled={!downloadConflict.approvalToken}
+                title={
+                  downloadConflict.approvalToken
+                    ? "Replace the existing file"
+                    : "Existing destination cannot be safely replaced; choose Rename instead"
+                }
                 onClick={() => {
                   const c = downloadConflict;
                   setDownloadConflict(null);
                   void api
-                    .enqueueDownloadWithPolicy(c.entry.id, c.destDir, "replace", "")
+                    .enqueueDownloadWithPolicy(c.entry.id, c.destDir, "replace", c.approvalToken || "")
                     .then(async () => {
                       setTab("transfers");
                       await refresh();

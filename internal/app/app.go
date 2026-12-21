@@ -71,8 +71,10 @@ type App struct {
 	notifiedFailed   map[transfer.JobID]bool
 	windowTitle      string
 	stats            persistedStats
-	countedCompleted map[transfer.JobID]bool
-	replaceJobs      map[transfer.JobID]bool
+	countedCompleted        map[transfer.JobID]bool
+	pendingReplaceApprovals map[string]replaceConsent
+	replaceJobs             map[transfer.JobID]replaceConsent
+	onDownloadFinalizeStep  func(id transfer.JobID, step string)
 	initErr             string
 	pendingCleanupCount int
 	pendingCleanupErr   string
@@ -85,6 +87,12 @@ type App struct {
 	onBeforeRemoveCommit func()
 	uploadLimiter        *transfer.BandwidthLimiter
 	downloadLimiter *transfer.BandwidthLimiter
+}
+
+type replaceConsent struct {
+	TargetPath string
+	Identity   platform.TargetIdentity
+	CreatedAt  time.Time
 }
 
 // NewApp creates a new App instance.
