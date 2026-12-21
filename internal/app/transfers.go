@@ -161,15 +161,18 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 		}
 		info, err := os.Stat(localPath)
 		if err != nil {
+			a.manager.RecordBatchAdmissionFailure(1)
 			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
 			continue
 		}
 		if info.IsDir() {
+			a.manager.RecordBatchAdmissionFailure(1)
 			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: "directory upload is not supported in MVP; select files"})
 			continue
 		}
 		jobID := transfer.JobID(uuid.NewString())
 		if err := a.paths.ReserveUpload(jobID, localPath); err != nil {
+			a.manager.RecordBatchAdmissionFailure(1)
 			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
 			continue
 		}
@@ -191,10 +194,14 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 		}
 		if err := a.admitBoundJob(ctx, acct.ID, gen, job); err != nil {
 			a.paths.Release(job.ID)
+			a.manager.RecordBatchAdmissionFailure(1)
 			res.Errors = append(res.Errors, BatchEnqueueItemError{Path: localPath, Error: err.Error()})
 			if errors.Is(err, auth.ErrAccountMismatch) || errors.Is(err, auth.ErrNotSignedIn) || errors.Is(err, transfer.ErrInvalidTransition) {
-				for _, rem := range localPaths[i+1:] {
-					res.Errors = append(res.Errors, BatchEnqueueItemError{Path: rem, Error: err.Error()})
+				if rem := localPaths[i+1:]; len(rem) > 0 {
+					a.manager.RecordBatchAdmissionFailure(len(rem))
+					for _, remPath := range rem {
+						res.Errors = append(res.Errors, BatchEnqueueItemError{Path: remPath, Error: err.Error()})
+					}
 				}
 				break
 			}

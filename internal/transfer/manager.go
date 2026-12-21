@@ -57,17 +57,18 @@ type execution struct {
 // QueueDrainSummary is a frozen snapshot of a single busy queue generation
 // emitted once when all runnable work and open batch producers have drained.
 type QueueDrainSummary struct {
-	Generation uint64
-	Completed  int
-	Failed     int
-	Paused     int
-	Cancelled  int
+	Generation      uint64
+	Completed       int
+	Failed          int
+	Paused          int
+	Cancelled       int
+	AdmissionFailed int
 }
 
 // AllSucceeded reports whether at least one job completed in this generation
-// and no jobs in the generation failed, paused, or were cancelled.
+// and no jobs in the generation failed, paused, were cancelled, or failed batch admission.
 func (s QueueDrainSummary) AllSucceeded() bool {
-	return s.Completed > 0 && s.Failed == 0 && s.Paused == 0 && s.Cancelled == 0
+	return s.Completed > 0 && s.Failed == 0 && s.Paused == 0 && s.Cancelled == 0 && s.AdmissionFailed == 0
 }
 
 type deliveryItem struct {
@@ -97,10 +98,11 @@ type Manager struct {
 	emitInterval   time.Duration
 	deliveries     []deliveryItem
 	delivering     bool
-	queueGen       uint64
-	queueBusy      bool
-	batchProducers int
-	genSummary     QueueDrainSummary
+	queueGen                 uint64
+	queueBusy                bool
+	batchProducers           int
+	pendingAdmissionFailures int
+	genSummary               QueueDrainSummary
 	timers         sync.WaitGroup
 	workers      sync.WaitGroup
 	publishers   sync.WaitGroup
@@ -243,17 +245,40 @@ func (m *Manager) BeginBatchProducer() func() {
 			if m.batchProducers > 0 {
 				m.batchProducers--
 			}
+			if m.batchProducers == 0 && !m.queueBusy {
+				// All-rejected batch must never attach its failures to a future generation.
+				m.pendingAdmissionFailures = 0
+			}
 			m.maybeFinishGenerationLocked()
 			m.unlockAndDeliver()
 		})
 	}
 }
 
+// RecordBatchAdmissionFailure records count rejected items within an open batch producer
+// so a partially admitted batch never emits an unqualified all-transfers-completed notice.
+func (m *Manager) RecordBatchAdmissionFailure(count int) {
+	if count <= 0 {
+		return
+	}
+	m.mu.Lock()
+	if m.queueBusy {
+		m.genSummary.AdmissionFailed += count
+	} else if m.batchProducers > 0 {
+		m.pendingAdmissionFailures += count
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) ensureBusyLocked() {
 	if !m.queueBusy {
 		m.queueGen++
 		m.queueBusy = true
-		m.genSummary = QueueDrainSummary{Generation: m.queueGen}
+		m.genSummary = QueueDrainSummary{
+			Generation:      m.queueGen,
+			AdmissionFailed: m.pendingAdmissionFailures,
+		}
+		m.pendingAdmissionFailures = 0
 	}
 }
 
@@ -1046,6 +1071,7 @@ func (m *Manager) Shutdown() {
 		m.mu.Lock()
 		m.stopped = true
 		m.queueBusy = false
+		m.pendingAdmissionFailures = 0
 		m.genSummary = QueueDrainSummary{}
 		close(m.stopCh)
 		m.queue = nil

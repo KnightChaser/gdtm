@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -427,6 +428,190 @@ func TestParallelCompletionNotifiesOnce(t *testing.T) {
 			t.Fatalf("notices = %d (%+v), want 1 (gen 1 only)", len(notices), notices)
 		}
 		want := transfer.QueueDrainSummary{Generation: 1, Completed: 2}
+		if notices[0].summary != want {
+			t.Fatalf("summary = %+v, want %+v", notices[0].summary, want)
+		}
+	})
+}
+
+func TestPartialBatchAdmissionSuppressesFalseSuccess(t *testing.T) {
+	ctx := context.Background()
+
+	runMixed := func(t *testing.T, order []string, wantErrs int) {
+		t.Helper()
+		var a *App
+		var finished atomic.Int32
+		runner := func(rctx context.Context, job *transfer.Job, _ func(int64)) error {
+			defer finished.Add(1)
+			return completeTestJob(rctx, a, job.ID)
+		}
+		var getNotices func() []queueNotice
+		var cleanup func()
+		a, getNotices, cleanup = newQueueCompletionHarness(t, runner, nil)
+		defer cleanup()
+		publishSyntheticAccount(t, a, "principal-A", "tok-A")
+
+		res, err := a.EnqueueUploadBatch(order, "root")
+		if err != nil {
+			t.Fatalf("EnqueueUploadBatch() = %v", err)
+		}
+		if len(res.Jobs) != 1 || len(res.Errors) != wantErrs {
+			t.Fatalf("batch result = (jobs=%d, errs=%d), want (1, %d)", len(res.Jobs), len(res.Errors), wantErrs)
+		}
+		waitUntil(t, 5*time.Second, "admitted job to complete", func() bool {
+			return finished.Load() == 1 && !a.manager.HasRunnable()
+		})
+		Shutdown(a, ctx)
+
+		if notices := getNotices(); len(notices) != 0 {
+			t.Fatalf("mixed batch emitted false success notice: %+v", notices)
+		}
+		if stats := a.GetLifetimeStats(); stats.TotalFiles != 1 {
+			t.Fatalf("TotalFiles = %d, want 1 (completed job stats preserved)", stats.TotalFiles)
+		}
+	}
+
+	t.Run("ValidThenMissing", func(t *testing.T) {
+		dir := t.TempDir()
+		valid := filepath.Join(dir, "valid.bin")
+		if err := os.WriteFile(valid, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		missing := filepath.Join(dir, "missing.bin")
+		runMixed(t, []string{valid, missing}, 1)
+	})
+
+	t.Run("MissingThenValid", func(t *testing.T) {
+		dir := t.TempDir()
+		valid := filepath.Join(dir, "valid.bin")
+		if err := os.WriteFile(valid, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		missing := filepath.Join(dir, "missing.bin")
+		runMixed(t, []string{missing, valid}, 1)
+	})
+
+	t.Run("AllRejectedDoesNotPoisonLaterSuccessfulBatch", func(t *testing.T) {
+		dir := t.TempDir()
+		valid := filepath.Join(dir, "clean.bin")
+		if err := os.WriteFile(valid, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		missing1 := filepath.Join(dir, "m1.bin")
+		missing2 := filepath.Join(dir, "m2.bin")
+
+		var a *App
+		var finished atomic.Int32
+		runner := func(rctx context.Context, job *transfer.Job, _ func(int64)) error {
+			defer finished.Add(1)
+			return completeTestJob(rctx, a, job.ID)
+		}
+		var getNotices func() []queueNotice
+		var cleanup func()
+		a, getNotices, cleanup = newQueueCompletionHarness(t, runner, nil)
+		defer cleanup()
+		publishSyntheticAccount(t, a, "principal-A", "tok-A")
+
+		prefs := a.GetPreferences()
+		prefs.NotifyOnQueueComplete = true
+		prefs.PlaySoundOnQueueComplete = false
+		if err := a.SavePreferences(prefs); err != nil {
+			t.Fatal(err)
+		}
+
+		// Batch 1: all rejected.
+		r1, err := a.EnqueueUploadBatch([]string{missing1, missing2}, "root")
+		if err != nil || len(r1.Jobs) != 0 || len(r1.Errors) != 2 {
+			t.Fatalf("all-rejected batch = (%+v, %v), want 0 jobs and 2 errors", r1, err)
+		}
+		if len(getNotices()) != 0 {
+			t.Fatalf("all-rejected batch emitted notice: %+v", getNotices())
+		}
+
+		// Batch 2: clean batch must succeed and emit 1 notice with playSound=false.
+		r2, err := a.EnqueueUploadBatch([]string{valid}, "root")
+		if err != nil || len(r2.Jobs) != 1 || len(r2.Errors) != 0 {
+			t.Fatalf("later clean batch = (%+v, %v), want 1 job and 0 errors", r2, err)
+		}
+		waitUntil(t, 5*time.Second, "later clean batch to finish", func() bool {
+			return finished.Load() == 1 && len(getNotices()) == 1
+		})
+		Shutdown(a, ctx)
+
+		notices := getNotices()
+		if len(notices) != 1 {
+			t.Fatalf("notices = %d, want 1", len(notices))
+		}
+		want := transfer.QueueDrainSummary{Generation: 1, Completed: 1}
+		if notices[0].summary != want || notices[0].playSound {
+			t.Fatalf("notice = %+v, want summary=%+v playSound=false", notices[0], want)
+		}
+	})
+
+	t.Run("OverlappingBatchesAndDelayedSink", func(t *testing.T) {
+		dir := t.TempDir()
+		f1 := filepath.Join(dir, "f1.bin")
+		f2 := filepath.Join(dir, "f2.bin")
+		f3 := filepath.Join(dir, "f3.bin")
+		for _, p := range []string{f1, f2, f3} {
+			if err := os.WriteFile(p, []byte("ok"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		missing := filepath.Join(dir, "absent.bin")
+
+		sinkEntered := make(chan struct{})
+		unblockSink := make(chan struct{})
+		var enterOnce sync.Once
+		var finished atomic.Int32
+
+		var a *App
+		runner := func(rctx context.Context, job *transfer.Job, _ func(int64)) error {
+			defer finished.Add(1)
+			return completeTestJob(rctx, a, job.ID)
+		}
+		var getNotices func() []queueNotice
+		var cleanup func()
+		a, getNotices, cleanup = newQueueCompletionHarness(t, runner, func(_ string, _ ...any) {
+			enterOnce.Do(func() {
+				close(sinkEntered)
+				<-unblockSink
+			})
+		})
+		defer cleanup()
+		publishSyntheticAccount(t, a, "principal-A", "tok-A")
+
+		// Hold producer open across overlapping mixed batch + second batch.
+		endOuter := a.manager.BeginBatchProducer()
+		if _, err := a.EnqueueUploadBatch([]string{f1, missing}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.EnqueueUploadBatch([]string{f2}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		endOuter()
+
+		<-sinkEntered
+		waitUntil(t, 5*time.Second, "overlapping mixed generation to drain", func() bool {
+			return finished.Load() == 2 && !a.manager.HasRunnable()
+		})
+
+		// Start a later clean batch (gen 2) while sink is still delayed.
+		if _, err := a.EnqueueUploadBatch([]string{f3}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, "gen 2 to drain", func() bool {
+			return finished.Load() == 3 && !a.manager.HasRunnable()
+		})
+
+		close(unblockSink)
+		Shutdown(a, ctx)
+
+		notices := getNotices()
+		if len(notices) != 1 {
+			t.Fatalf("notices = %d (%+v), want 1 (gen 2 only)", len(notices), notices)
+		}
+		want := transfer.QueueDrainSummary{Generation: 2, Completed: 1}
 		if notices[0].summary != want {
 			t.Fatalf("summary = %+v, want %+v", notices[0].summary, want)
 		}
