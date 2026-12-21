@@ -33,7 +33,16 @@ var (
 	ErrOAuthDenied = errors.New("oauth authorization denied")
 	// ErrStateMismatch is returned when the OAuth callback state does not match.
 	ErrStateMismatch = errors.New("oauth state mismatch")
+	// ErrStaleSignIn is returned when account or OAuth config state changed before a login committed.
+	ErrStaleSignIn = errors.New("stale sign-in result rejected: account state changed during login")
 )
+
+// SignInResult holds verified OAuth credentials fetched outside application locks,
+// ready for atomic generation-checked acceptance.
+type SignInResult struct {
+	Token   *Token
+	Account *Account
+}
 
 // Token represents an OAuth 2.0 access/refresh token pair.
 type Token struct {
@@ -175,7 +184,25 @@ func (s *Service) SignIn(ctx context.Context, openBrowser BrowserOpener, userFet
 
 // SignInWithGuard runs the OAuth flow and invokes beforeCommit (if non-nil) immediately
 // before atomically publishing the encrypted token and account.
+// Lock ordering: callers holding an outer admission guard (such as App.controlMu) must
+// never hold it across Authenticate; only PublishCredentialsIfGeneration acquires Service.mu.
 func (s *Service) SignInWithGuard(ctx context.Context, openBrowser BrowserOpener, userFetcher UserInfoFetcher, beforeCommit func() error) (*Account, error) {
+	expectedGen := s.AccountGeneration()
+	res, err := s.Authenticate(ctx, openBrowser, userFetcher)
+	if err != nil {
+		return nil, err
+	}
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return nil, err
+		}
+	}
+	return s.PublishCredentialsIfGeneration(ctx, expectedGen, res.Token, res.Account)
+}
+
+// Authenticate runs the loopback PKCE OAuth flow, token exchange, and remote identity
+// retrieval without holding Service.mu or any application lock.
+func (s *Service) Authenticate(ctx context.Context, openBrowser BrowserOpener, userFetcher UserInfoFetcher) (*SignInResult, error) {
 	if openBrowser == nil {
 		return nil, errors.New("browser opener must not be nil")
 	}
@@ -286,21 +313,26 @@ func (s *Service) SignInWithGuard(ctx context.Context, openBrowser BrowserOpener
 		return nil, errors.New("drive about.user returned empty account ID")
 	}
 
-	if beforeCommit != nil {
-		if err := beforeCommit(); err != nil {
-			return nil, err
-		}
-	}
-	return s.PublishCredentials(ctx, tok, acct)
+	return &SignInResult{Token: tok, Account: acct}, nil
 }
 
 // PublishCredentials atomically persists an encrypted token and account pair and advances accountGen.
 func (s *Service) PublishCredentials(ctx context.Context, tok *Token, acct *Account) (*Account, error) {
+	return s.PublishCredentialsIfGeneration(ctx, 0, tok, acct)
+}
+
+// PublishCredentialsIfGeneration atomically verifies expectedGen (when non-zero),
+// persists the encrypted token/account pair in one transaction under Service.mu,
+// and advances accountGen/tokenGen and cache only on success.
+func (s *Service) PublishCredentialsIfGeneration(ctx context.Context, expectedGen uint64, tok *Token, acct *Account) (*Account, error) {
 	if tok == nil || acct == nil || acct.ID == "" {
 		return nil, errors.New("invalid credentials")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if expectedGen != 0 && s.accountGen != expectedGen {
+		return nil, ErrStaleSignIn
+	}
 	if err := s.saveCredentialsLocked(ctx, tok, acct); err != nil {
 		return nil, err
 	}
@@ -308,7 +340,7 @@ func (s *Service) PublishCredentials(ctx context.Context, tok *Token, acct *Acco
 	s.tokenGen++
 	cp := *acct
 	s.cachedAcct = &cp
-	return acct, nil
+	return &cp, nil
 }
 
 // AccessToken returns a valid access token, refreshing it if expired.

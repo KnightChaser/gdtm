@@ -289,12 +289,19 @@ func (a *App) GetAuthStatus() AuthStatus {
 }
 
 // ImportOAuthClientJSON validates and stores the user's Desktop OAuth client JSON.
+// Lock ordering across auth/admission boundaries: controlMu -> mu -> authSvc.mu.
 func (a *App) ImportOAuthClientJSON(rawJSON string) error {
 	if a.authSvc == nil {
 		return errors.New("application store not initialized")
 	}
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
+	a.mu.Lock()
+	closing := a.closing
+	a.mu.Unlock()
+	if closing {
+		return transfer.ErrInvalidTransition
+	}
 	if a.manager != nil && a.manager.HasRunnable() {
 		return errors.New("pause or cancel active transfers before changing OAuth configuration")
 	}
@@ -302,12 +309,38 @@ func (a *App) ImportOAuthClientJSON(rawJSON string) error {
 	return err
 }
 
-// SignIn launches the system browser OAuth PKCE flow without holding manager locks during login.
-func (a *App) SignIn() (AuthStatus, error) {
-	if a.authSvc == nil || a.driveCli == nil {
+// acceptSignIn atomically validates application state (closing, runnable work) and commits
+// the OAuth result under controlMu -> mu -> authSvc.mu with generation CAS.
+func (a *App) acceptSignIn(ctx context.Context, expectedGen uint64, res *auth.SignInResult) (*auth.Account, error) {
+	if res == nil {
+		return nil, errors.New("invalid sign-in result")
+	}
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
+	a.mu.Lock()
+	closing := a.closing
+	a.mu.Unlock()
+	if closing {
+		return nil, transfer.ErrInvalidTransition
+	}
+	if a.manager != nil && a.manager.HasRunnable() {
+		return nil, errors.New("active transfers started during sign-in; pause them and retry")
+	}
+	return a.authSvc.PublishCredentialsIfGeneration(ctx, expectedGen, res.Token, res.Account)
+}
+
+func (a *App) signInWith(ctx context.Context, openBrowser auth.BrowserOpener, userFetcher auth.UserInfoFetcher, beforeAccept func()) (AuthStatus, error) {
+	if a.authSvc == nil || userFetcher == nil {
 		return AuthStatus{}, errors.New("application store not initialized")
 	}
 	a.controlMu.Lock()
+	a.mu.Lock()
+	closing := a.closing
+	a.mu.Unlock()
+	if closing {
+		a.controlMu.Unlock()
+		return AuthStatus{}, transfer.ErrInvalidTransition
+	}
 	if a.manager != nil && a.manager.HasRunnable() {
 		a.controlMu.Unlock()
 		return AuthStatus{}, errors.New("pause or cancel active transfers before signing in")
@@ -315,21 +348,14 @@ func (a *App) SignIn() (AuthStatus, error) {
 	startGen := a.authSvc.AccountGeneration()
 	a.controlMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	acct, err := a.authSvc.SignInWithGuard(ctx, func(_ context.Context, authURL string) error {
-		return browser.OpenURL(authURL)
-	}, a.driveCli, func() error {
-		a.controlMu.Lock()
-		defer a.controlMu.Unlock()
-		if a.manager != nil && a.manager.HasRunnable() {
-			return errors.New("active transfers started during sign-in; pause them and retry")
-		}
-		if a.authSvc.AccountGeneration() != startGen {
-			return errors.New("stale sign-in result rejected: account state changed during login")
-		}
-		return nil
-	})
+	res, err := a.authSvc.Authenticate(ctx, openBrowser, userFetcher)
+	if err != nil {
+		return AuthStatus{}, err
+	}
+	if beforeAccept != nil {
+		beforeAccept()
+	}
+	acct, err := a.acceptSignIn(ctx, startGen, res)
 	if err != nil {
 		return AuthStatus{}, err
 	}
@@ -340,10 +366,28 @@ func (a *App) SignIn() (AuthStatus, error) {
 	}, nil
 }
 
+// SignIn launches the system browser OAuth PKCE flow without holding application locks during login.
+func (a *App) SignIn() (AuthStatus, error) {
+	if a.authSvc == nil || a.driveCli == nil {
+		return AuthStatus{}, errors.New("application store not initialized")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	return a.signInWith(ctx, func(_ context.Context, authURL string) error {
+		return browser.OpenURL(authURL)
+	}, a.driveCli, nil)
+}
+
 // Disconnect clears stored OAuth tokens while preserving job checkpoints.
 func (a *App) Disconnect() error {
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
+	a.mu.Lock()
+	closing := a.closing
+	a.mu.Unlock()
+	if closing {
+		return transfer.ErrInvalidTransition
+	}
 	if a.manager != nil && a.manager.HasRunnable() {
 		return errors.New("pause or cancel active transfers before disconnecting")
 	}
