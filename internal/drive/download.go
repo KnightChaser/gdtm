@@ -108,7 +108,7 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 		return 0, ErrRangeNotSatisfiable
 
 	default:
-		return 0, responseError(resp)
+		return 0, c.classifyResponseError(resp)
 	}
 }
 

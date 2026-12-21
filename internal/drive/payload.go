@@ -112,6 +112,19 @@ func responseError(resp *http.Response) error {
 	return e
 }
 
+func (c *Client) classifyResponseError(resp *http.Response) error {
+	err := responseError(resp)
+	if c != nil && c.OnRateLimit != nil && errors.Is(err, ErrRateLimit) {
+		var re *RequestError
+		var retryAfter time.Duration
+		if errors.As(err, &re) {
+			retryAfter = re.RetryAfter
+		}
+		c.OnRateLimit(retryAfter)
+	}
+	return err
+}
+
 func (c *Client) RefreshAccessToken(ctx context.Context) error {
 	source, ok := c.TokenSource.(interface{ RefreshAccessToken(context.Context) error })
 	if !ok || source.RefreshAccessToken(ctx) != nil {

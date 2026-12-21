@@ -210,7 +210,11 @@ func TestUploadSessionReconciliationAndExpiry(t *testing.T) {
 						switch transfer.State(state) {
 						case transfer.StateRetryWaiting:
 							if fault == "cancel" {
-								must(t, a.CancelJob(v.ID))
+								// Active 30s 429 cooldown blocks remote DELETE until the 10s abortCtx times out;
+								// local cancellation still succeeds and preserves EncryptedSessionURI.
+								if err := a.CancelJob(v.ID); err == nil || !strings.Contains(err.Error(), "remote cleanup failed") {
+									t.Fatalf("CancelJob during 30s 429 cooldown = %v, want remote cleanup failed", err)
+								}
 							}
 						case transfer.StateCompleted, transfer.StateCancelled, transfer.StateActionRequired, transfer.StateFailedRecoverable:
 							j, e := a.store.GetJob(ctx, transfer.JobID(v.ID))
@@ -273,8 +277,8 @@ func TestUploadSessionReconciliationAndExpiry(t *testing.T) {
 					t.Error("permanent error retried")
 				}
 			case "cancel":
-				if j.State != transfer.StateCancelled || fixture.probes != 0 || fixture.sends != 2 {
-					t.Error("backoff was not cancelled")
+				if j.State != transfer.StateCancelled || fixture.probes != 0 || fixture.sends != 2 || len(j.EncryptedSessionURI) == 0 {
+					t.Error("backoff was not cancelled or cleanup evidence was lost")
 				}
 			case "stuck":
 				if j.State != transfer.StateFailedRecoverable || j.ConfirmedOffset != 4 {

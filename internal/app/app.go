@@ -176,9 +176,6 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.cooldown = transfer.NewCooldownGate()
 	a.reqBudget = transfer.NewRequestBudget(transfer.DefaultRequestBudgetUnits, transfer.RequestBudgetWindow)
 	a.driveCli.BeforeRequest = func(reqCtx context.Context, op string, cost int) error {
-		if op == "abort" {
-			return a.reqBudget.Acquire(reqCtx, cost)
-		}
 		a.mu.Lock()
 		baseDelay := time.Duration(a.prefs.RetryBaseSeconds) * time.Second
 		a.mu.Unlock()
@@ -186,6 +183,19 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 			baseDelay = time.Second
 		}
 		return a.reqBudget.AcquireWithCooldown(reqCtx, cost, a.cooldown, baseDelay)
+	}
+	a.driveCli.OnRateLimit = func(retryAfter time.Duration) {
+		a.mu.Lock()
+		baseDelay := time.Duration(a.prefs.RetryBaseSeconds) * time.Second
+		a.mu.Unlock()
+		if baseDelay <= 0 {
+			baseDelay = time.Second
+		}
+		cd := baseDelay
+		if retryAfter > cd {
+			cd = retryAfter
+		}
+		a.cooldown.RecordRateLimit(cd)
 	}
 	if raw, err := store.GetPreference(ctx, prefKeyUI); err == nil {
 		loaded := metrics.DefaultPreferences()

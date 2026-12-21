@@ -115,11 +115,13 @@ func (r *requestRetry) wait(ctx context.Context, phase State, attempt int, err e
 	var status *drive.RequestError
 	hasStatus := errors.As(err, &status)
 	if errors.Is(err, drive.ErrRateLimit) && r.cooldown != nil {
-		cd := p.BaseDelay
-		if hasStatus && status.RetryAfter > cd {
-			cd = status.RetryAfter
+		if selfRL, ok := r.client.(interface{ HandlesRateLimit() bool }); !ok || !selfRL.HandlesRateLimit() {
+			cd := p.BaseDelay
+			if hasStatus && status.RetryAfter > cd {
+				cd = status.RetryAfter
+			}
+			r.cooldown.RecordRateLimit(cd)
 		}
-		r.cooldown.RecordRateLimit(cd)
 	}
 	if hasStatus && status.RetryAfter > p.CapDelay {
 		return err

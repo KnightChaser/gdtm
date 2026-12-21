@@ -39,11 +39,17 @@ type Client struct {
 	// BeforeRequest, if set, gates every outbound Drive HTTP request (excluding OAuth token endpoints)
 	// with synchronized cooldown and estimated rolling-window request budget admission.
 	BeforeRequest func(ctx context.Context, op string, cost int) error
+	OnRateLimit   func(retryAfter time.Duration)
 }
 
 // HandlesRequestBudget reports whether Client centralizes request budget admission at its HTTP boundary.
 func (c *Client) HandlesRequestBudget() bool {
 	return c != nil && c.BeforeRequest != nil
+}
+
+// HandlesRateLimit reports whether Client publishes shared rate-limit deadlines at its HTTP boundary.
+func (c *Client) HandlesRateLimit() bool {
+	return c != nil && c.OnRateLimit != nil
 }
 
 func (c *Client) admitRequest(ctx context.Context, op string, cost int) error {
@@ -405,7 +411,7 @@ func (c *Client) doJSON(req *http.Request, out any) error {
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
-		return responseError(resp)
+		return c.classifyResponseError(resp)
 	}
 	defer resp.Body.Close()
 
@@ -520,7 +526,7 @@ func (c *Client) FetchThumbnail(ctx context.Context, fileID string) (ThumbnailRe
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ThumbnailResult{}, fmt.Errorf("thumbnail request failed: HTTP %d", resp.StatusCode)
+		return ThumbnailResult{}, c.classifyResponseError(resp)
 	}
 	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || !strings.HasPrefix(mediaType, "image/") {

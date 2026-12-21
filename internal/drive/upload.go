@@ -122,7 +122,7 @@ func (c *Client) InitiateResumableUpload(ctx context.Context, req InitUploadRequ
 		return "", ErrAlreadyExists
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", responseError(resp)
+		return "", c.classifyResponseError(resp)
 	}
 
 	loc := resp.Header.Get("Location")
@@ -263,7 +263,7 @@ func (c *Client) doUploadPUT(req *http.Request, total, limit int64) (ChunkResult
 	case http.StatusNotFound, http.StatusGone:
 		return ChunkResult{}, ErrSessionExpired
 	default:
-		return ChunkResult{}, responseError(resp)
+		return ChunkResult{}, c.classifyResponseError(resp)
 	}
 }
 
@@ -290,6 +290,6 @@ func (c *Client) AbortUploadSession(ctx context.Context, sessionURI string) erro
 	case http.StatusOK, http.StatusNoContent, http.StatusNotFound, http.StatusGone, 499:
 		return nil
 	default:
-		return responseError(resp)
+		return c.classifyResponseError(resp)
 	}
 }
