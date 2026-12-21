@@ -1,4 +1,4 @@
-import { AppInfo, AuthStatus, DownloadConflict, DriveThumbnail, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
+import { AppInfo, AuthStatus, BatchDownloadItem, BatchDownloadResult, DownloadConflict, DriveThumbnail, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
 
 export interface BackendAPI {
   subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
@@ -29,6 +29,11 @@ export interface BackendAPI {
     conflictPolicy: string,
     customName: string
   ): Promise<JobView>;
+  enqueueDownloadBatch?(
+    items: BatchDownloadItem[],
+    destDir: string,
+    conflictPolicy: string
+  ): Promise<BatchDownloadResult>;
   listJobs(): Promise<JobView[]>;
   pauseJob(id: string): Promise<void>;
   restartExpiredUpload(id: string): Promise<void>;
@@ -224,6 +229,14 @@ export const defaultBackend: BackendAPI = {
     const app = wailsApp();
     if (!app) throw new Error("Wails backend unavailable");
     return app.EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, customName);
+  },
+  async enqueueDownloadBatch(items: BatchDownloadItem[], destDir: string, conflictPolicy: string) {
+    const app = wailsApp();
+    if (!app) throw new Error("Wails backend unavailable");
+    if (app.EnqueueDownloadBatch) {
+      return app.EnqueueDownloadBatch(items, destDir, conflictPolicy);
+    }
+    throw new Error("Batch download backend method unavailable");
   },
   async listJobs() {
     const app = wailsApp();

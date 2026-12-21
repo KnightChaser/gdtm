@@ -29,6 +29,30 @@ export interface DownloadConflict {
   approvalToken?: string;
 }
 
+export interface BatchDownloadItem {
+  remoteFileId: string;
+  name?: string;
+  approvalToken?: string;
+}
+
+export interface BatchDownloadOutcome {
+  remoteFileId: string;
+  name?: string;
+  status: "admitted" | "skipped" | "rejected" | "unattempted" | string;
+  jobId?: string;
+  error?: string;
+}
+
+export interface BatchDownloadResult {
+  jobs: JobView[];
+  outcomes: BatchDownloadOutcome[];
+  selected: number;
+  admitted: number;
+  skipped: number;
+  rejected: number;
+  unattempted: number;
+}
+
 export interface AuthStatus {
   connected: boolean;
   accountId?: string;

@@ -286,6 +286,36 @@ func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict,
 	}, nil
 }
 
+var errDownloadSkipped = errors.New("download skipped: target already exists")
+
+// BatchDownloadItem describes one requested Drive file within EnqueueDownloadBatch.
+type BatchDownloadItem struct {
+	RemoteFileID  string `json:"remoteFileId"`
+	Name          string `json:"name,omitempty"`
+	ApprovalToken string `json:"approvalToken,omitempty"`
+}
+
+// BatchDownloadOutcome records the per-item decision for one selected download.
+type BatchDownloadOutcome struct {
+	RemoteFileID string `json:"remoteFileId"`
+	Name         string `json:"name,omitempty"`
+	Status       string `json:"status"` // "admitted", "skipped", "rejected", "unattempted"
+	JobID        string `json:"jobId,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// BatchDownloadResult returns accepted jobs and complete per-item accounting for a batch download.
+// Invariant: Selected == Admitted + Skipped + Rejected + Unattempted.
+type BatchDownloadResult struct {
+	Jobs        []JobView              `json:"jobs"`
+	Outcomes    []BatchDownloadOutcome `json:"outcomes"`
+	Selected    int                    `json:"selected"`
+	Admitted    int                    `json:"admitted"`
+	Skipped     int                    `json:"skipped"`
+	Rejected    int                    `json:"rejected"`
+	Unattempted int                    `json:"unattempted"`
+}
+
 // EnqueueDownload queues a remote Drive file for download into destDir.
 func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 	return a.EnqueueDownloadWithPolicy(remoteFileID, destDir, "", "")
@@ -302,12 +332,148 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 	if a.store == nil || a.manager == nil {
 		return JobView{}, errors.New("transfer manager not initialized")
 	}
-	ctx := context.Background()
 	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(opCtx)
 	if err != nil {
 		return JobView{}, err
 	}
 	a.preflightGate("after_capture")
+	return a.enqueueDownloadItem(acct, gen, boundCtx, remoteFileID, destDir, conflictPolicy, customName)
+}
+
+// EnqueueDownloadBatch validates and enqueues multiple Drive downloads under one scoped batch producer
+// and one captured account snapshot, returning complete per-item accounting.
+func (a *App) EnqueueDownloadBatch(items []BatchDownloadItem, destDir, conflictPolicy string) (BatchDownloadResult, error) {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
+		return BatchDownloadResult{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+
+	if a.store == nil || a.manager == nil {
+		return BatchDownloadResult{}, errors.New("transfer manager not initialized")
+	}
+	policy := strings.TrimSpace(conflictPolicy)
+	if policy == "" {
+		policy = "rename"
+	}
+	switch policy {
+	case "rename", "skip", "replace":
+	default:
+		return BatchDownloadResult{}, fmt.Errorf("unsupported batch download conflict policy: %q", policy)
+	}
+
+	res := BatchDownloadResult{
+		Jobs:     make([]JobView, 0, len(items)),
+		Outcomes: make([]BatchDownloadOutcome, 0, len(items)),
+		Selected: len(items),
+	}
+	if len(items) == 0 {
+		return res, nil
+	}
+
+	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(opCtx)
+	if err != nil {
+		return BatchDownloadResult{}, err
+	}
+	a.preflightGate("after_capture")
+
+	endProducer := a.manager.BeginBatchProducer()
+	defer endProducer()
+
+	for i, item := range items {
+		if i > 0 {
+			a.preflightGate("between_batch_items")
+		}
+		if err := opCtx.Err(); err != nil {
+			rem := items[i:]
+			res.Unattempted += len(rem)
+			a.manager.RecordBatchAdmissionFailure(len(rem))
+			for _, remItem := range rem {
+				res.Outcomes = append(res.Outcomes, BatchDownloadOutcome{
+					RemoteFileID: remItem.RemoteFileID,
+					Name:         remItem.Name,
+					Status:       "unattempted",
+					Error:        err.Error(),
+				})
+			}
+			break
+		}
+
+		itemPolicy := policy
+		itemArg := ""
+		if policy == "replace" {
+			if tok := strings.TrimSpace(item.ApprovalToken); tok != "" {
+				itemPolicy = "replace"
+				itemArg = tok
+			} else {
+				// Never silently overwrite when approval is missing; allow only if target does not exist.
+				itemPolicy = "batch_no_replace"
+			}
+		}
+
+		jv, err := a.enqueueDownloadItem(acct, gen, boundCtx, item.RemoteFileID, destDir, itemPolicy, itemArg)
+		if err != nil {
+			if policy == "skip" && errors.Is(err, errDownloadSkipped) {
+				res.Skipped++
+				res.Outcomes = append(res.Outcomes, BatchDownloadOutcome{
+					RemoteFileID: item.RemoteFileID,
+					Name:         item.Name,
+					Status:       "skipped",
+				})
+				continue
+			}
+
+			fatal := errors.Is(err, context.Canceled) ||
+				errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(err, auth.ErrAccountMismatch) ||
+				errors.Is(err, auth.ErrNotSignedIn) ||
+				errors.Is(err, transfer.ErrInvalidTransition)
+
+			res.Rejected++
+			a.manager.RecordBatchAdmissionFailure(1)
+			res.Outcomes = append(res.Outcomes, BatchDownloadOutcome{
+				RemoteFileID: item.RemoteFileID,
+				Name:         item.Name,
+				Status:       "rejected",
+				Error:        err.Error(),
+			})
+			if fatal {
+				if rem := items[i+1:]; len(rem) > 0 {
+					res.Unattempted += len(rem)
+					a.manager.RecordBatchAdmissionFailure(len(rem))
+					for _, remItem := range rem {
+						res.Outcomes = append(res.Outcomes, BatchDownloadOutcome{
+							RemoteFileID: remItem.RemoteFileID,
+							Name:         remItem.Name,
+							Status:       "unattempted",
+							Error:        err.Error(),
+						})
+					}
+				}
+				break
+			}
+			continue
+		}
+
+		res.Admitted++
+		res.Jobs = append(res.Jobs, jv)
+		res.Outcomes = append(res.Outcomes, BatchDownloadOutcome{
+			RemoteFileID: item.RemoteFileID,
+			Name:         jv.OriginalName,
+			Status:       "admitted",
+			JobID:        jv.ID,
+		})
+	}
+	return res, nil
+}
+
+func (a *App) enqueueDownloadItem(
+	acct *auth.Account,
+	gen uint64,
+	boundCtx context.Context,
+	remoteFileID, destDir, conflictPolicy, customName string,
+) (JobView, error) {
+	ctx := context.Background()
 	meta, err := a.driveCli.GetFileMetadata(boundCtx, remoteFileID)
 	if err != nil {
 		return JobView{}, err
@@ -326,6 +492,18 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 			cand, err = a.paths.ReserveUniqueDownload(id, destDir, meta.Name)
 		}
 	case "skip":
+		cand, err = a.paths.ReserveNewDownload(id, destDir, meta.Name, true)
+		if err != nil {
+			if targetPath, pErr := platform.SafeTargetPath(destDir, meta.Name); pErr == nil {
+				if a.paths.IsTargetReserved(targetPath) {
+					return JobView{}, fmt.Errorf("%w: %w", errDownloadSkipped, err)
+				}
+				if _, stErr := os.Stat(targetPath); stErr == nil {
+					return JobView{}, fmt.Errorf("%w: %w", errDownloadSkipped, err)
+				}
+			}
+		}
+	case "batch_no_replace":
 		cand, err = a.paths.ReserveNewDownload(id, destDir, meta.Name, true)
 	case "replace":
 		cand, err = a.paths.ReserveNewDownload(id, destDir, meta.Name, false)

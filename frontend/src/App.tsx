@@ -438,30 +438,84 @@ export function App({ api = defaultBackend }: AppProps) {
       const dir = await api.pickLocalDirectory();
       if (!dir) return;
       const policy = savedPrefs.batchDownloadConflictPolicy || "rename";
+      if (api.enqueueDownloadBatch) {
+        const items = [];
+        for (const entry of entries) {
+          let approvalToken = "";
+          if (policy === "replace") {
+            try {
+              const conflict = await api.checkDownloadConflict(dir, entry.name);
+              if (conflict.exists && conflict.approvalToken) {
+                approvalToken = conflict.approvalToken;
+              }
+            } catch {
+              approvalToken = "";
+            }
+          }
+          items.push({ remoteFileId: entry.id, name: entry.name, approvalToken });
+        }
+        const res = await api.enqueueDownloadBatch(items, dir, policy);
+        const admitted = res.admitted ?? (res.jobs?.length ?? 0);
+        const skipped = res.skipped ?? 0;
+        const rejected = res.rejected ?? 0;
+        const unattempted = res.unattempted ?? 0;
+        if (admitted > 0) {
+          setTab("transfers");
+          await refresh();
+        }
+        if (rejected > 0 || unattempted > 0) {
+          const parts: string[] = [];
+          if (admitted > 0) parts.push(`${admitted} queued`);
+          if (skipped > 0) parts.push(`${skipped} skipped`);
+          if (rejected > 0) parts.push(`${rejected} rejected`);
+          if (unattempted > 0) parts.push(`${unattempted} unattempted`);
+          setActionError(`Batch download incomplete (${parts.join(", ")}).`);
+        } else if (admitted > 0) {
+          const suffix = skipped > 0 ? `, skipped ${skipped} existing` : "";
+          showToast(`Queued ${admitted} download(s)${suffix}`);
+        } else if (skipped > 0) {
+          showToast(`Skipped ${skipped} existing file(s)`);
+        }
+        return;
+      }
+
       let queuedCount = 0;
       let skippedCount = 0;
+      let rejectedCount = 0;
       for (const entry of entries) {
-        const conflict = await api.checkDownloadConflict(dir, entry.name);
-        if (conflict.exists) {
-          if (policy === "skip") {
-            skippedCount++;
-            continue;
+        try {
+          const conflict = await api.checkDownloadConflict(dir, entry.name);
+          if (conflict.exists) {
+            if (policy === "skip") {
+              skippedCount++;
+              continue;
+            }
+            await api.enqueueDownloadWithPolicy(
+              entry.id,
+              dir,
+              policy,
+              policy === "replace" ? conflict.approvalToken || "" : ""
+            );
+            queuedCount++;
+          } else {
+            await api.enqueueDownload(entry.id, dir);
+            queuedCount++;
           }
-          await api.enqueueDownloadWithPolicy(
-            entry.id,
-            dir,
-            policy,
-            policy === "replace" ? conflict.approvalToken || "" : ""
-          );
-          queuedCount++;
-        } else {
-          await api.enqueueDownload(entry.id, dir);
-          queuedCount++;
+        } catch {
+          rejectedCount++;
         }
       }
       if (queuedCount > 0) {
         setTab("transfers");
         await refresh();
+      }
+      if (rejectedCount > 0) {
+        const parts: string[] = [];
+        if (queuedCount > 0) parts.push(`${queuedCount} queued`);
+        if (skippedCount > 0) parts.push(`${skippedCount} skipped`);
+        parts.push(`${rejectedCount} rejected`);
+        setActionError(`Batch download incomplete (${parts.join(", ")}).`);
+      } else if (queuedCount > 0) {
         const suffix = skippedCount > 0 ? `, skipped ${skippedCount} existing` : "";
         showToast(`Queued ${queuedCount} download(s)${suffix}`);
       } else if (skippedCount > 0) {

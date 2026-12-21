@@ -255,6 +255,14 @@ func (m *Manager) BeginBatchProducer() func() {
 	}
 }
 
+// ActiveBatchProducers returns the number of currently open batch producers.
+func (m *Manager) ActiveBatchProducers() int {
+	m.mu.Lock()
+	n := m.batchProducers
+	m.mu.Unlock()
+	return n
+}
+
 // RecordBatchAdmissionFailure records count rejected items within an open batch producer
 // so a partially admitted batch never emits an unqualified all-transfers-completed notice.
 func (m *Manager) RecordBatchAdmissionFailure(count int) {

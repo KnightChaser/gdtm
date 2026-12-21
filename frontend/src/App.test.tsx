@@ -807,6 +807,74 @@ describe("App", () => {
     expect(enqueueDownloadWithPolicy).not.toHaveBeenCalled();
   });
 
+  it("uses EnqueueDownloadBatch with per-item outcomes and reports partial/skipped results accurately", async () => {
+    const enqueueDownloadBatch = vi.fn().mockResolvedValue({
+      jobs: [{ id: "j-1", originalName: "a.txt", state: "Queued" }],
+      outcomes: [
+        { remoteFileId: "d1", name: "a.txt", status: "admitted", jobId: "j-1" },
+        { remoteFileId: "d2", name: "b.txt", status: "skipped" },
+        { remoteFileId: "d3", name: "c.txt", status: "rejected", error: "unsupported" }
+      ],
+      selected: 3,
+      admitted: 1,
+      skipped: 1,
+      rejected: 1,
+      unattempted: 0
+    });
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      getPreferences: vi.fn().mockResolvedValue({
+        unitSystem: "iec",
+        sizeUnit: "auto",
+        speedUnit: "mib_s",
+        percentPrecision: 2,
+        bytePrecision: 2,
+        speedPrecision: 2,
+        localeGrouping: true,
+        etaFormat: "hhmmss",
+        chunkSizeBytes: 64 * 1024 * 1024,
+        batchDownloadConflictPolicy: "skip",
+        theme: "system"
+      }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "d1", name: "a.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true },
+          { id: "d2", name: "b.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true },
+          { id: "d3", name: "c.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      }),
+      pickLocalDirectory: vi.fn().mockResolvedValue("D:\\Downloads"),
+      enqueueDownloadBatch
+    });
+
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("a.txt")).toBeTruthy());
+
+    const rows = document.querySelectorAll("tbody tr");
+    fireEvent.click(rows[0]);
+    fireEvent.click(rows[1], { ctrlKey: true });
+    fireEvent.click(rows[2], { ctrlKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Download selected \(3\)/ }));
+
+    await waitFor(() =>
+      expect(enqueueDownloadBatch).toHaveBeenCalledWith(
+        [
+          { remoteFileId: "d1", name: "a.txt", approvalToken: "" },
+          { remoteFileId: "d2", name: "b.txt", approvalToken: "" },
+          { remoteFileId: "d3", name: "c.txt", approvalToken: "" }
+        ],
+        "D:\\Downloads",
+        "skip"
+      )
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Batch download incomplete \(1 queued, 1 skipped, 1 rejected\)/)).toBeTruthy()
+    );
+  });
+
   it("passes backend approvalToken on single-file Replace and disables Replace when token is absent", async () => {
     const enqueueDownloadWithPolicy = vi.fn().mockResolvedValue({});
     const apiWithToken = makeMockAPI({
