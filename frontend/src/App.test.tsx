@@ -807,6 +807,65 @@ describe("App", () => {
     expect(enqueueDownloadWithPolicy).not.toHaveBeenCalled();
   });
 
+  it("passes backend approvalToken on single-file Replace and disables Replace when token is absent", async () => {
+    const enqueueDownloadWithPolicy = vi.fn().mockResolvedValue({});
+    const apiWithToken = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "d-tok", name: "report.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      }),
+      pickLocalDirectory: vi.fn().mockResolvedValue("D:\\Downloads"),
+      checkDownloadConflict: vi.fn().mockResolvedValue({
+        exists: true,
+        targetPath: "D:\\Downloads\\report.txt",
+        suggestedName: "report (1).txt",
+        approvalToken: "opaque-approval-1"
+      }),
+      enqueueDownloadWithPolicy
+    });
+
+    const { unmount } = render(<App api={apiWithToken} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("report.txt")).toBeTruthy());
+    fireEvent.click(screen.getByTitle("Download"));
+
+    const replaceBtn = await screen.findByRole("button", { name: "Replace Existing" });
+    expect((replaceBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(replaceBtn);
+    await waitFor(() =>
+      expect(enqueueDownloadWithPolicy).toHaveBeenCalledWith("d-tok", "D:\\Downloads", "replace", "opaque-approval-1")
+    );
+    unmount();
+
+    const apiNoToken = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "d-notok", name: "ambiguous.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      }),
+      pickLocalDirectory: vi.fn().mockResolvedValue("D:\\Downloads"),
+      checkDownloadConflict: vi.fn().mockResolvedValue({
+        exists: true,
+        targetPath: "D:\\Downloads\\ambiguous.txt",
+        suggestedName: "ambiguous (1).txt"
+      })
+    });
+    render(<App api={apiNoToken} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("ambiguous.txt")).toBeTruthy());
+    fireEvent.click(screen.getByTitle("Download"));
+
+    const disabledReplace = await screen.findByRole("button", { name: "Replace Existing" });
+    expect((disabledReplace as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("shows completion toast when the last running transfer finishes", async () => {
     let listener: ((event: any) => void) | null = null;
     const runningJob = {

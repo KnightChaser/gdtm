@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KnightChaser/gdtm/internal/auth"
+	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
 func TestRequestCostCoverage(t *testing.T) {
@@ -102,7 +103,8 @@ func TestRequestCostCoverage(t *testing.T) {
 		t.Fatalf("cancelled preflight consumed budget or sent HTTP: used=%d->%d http=%d->%d", beforeUsed, a.reqBudget.Used(), beforeHTTP, httpCalls.Load())
 	}
 
-	// 4. Batch reuse: EnqueueUploadBatch of 5 files validates folder once (2 ancestor calls), never per file.
+	// 4. Batch reuse: EnqueueUploadBatch of 5 files validates folder once (leaf -> mid -> root = 3 metadata calls),
+	// never once per file. A controlled barrier runner holds admitted workers without issuing worker HTTP traffic.
 	srcDir := filepath.Join(dir, "batch")
 	if err := os.MkdirAll(srcDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -115,12 +117,38 @@ func TestRequestCostCoverage(t *testing.T) {
 		}
 		paths[i] = p
 	}
-	// Replace manager with inert runner so we only measure preflight folder validation.
+	releaseWorkers := make(chan struct{})
 	a.manager.Shutdown()
-	if _, err := a.driveCli.ValidateFolder(ctx, "leaf"); err != nil {
-		t.Fatal(err)
+	a.manager = transfer.NewPersistentManager(a.store, a.authSvc.ValidateAccount, func(rctx context.Context, _ *transfer.Job, _ func(int64)) error {
+		select {
+		case <-releaseWorkers:
+		case <-rctx.Done():
+		}
+		return context.Canceled
+	}, nil)
+	defer close(releaseWorkers)
+
+	beforeBatchHTTP := httpCalls.Load()
+	beforeBatchAdmit := admitCalls.Load()
+	beforeBatchBudget := a.reqBudget.Used()
+
+	batchRes, err := a.EnqueueUploadBatch(paths, "leaf")
+	if err != nil {
+		t.Fatalf("EnqueueUploadBatch(5 files) = %v", err)
 	}
-	if httpCalls.Load() != admitCalls.Load() {
-		t.Fatalf("final mismatch: http=%d admit=%d (possible double-debit or off-budget call)", httpCalls.Load(), admitCalls.Load())
+	if len(batchRes.Jobs) != 5 || len(batchRes.Errors) != 0 {
+		t.Fatalf("EnqueueUploadBatch result = (jobs=%d, errs=%d), want (5, 0)", len(batchRes.Jobs), len(batchRes.Errors))
+	}
+
+	deltaHTTP := httpCalls.Load() - beforeBatchHTTP
+	deltaAdmit := admitCalls.Load() - beforeBatchAdmit
+	deltaBudget := a.reqBudget.Used() - beforeBatchBudget
+	// leaf -> mid -> root is 3 metadata calls total (1 target + 2 ancestors).
+	// Moving ValidateFolder into the per-file loop would yield 15 calls and fail this check.
+	if deltaHTTP != 3 || deltaAdmit != 3 || deltaBudget != 3 {
+		t.Fatalf("batch 5-file folder validation deltas: http=%d admit=%d budget=%d, want (3, 3, 3)", deltaHTTP, deltaAdmit, deltaBudget)
+	}
+	if httpCalls.Load() != admitCalls.Load() || int(httpCalls.Load()) != a.reqBudget.Used() {
+		t.Fatalf("final mismatch: http=%d admit=%d budgetUsed=%d", httpCalls.Load(), admitCalls.Load(), a.reqBudget.Used())
 	}
 }
