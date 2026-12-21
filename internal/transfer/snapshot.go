@@ -30,20 +30,21 @@ func (m *Manager) snapshotLocked(j *Job) {
 			r.hash = hashWindow{}
 		}
 	}
-	m.events = append(m.events, TelemetrySnapshot{
+	snap := TelemetrySnapshot{
 		JobID:          j.ID,
 		State:          j.State,
 		ConfirmedBytes: j.ConfirmedOffset,
 		TotalBytes:     j.TotalBytes,
 		Timestamp:      now,
 		Activity:       activity,
-	})
+	}
+	m.deliveries = append(m.deliveries, deliveryItem{snap: &snap})
 }
 
 // A single FIFO publisher runs independently of the worker. A callback
 // can therefore pause, cancel or remove a job and wait for its runner.
 func (m *Manager) unlockAndDeliver() {
-	if !m.delivering && len(m.events) != 0 {
+	if !m.delivering && len(m.deliveries) != 0 {
 		m.delivering = true
 		m.publishers.Add(1)
 		go m.drainEvents()
@@ -54,12 +55,18 @@ func (m *Manager) unlockAndDeliver() {
 func (m *Manager) drainEvents() {
 	defer m.publishers.Done()
 	m.mu.Lock()
-	for len(m.events) > 0 {
-		next := m.events[0]
-		m.events[0] = TelemetrySnapshot{}
-		m.events = m.events[1:]
+	for len(m.deliveries) > 0 {
+		next := m.deliveries[0]
+		m.deliveries[0] = deliveryItem{}
+		m.deliveries = m.deliveries[1:]
+		snapFn := m.onSnapshot
+		drainFn := m.onQueueDrain
 		m.mu.Unlock()
-		m.onSnapshot(next)
+		if next.snap != nil && snapFn != nil {
+			snapFn(*next.snap)
+		} else if next.drain != nil && drainFn != nil {
+			drainFn(*next.drain)
+		}
 		m.mu.Lock()
 	}
 	m.delivering = false

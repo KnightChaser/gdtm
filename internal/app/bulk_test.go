@@ -143,6 +143,10 @@ func TestQueueCompleteNotificationHook(t *testing.T) {
 		t.Fatalf("CreateJob(c1) = %v", err)
 	}
 	a.publishTransfer(transfer.TelemetrySnapshot{JobID: j1.ID, State: transfer.StateCompleted})
+	if calls != 0 {
+		t.Fatalf("publishTransfer alone triggered onQueueComplete %d times, want 0", calls)
+	}
+	a.handleQueueDrain(transfer.QueueDrainSummary{Generation: 1, Completed: 1})
 	if calls != 1 {
 		t.Fatalf("onQueueComplete calls = %d, want 1", calls)
 	}
@@ -152,15 +156,7 @@ func TestQueueCompleteNotificationHook(t *testing.T) {
 	if err := a.SavePreferences(prefs); err != nil {
 		t.Fatalf("SavePreferences() = %v", err)
 	}
-	j2 := &transfer.Job{
-		ID: "c2", Direction: transfer.DirectionUpload, AccountID: "acct-1",
-		OriginalName: "two.bin", TotalBytes: 100, ChunkSize: 100,
-		State: transfer.StateCompleted, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := a.store.CreateJob(ctx, j2); err != nil {
-		t.Fatalf("CreateJob(c2) = %v", err)
-	}
-	a.publishTransfer(transfer.TelemetrySnapshot{JobID: j2.ID, State: transfer.StateCompleted})
+	a.handleQueueDrain(transfer.QueueDrainSummary{Generation: 2, Completed: 1})
 	if calls != 1 {
 		t.Fatalf("onQueueComplete calls after disabling = %d, want 1", calls)
 	}

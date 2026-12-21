@@ -54,6 +54,27 @@ type execution struct {
 	err      error
 }
 
+// QueueDrainSummary is a frozen snapshot of a single busy queue generation
+// emitted once when all runnable work and open batch producers have drained.
+type QueueDrainSummary struct {
+	Generation uint64
+	Completed  int
+	Failed     int
+	Paused     int
+	Cancelled  int
+}
+
+// AllSucceeded reports whether at least one job completed in this generation
+// and no jobs in the generation failed, paused, or were cancelled.
+func (s QueueDrainSummary) AllSucceeded() bool {
+	return s.Completed > 0 && s.Failed == 0 && s.Paused == 0 && s.Cancelled == 0
+}
+
+type deliveryItem struct {
+	snap  *TelemetrySnapshot
+	drain *QueueDrainSummary
+}
+
 // Manager serializes lifecycle decisions with dispatch. Never wait for a
 // worker under mu. Each execution has its own cancellation and completion.
 type Manager struct {
@@ -70,12 +91,17 @@ type Manager struct {
 	parallelMaxBytes int64
 	hashSem          chan struct{}
 	runner           RunnerFunc
-	onSnapshot   func(TelemetrySnapshot)
-	onTerminal   func(Job)
-	emitInterval time.Duration
-	events       []TelemetrySnapshot
-	delivering   bool
-	timers       sync.WaitGroup
+	onSnapshot     func(TelemetrySnapshot)
+	onTerminal     func(Job)
+	onQueueDrain   func(QueueDrainSummary)
+	emitInterval   time.Duration
+	deliveries     []deliveryItem
+	delivering     bool
+	queueGen       uint64
+	queueBusy      bool
+	batchProducers int
+	genSummary     QueueDrainSummary
+	timers         sync.WaitGroup
 	workers      sync.WaitGroup
 	publishers   sync.WaitGroup
 	shutdown     sync.Once
@@ -150,6 +176,7 @@ func (m *Manager) EnqueueWithCommit(job *Job, commit func() error) error {
 	}
 	cp := j
 	m.jobs[j.ID] = &cp
+	m.ensureBusyLocked()
 	m.queue = append(m.queue, j.ID)
 	m.snapshotLocked(&cp)
 	m.unlockAndDeliver()
@@ -192,6 +219,73 @@ func (m *Manager) SetOnTerminal(fn func(Job)) {
 	m.mu.Lock()
 	m.onTerminal = fn
 	m.mu.Unlock()
+}
+
+// SetOnQueueDrain registers a callback invoked outside Manager.mu in FIFO order
+// once per busy queue generation when all runnable work and batch producers drain.
+func (m *Manager) SetOnQueueDrain(fn func(QueueDrainSummary)) {
+	m.mu.Lock()
+	m.onQueueDrain = fn
+	m.mu.Unlock()
+}
+
+// BeginBatchProducer keeps the current queue generation open until the returned
+// release function is called, preventing premature drain notifications during
+// gaps between batch item enqueues.
+func (m *Manager) BeginBatchProducer() func() {
+	m.mu.Lock()
+	m.batchProducers++
+	m.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if m.batchProducers > 0 {
+				m.batchProducers--
+			}
+			m.maybeFinishGenerationLocked()
+			m.unlockAndDeliver()
+		})
+	}
+}
+
+func (m *Manager) ensureBusyLocked() {
+	if !m.queueBusy {
+		m.queueGen++
+		m.queueBusy = true
+		m.genSummary = QueueDrainSummary{Generation: m.queueGen}
+	}
+}
+
+func (m *Manager) recordOutcomeLocked(state State) {
+	if !m.queueBusy {
+		return
+	}
+	switch state {
+	case StateCompleted:
+		m.genSummary.Completed++
+	case StatePaused:
+		m.genSummary.Paused++
+	case StateCancelled:
+		m.genSummary.Cancelled++
+	default:
+		m.genSummary.Failed++
+	}
+}
+
+func (m *Manager) maybeFinishGenerationLocked() {
+	if !m.queueBusy || m.stopped {
+		return
+	}
+	if len(m.active) > 0 || len(m.queue) > 0 || m.batchProducers > 0 {
+		return
+	}
+	summary := m.genSummary
+	m.queueBusy = false
+	m.genSummary = QueueDrainSummary{}
+	if m.onQueueDrain != nil {
+		m.deliveries = append(m.deliveries, deliveryItem{drain: &summary})
+	}
 }
 
 // SetConcurrency updates the combined small-file concurrency limit and threshold.
@@ -379,6 +473,7 @@ func (m *Manager) enqueueExisting(ctx context.Context, id JobID, category string
 		m.mu.Unlock()
 		return err
 	}
+	m.ensureBusyLocked()
 	m.queue = append(m.queue, id)
 	m.snapshotLocked(j)
 	m.unlockAndDeliver()
@@ -444,8 +539,13 @@ func (m *Manager) interrupt(ctx context.Context, id JobID, target State) error {
 		}
 	}
 	if r == nil {
+		wasQueued := slices.Contains(m.queue, id)
 		m.queue = slices.DeleteFunc(m.queue, func(q JobID) bool { return q == id })
 		err = m.setLocked(ctx, j, final, "", "")
+		if err == nil && wasQueued {
+			m.recordOutcomeLocked(final)
+			m.maybeFinishGenerationLocked()
+		}
 		m.snapshotLocked(j)
 		termFn := m.onTerminal
 		cp := *j
@@ -503,7 +603,7 @@ func (m *Manager) RemoveWithCommit(ctx context.Context, id JobID, commit func() 
 		}
 	}
 	delete(m.jobs, id)
-	m.events = slices.DeleteFunc(m.events, func(s TelemetrySnapshot) bool { return s.JobID == id })
+	m.deliveries = slices.DeleteFunc(m.deliveries, func(d deliveryItem) bool { return d.snap != nil && d.snap.JobID == id })
 	return nil
 }
 
@@ -675,6 +775,7 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 			j.State = StatePaused
 			j.ErrorCategory = ""
 			j.SanitizedError = ""
+			m.recordOutcomeLocked(StatePaused)
 			m.snapshotLocked(j)
 		}
 	}
@@ -726,6 +827,7 @@ func (m *Manager) PauseAll(ctx context.Context, batchPause func([]JobID) error) 
 			}
 		}
 	}
+	m.maybeFinishGenerationLocked()
 	m.unlockAndDeliver()
 
 	// Cancel every marked execution BEFORE joining any, so no Pausing job can be stranded.
@@ -794,6 +896,9 @@ func (m *Manager) ResumeAll(ctx context.Context, pausedIDs []JobID, batchResume 
 			m.mu.Unlock()
 			return errors.Join(ErrRecoveryRequired, err)
 		}
+	}
+	if len(validJobs) > 0 {
+		m.ensureBusyLocked()
 	}
 	for _, j := range validJobs {
 		j.State = StateQueued
@@ -908,7 +1013,7 @@ func (m *Manager) RemoveBatch(ctx context.Context, ids []JobID, commit func([]Jo
 		delSet[id] = true
 		delete(m.jobs, id)
 	}
-	m.events = slices.DeleteFunc(m.events, func(s TelemetrySnapshot) bool { return delSet[s.JobID] })
+	m.deliveries = slices.DeleteFunc(m.deliveries, func(d deliveryItem) bool { return d.snap != nil && delSet[d.snap.JobID] })
 	return nil
 }
 
@@ -916,6 +1021,8 @@ func (m *Manager) Shutdown() {
 	m.shutdown.Do(func() {
 		m.mu.Lock()
 		m.stopped = true
+		m.queueBusy = false
+		m.genSummary = QueueDrainSummary{}
 		close(m.stopCh)
 		m.queue = nil
 		for id, r := range m.active {
@@ -982,7 +1089,8 @@ func (m *Manager) workerLoop() {
 				j := m.jobs[id]
 				if j == nil || j.State != StateQueued || m.active[id] != nil || j.TotalBytes < 0 {
 					m.queue = m.queue[1:]
-					m.mu.Unlock()
+					m.maybeFinishGenerationLocked()
+					m.unlockAndDeliver()
 					continue
 				}
 				isSmall := m.maxConcurrent > 1 && j.TotalBytes <= m.parallelMaxBytes
@@ -1005,7 +1113,9 @@ func (m *Manager) workerLoop() {
 							// One-shot admission failure durably recorded as FailedRecoverable.
 							m.queue = m.queue[1:]
 							m.admissionErr = nil
+							m.recordOutcomeLocked(StateFailedRecoverable)
 							m.snapshotLocked(j)
+							m.maybeFinishGenerationLocked()
 							m.unlockAndDeliver()
 							continue
 						}
@@ -1106,6 +1216,12 @@ func (m *Manager) runOne(r *execution, job Job) {
 	if m.active[r.id] == r {
 		delete(m.active, r.id)
 	}
+	outcome := j.State
+	if readErr != nil {
+		outcome = StateFailedRecoverable
+	}
+	m.recordOutcomeLocked(outcome)
+	m.maybeFinishGenerationLocked()
 	close(r.done)
 	termFn := m.onTerminal
 	var termCopy Job

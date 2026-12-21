@@ -119,6 +119,9 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 	chunkSize := a.prefs.ChunkSizeBytes
 	a.mu.Unlock()
 
+	endProducer := a.manager.BeginBatchProducer()
+	defer endProducer()
+
 	res := BatchEnqueueResult{Jobs: make([]JobView, 0, len(localPaths))}
 	for _, localPath := range localPaths {
 		info, err := os.Stat(localPath)

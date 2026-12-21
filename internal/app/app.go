@@ -63,6 +63,8 @@ type App struct {
 	cooldown  *transfer.CooldownGate
 	reqBudget *transfer.RequestBudget
 	onQueueComplete func(title string, playSound bool)
+	onQueueDrain    func(summary transfer.QueueDrainSummary, title string, playSound bool)
+	lastNotifiedGen uint64
 	manager   *transfer.Manager
 	prefs          metrics.Preferences
 	dataDir          string
@@ -184,6 +186,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	}
 	a.manager = transfer.NewPersistentManager(store, a.authSvc.ValidateAccount, a.runJob, a.publishTransfer)
 	a.manager.SetOnTerminal(a.handleJobTerminal)
+	a.manager.SetOnQueueDrain(a.handleQueueDrain)
 	a.manager.SetConcurrency(a.prefs.MaxConcurrentFiles, a.prefs.ParallelFileMaxBytes())
 	a.mu.Unlock()
 	for _, q := range quarantinedIntents {
