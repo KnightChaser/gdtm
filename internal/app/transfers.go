@@ -224,6 +224,10 @@ type DownloadConflict struct {
 // captures backend-owned target identity for any eligible existing file,
 // and suggests a unique name.
 func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict, error) {
+	if !a.beginTransfer() {
+		return DownloadConflict{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	targetPath, err := platform.SafeTargetPath(destDir, fileName)
 	if err != nil {
 		return DownloadConflict{}, err
@@ -434,13 +438,17 @@ func (a *App) runCommand(id string, command transferCommand) error {
 	return command(context.Background(), transfer.JobID(id))
 }
 
-func (a *App) PauseJob(id string) error { return a.runCommand(id, a.manager.Pause) }
+func (a *App) PauseJob(id string) error {
+	return a.runCommand(id, func(ctx context.Context, jid transfer.JobID) error {
+		return a.manager.Pause(ctx, jid)
+	})
+}
 
 func (a *App) ResumeJob(id string) error {
-	if reason := a.paths.ConflictReason(transfer.JobID(id)); reason != "" {
-		return fmt.Errorf("%w: %s", ErrPathReserved, reason)
-	}
 	return a.runCommand(id, func(ctx context.Context, jid transfer.JobID) error {
+		if reason := a.paths.ConflictReason(jid); reason != "" {
+			return fmt.Errorf("%w: %s", ErrPathReserved, reason)
+		}
 		a.controlMu.Lock()
 		defer a.controlMu.Unlock()
 		return a.manager.Resume(ctx, jid)

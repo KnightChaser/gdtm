@@ -45,9 +45,13 @@ type DriveListResult struct {
 
 // App is the Wails-bound application shell.
 type App struct {
-	shutdown  sync.Once
-	closing   bool
-	transfers sync.WaitGroup
+	shutdown    sync.Once
+	closing     bool
+	resetting   bool
+	unavailable bool
+	resetDone   chan struct{}
+	instanceGen uint64
+	transfers   sync.WaitGroup
 	viewMu    sync.Mutex
 	revision  uint64
 	ctx       context.Context
@@ -76,6 +80,9 @@ type App struct {
 	replaceJobs             map[transfer.JobID]replaceConsent
 	onDownloadFinalizeStep  func(id transfer.JobID, step string)
 	onPreflightStep         func(step string)
+	onClearStep             func(step string)
+	closeStoreFn            func(*checkpoint.SQLiteStore) error
+	reinitDBFn              func(ctx context.Context, dbPath string) error
 	initErr             string
 	pendingCleanupCount int
 	pendingCleanupErr   string
@@ -155,12 +162,22 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	}
 
 	a.mu.Lock()
+	a.instanceGen++
 	a.dataDir = filepath.Dir(dbPath)
 	a.store = store
 	a.authSvc = auth.NewService(store, a.protector)
 	a.driveCli = drive.NewClient(a.authSvc)
 	a.downloadClient = a.driveCli
 	a.paths = paths
+	a.pendingReplaceApprovals = nil
+	a.replaceJobs = nil
+	a.notifiedFailed = nil
+	a.lastNotifiedGen = 0
+	a.pendingCleanupCount = 0
+	a.pendingCleanupErr = ""
+	a.prefs = metrics.DefaultPreferences()
+	a.stats = persistedStats{}
+	a.countedCompleted = nil
 	a.paths.RebuildFromJobs(jobs)
 	var ownedIntents []checkpoint.CleanupIntent
 	var quarantinedIntents []checkpoint.CleanupIntent
@@ -243,11 +260,11 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 }
 
 // Register bridge calls before touching the transfer store. No new Add
-// can race Wait once shutdown closes admission under mu.
+// can race Wait once shutdown or reset closes admission under mu.
 func (a *App) beginTransfer() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closing {
+	if a.closing || a.resetting || a.unavailable {
 		return false
 	}
 	a.transfers.Add(1)
@@ -258,6 +275,12 @@ func Shutdown(a *App, _ context.Context) {
 	a.shutdown.Do(func() {
 		a.mu.Lock()
 		a.closing = true
+		resetDone := a.resetDone
+		a.mu.Unlock()
+		if resetDone != nil {
+			<-resetDone
+		}
+		a.mu.Lock()
 		mgr, store := a.manager, a.store
 		a.mu.Unlock()
 		if mgr != nil {
@@ -291,6 +314,10 @@ func (a *App) AppInfo() AppInfo {
 
 // GetAuthStatus returns the current Google Drive connection state.
 func (a *App) GetAuthStatus() AuthStatus {
+	if !a.beginTransfer() {
+		return AuthStatus{}
+	}
+	defer a.transfers.Done()
 	if a.authSvc == nil {
 		return AuthStatus{}
 	}
@@ -308,15 +335,19 @@ func (a *App) GetAuthStatus() AuthStatus {
 // ImportOAuthClientJSON validates and stores the user's Desktop OAuth client JSON.
 // Lock ordering across auth/admission boundaries: controlMu -> mu -> authSvc.mu.
 func (a *App) ImportOAuthClientJSON(rawJSON string) error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.authSvc == nil {
 		return errors.New("application store not initialized")
 	}
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	a.mu.Lock()
-	closing := a.closing
+	blocked := a.closing || a.unavailable
 	a.mu.Unlock()
-	if closing {
+	if blocked {
 		return transfer.ErrInvalidTransition
 	}
 	if a.manager != nil && a.manager.HasRunnable() {
@@ -326,53 +357,69 @@ func (a *App) ImportOAuthClientJSON(rawJSON string) error {
 	return err
 }
 
-// acceptSignIn atomically validates application state (closing, runnable work) and commits
-// the OAuth result under controlMu -> mu -> authSvc.mu with generation CAS.
-func (a *App) acceptSignIn(ctx context.Context, expectedGen uint64, res *auth.SignInResult) (*auth.Account, error) {
+// acceptSignIn atomically validates application lifetime (instanceGen), closing/reset state,
+// runnable work, and commits the OAuth result under controlMu -> mu -> authSvc.mu with generation CAS.
+func (a *App) acceptSignIn(ctx context.Context, expectedInstance, expectedGen uint64, res *auth.SignInResult) (*auth.Account, error) {
 	if res == nil {
 		return nil, errors.New("invalid sign-in result")
 	}
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	a.mu.Lock()
-	closing := a.closing
+	blocked := a.closing || a.resetting || a.unavailable
+	curInstance := a.instanceGen
+	authSvc := a.authSvc
+	mgr := a.manager
 	a.mu.Unlock()
-	if closing {
+	if blocked {
 		return nil, transfer.ErrInvalidTransition
 	}
-	if a.manager != nil && a.manager.HasRunnable() {
+	if expectedInstance != 0 && curInstance != expectedInstance {
+		return nil, auth.ErrStaleSignIn
+	}
+	if authSvc == nil {
+		return nil, errors.New("application store not initialized")
+	}
+	if mgr != nil && mgr.HasRunnable() {
 		return nil, errors.New("active transfers started during sign-in; pause them and retry")
 	}
-	return a.authSvc.PublishCredentialsIfGeneration(ctx, expectedGen, res.Token, res.Account)
+	return authSvc.PublishCredentialsIfGeneration(ctx, expectedGen, res.Token, res.Account)
 }
 
 func (a *App) signInWith(ctx context.Context, openBrowser auth.BrowserOpener, userFetcher auth.UserInfoFetcher, beforeAccept func()) (AuthStatus, error) {
-	if a.authSvc == nil || userFetcher == nil {
+	if userFetcher == nil {
 		return AuthStatus{}, errors.New("application store not initialized")
 	}
 	a.controlMu.Lock()
 	a.mu.Lock()
-	closing := a.closing
+	blocked := a.closing || a.resetting || a.unavailable
+	startInstance := a.instanceGen
+	authSvc := a.authSvc
+	mgr := a.manager
 	a.mu.Unlock()
-	if closing {
+	if blocked {
 		a.controlMu.Unlock()
 		return AuthStatus{}, transfer.ErrInvalidTransition
 	}
-	if a.manager != nil && a.manager.HasRunnable() {
+	if authSvc == nil {
+		a.controlMu.Unlock()
+		return AuthStatus{}, errors.New("application store not initialized")
+	}
+	if mgr != nil && mgr.HasRunnable() {
 		a.controlMu.Unlock()
 		return AuthStatus{}, errors.New("pause or cancel active transfers before signing in")
 	}
-	startGen := a.authSvc.AccountGeneration()
+	startGen := authSvc.AccountGeneration()
 	a.controlMu.Unlock()
 
-	res, err := a.authSvc.Authenticate(ctx, openBrowser, userFetcher)
+	res, err := authSvc.Authenticate(ctx, openBrowser, userFetcher)
 	if err != nil {
 		return AuthStatus{}, err
 	}
 	if beforeAccept != nil {
 		beforeAccept()
 	}
-	acct, err := a.acceptSignIn(ctx, startGen, res)
+	acct, err := a.acceptSignIn(ctx, startInstance, startGen, res)
 	if err != nil {
 		return AuthStatus{}, err
 	}
@@ -385,24 +432,31 @@ func (a *App) signInWith(ctx context.Context, openBrowser auth.BrowserOpener, us
 
 // SignIn launches the system browser OAuth PKCE flow without holding application locks during login.
 func (a *App) SignIn() (AuthStatus, error) {
-	if a.authSvc == nil || a.driveCli == nil {
+	a.mu.Lock()
+	driveCli := a.driveCli
+	a.mu.Unlock()
+	if driveCli == nil {
 		return AuthStatus{}, errors.New("application store not initialized")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	return a.signInWith(ctx, func(_ context.Context, authURL string) error {
 		return browser.OpenURL(authURL)
-	}, a.driveCli, nil)
+	}, driveCli, nil)
 }
 
 // Disconnect clears stored OAuth tokens while preserving job checkpoints.
 func (a *App) Disconnect() error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	a.mu.Lock()
-	closing := a.closing
+	blocked := a.closing || a.unavailable
 	a.mu.Unlock()
-	if closing {
+	if blocked {
 		return transfer.ErrInvalidTransition
 	}
 	if a.manager != nil && a.manager.HasRunnable() {
@@ -416,6 +470,10 @@ func (a *App) Disconnect() error {
 
 // ListDriveFolder lists children of parentID ("root" for My Drive).
 func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResult, error) {
+	if !a.beginTransfer() {
+		return DriveListResult{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return DriveListResult{}, errors.New("drive client not initialized")
 	}
@@ -437,6 +495,10 @@ func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResul
 
 // ValidateDriveFolder verifies that folderID exists, is a folder, and is not in Trash.
 func (a *App) ValidateDriveFolder(folderID string) error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return errors.New("drive client not initialized")
 	}
@@ -446,6 +508,10 @@ func (a *App) ValidateDriveFolder(folderID string) error {
 
 // CreateDriveFolder creates a folder under parentID.
 func (a *App) CreateDriveFolder(parentID, name string) (*DriveEntry, error) {
+	if !a.beginTransfer() {
+		return nil, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return nil, errors.New("drive client not initialized")
 	}
@@ -459,6 +525,10 @@ func (a *App) CreateDriveFolder(parentID, name string) (*DriveEntry, error) {
 
 // GetDriveThumbnail fetches a single file's thumbnail on demand.
 func (a *App) GetDriveThumbnail(fileID string) (drive.ThumbnailResult, error) {
+	if !a.beginTransfer() {
+		return drive.ThumbnailResult{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return drive.ThumbnailResult{}, errors.New("drive client not initialized")
 	}
@@ -469,6 +539,10 @@ func (a *App) GetDriveThumbnail(fileID string) (drive.ThumbnailResult, error) {
 
 // RenameDriveEntry renames a Drive file or folder.
 func (a *App) RenameDriveEntry(fileID, newName string) (*DriveEntry, error) {
+	if !a.beginTransfer() {
+		return nil, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return nil, errors.New("drive client not initialized")
 	}
@@ -482,6 +556,10 @@ func (a *App) RenameDriveEntry(fileID, newName string) (*DriveEntry, error) {
 
 // TrashDriveEntry moves a Drive file or folder to Trash.
 func (a *App) TrashDriveEntry(fileID string) error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return errors.New("drive client not initialized")
 	}
@@ -517,6 +595,10 @@ func (a *App) GetPreferences() metrics.Preferences {
 
 // SavePreferences validates and persists user preferences.
 func (a *App) SavePreferences(p metrics.Preferences) error {
+	if !a.beginTransfer() {
+		return transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -581,83 +663,133 @@ func (a *App) OpenDataFolder() error {
 }
 
 // ClearLocalData removes the local SQLite database, checkpoints, preferences, and OAuth secrets,
-// then re-initializes a clean empty store. Active or queued transfers must be paused or cancelled first.
+// then atomically publishes a clean replacement service set before reopening command admission.
+// Active or queued transfers and unresolved recovery evidence block reset while preserving a usable app.
 func (a *App) ClearLocalData() error {
 	a.mu.Lock()
 	if a.closing {
 		a.mu.Unlock()
 		return errors.New("application is shutting down")
 	}
+	if a.resetting {
+		a.mu.Unlock()
+		return errors.New("local data reset already in progress")
+	}
+	a.resetting = true
+	doneCh := make(chan struct{})
+	a.resetDone = doneCh
 	store, mgr, dataDir, ctx := a.store, a.manager, a.dataDir, a.ctx
+	stepHook := a.onClearStep
+	closeFn := a.closeStoreFn
+	reinitFn := a.reinitDBFn
+	wasUnavailable := a.unavailable
 	a.mu.Unlock()
 
-	if store == nil {
+	finishReset := func(markUnavailable bool, initErr string) {
+		a.mu.Lock()
+		a.resetting = false
+		a.resetDone = nil
+		if markUnavailable {
+			a.unavailable = true
+			a.initErr = initErr
+			a.store = nil
+			a.manager = nil
+			a.authSvc = nil
+			a.driveCli = nil
+			a.downloadClient = nil
+		} else {
+			a.unavailable = false
+			a.initErr = ""
+		}
+		a.mu.Unlock()
+		close(doneCh)
+	}
+
+	if stepHook != nil {
+		stepHook("after_freeze")
+	}
+	// Release all locks while draining in-flight commands so they can complete cleanly.
+	a.transfers.Wait()
+	if stepHook != nil {
+		stepHook("after_quiesce")
+	}
+
+	if store == nil && !wasUnavailable {
+		finishReset(false, "")
 		return errors.New("application store not initialized")
 	}
-	jobs, err := store.ListJobs(context.Background())
-	if err != nil {
-		return err
-	}
-	for _, j := range jobs {
-		switch j.State {
-		case transfer.StateQueued, transfer.StatePreparing, transfer.StateTransferring,
-			transfer.StateRetryWaiting, transfer.StateVerifying, transfer.StatePausing, transfer.StateCancelling:
+
+	// Authoritative precondition checks with admission frozen and no in-flight callers.
+	if store != nil {
+		if mgr != nil && mgr.HasRunnable() {
+			finishReset(false, "")
 			return errors.New("pause or cancel active transfers before clearing local data")
 		}
-	}
-	intents, err := store.ListCleanupIntents(context.Background())
-	if err != nil {
-		return err
-	}
-	if len(intents) > 0 {
-		return errors.New("unresolved cleanup recovery items exist; resolve them before clearing local data")
-	}
-	replaceJournals, err := store.ListReplaceJournals(context.Background())
-	if err != nil {
-		return err
-	}
-	if len(replaceJournals) > 0 {
-		return errors.New("unresolved replacement recovery journals exist; resolve them before clearing local data")
+		jobs, err := store.ListJobs(context.Background())
+		if err != nil {
+			finishReset(false, "")
+			return err
+		}
+		for _, j := range jobs {
+			switch j.State {
+			case transfer.StateQueued, transfer.StatePreparing, transfer.StateTransferring,
+				transfer.StateRetryWaiting, transfer.StateVerifying, transfer.StatePausing, transfer.StateCancelling:
+				finishReset(false, "")
+				return errors.New("pause or cancel active transfers before clearing local data")
+			}
+		}
+		intents, err := store.ListCleanupIntents(context.Background())
+		if err != nil {
+			finishReset(false, "")
+			return err
+		}
+		if len(intents) > 0 {
+			finishReset(false, "")
+			return errors.New("unresolved cleanup recovery items exist; resolve them before clearing local data")
+		}
+		replaceJournals, err := store.ListReplaceJournals(context.Background())
+		if err != nil {
+			finishReset(false, "")
+			return err
+		}
+		if len(replaceJournals) > 0 {
+			finishReset(false, "")
+			return errors.New("unresolved replacement recovery journals exist; resolve them before clearing local data")
+		}
 	}
 
-	a.mu.Lock()
-	a.closing = true
-	a.mu.Unlock()
-
+	// Irreversible teardown: shut down idle manager, close store, remove DB files.
 	if mgr != nil {
 		mgr.Shutdown()
 	}
-	a.transfers.Wait()
-	if err := store.Close(); err != nil {
-		a.mu.Lock()
-		a.closing = false
-		a.mu.Unlock()
-		return err
-	}
-
-	for _, name := range []string{"gdtm.db", "gdtm.db-wal", "gdtm.db-shm"} {
-		if err := os.Remove(filepath.Join(dataDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			a.mu.Lock()
-			a.closing = false
-			a.mu.Unlock()
+	if store != nil {
+		if closeFn == nil {
+			closeFn = func(s *checkpoint.SQLiteStore) error { return s.Close() }
+		}
+		if err := closeFn(store); err != nil {
+			finishReset(true, "reset failed closing database: "+err.Error())
 			return err
 		}
 	}
 
-	a.mu.Lock()
-	a.prefs = metrics.DefaultPreferences()
-	a.stats = persistedStats{}
-	a.countedCompleted = nil
-	a.closing = false
-	a.store = nil
-	a.manager = nil
-	a.authSvc = nil
-	a.driveCli = nil
-	a.downloadClient = nil
-	a.mu.Unlock()
+	for _, name := range []string{"gdtm.db", "gdtm.db-wal", "gdtm.db-shm"} {
+		if err := os.Remove(filepath.Join(dataDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			finishReset(true, "reset failed removing database file: "+err.Error())
+			return err
+		}
+	}
 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return a.initWithDBPath(ctx, filepath.Join(dataDir, "gdtm.db"))
+	if reinitFn == nil {
+		reinitFn = a.initWithDBPath
+	}
+	if err := reinitFn(ctx, filepath.Join(dataDir, "gdtm.db")); err != nil {
+		finishReset(true, "reset failed reinitializing store: "+err.Error())
+		return err
+	}
+
+	finishReset(false, "")
+	return nil
 }
