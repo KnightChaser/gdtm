@@ -46,7 +46,8 @@ func (a *App) admitBoundJob(ctx context.Context, accountID string, expectedGen u
 
 // EnqueueUpload queues a local file for upload to remoteParentID.
 func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return JobView{}, transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
@@ -55,7 +56,7 @@ func (a *App) EnqueueUpload(localPath, remoteParentID string) (JobView, error) {
 		return JobView{}, errors.New("transfer manager not initialized")
 	}
 	ctx := context.Background()
-	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(ctx)
+	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(opCtx)
 	if err != nil {
 		return JobView{}, err
 	}
@@ -123,7 +124,8 @@ type BatchEnqueueResult struct {
 
 // EnqueueUploadBatch queues multiple local files to remoteParentID, validating the destination folder once.
 func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (BatchEnqueueResult, error) {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return BatchEnqueueResult{}, transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
@@ -132,7 +134,7 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 		return BatchEnqueueResult{}, errors.New("transfer manager not initialized")
 	}
 	ctx := context.Background()
-	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(ctx)
+	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(opCtx)
 	if err != nil {
 		return BatchEnqueueResult{}, err
 	}
@@ -158,6 +160,14 @@ func (a *App) EnqueueUploadBatch(localPaths []string, remoteParentID string) (Ba
 	for i, localPath := range localPaths {
 		if i > 0 {
 			a.preflightGate("between_batch_items")
+		}
+		if err := opCtx.Err(); err != nil {
+			rem := localPaths[i:]
+			a.manager.RecordBatchAdmissionFailure(len(rem))
+			for _, remPath := range rem {
+				res.Errors = append(res.Errors, BatchEnqueueItemError{Path: remPath, Error: err.Error()})
+			}
+			break
 		}
 		info, err := os.Stat(localPath)
 		if err != nil {
@@ -283,7 +293,8 @@ func (a *App) EnqueueDownload(remoteFileID, destDir string) (JobView, error) {
 
 // EnqueueDownloadWithPolicy enqueues a download with an explicit conflict policy ("", "replace", or "rename").
 func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, customName string) (JobView, error) {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return JobView{}, transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
@@ -292,7 +303,7 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 		return JobView{}, errors.New("transfer manager not initialized")
 	}
 	ctx := context.Background()
-	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(ctx)
+	acct, gen, boundCtx, err := a.authSvc.CaptureAccount(opCtx)
 	if err != nil {
 		return JobView{}, err
 	}

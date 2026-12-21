@@ -119,23 +119,47 @@ type Service struct {
 	httpClient  *http.Client
 	now         func() time.Time
 
-	mu         sync.Mutex
-	accountGen uint64
-	tokenGen   uint64
-	cachedAcct *Account
-	flight     *refreshFlight
+	mu          sync.Mutex
+	accountGen  uint64
+	tokenGen    uint64
+	cachedAcct  *Account
+	flight      *refreshFlight
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	closed      bool
+	refreshWG   sync.WaitGroup
 }
 
 // NewService creates a new OAuth Service backed by a SecretStore and SecretProtector.
 func NewService(store SecretStore, protector platform.SecretProtector) *Service {
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	return &Service{
-		store:      store,
-		protector:  protector,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
-		now:        time.Now,
-		accountGen: 1,
-		tokenGen:   1,
+		store:       store,
+		protector:   protector,
+		httpClient:  &http.Client{Timeout: 30 * time.Second},
+		now:         time.Now,
+		accountGen:  1,
+		tokenGen:    1,
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
 	}
+}
+
+// Close cancels any detached in-flight token refresh and waits for it to exit
+// before the underlying secret store is closed.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		if s.closeCancel != nil {
+			s.closeCancel()
+		}
+	}
+	s.mu.Unlock()
+	s.refreshWG.Wait()
 }
 
 // AccountGeneration returns the monotonic credential generation for account isolation.
@@ -493,21 +517,32 @@ func (s *Service) coordinateRefresh(ctx context.Context, rejectedAcctGen, reject
 		s.mu.Unlock()
 		return "", 0, 0, err
 	}
+	if s.closed {
+		s.mu.Unlock()
+		return "", 0, 0, context.Canceled
+	}
 	startAcctGen := s.accountGen
 	startTokGen := s.tokenGen
 	refreshTok := tok.RefreshToken
+	baseCtx := s.closeCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	f := &refreshFlight{
 		done:       make(chan struct{}),
 		accountGen: startAcctGen,
 		tokenGen:   startTokGen,
 	}
 	s.flight = f
+	s.refreshWG.Add(1)
 	s.mu.Unlock()
 
-	// Run the HTTP refresh in a detached bounded context so cancelling one caller
-	// (leader or follower) lets it exit immediately without aborting live joined callers.
+	// Run the HTTP refresh in a service-scoped bounded context so cancelling one caller
+	// (leader or follower) lets it exit immediately without aborting live joined callers,
+	// while Service.Close() cancels and joins the goroutine before storage closes.
 	go func() {
-		refreshCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer s.refreshWG.Done()
+		refreshCtx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 		defer cancel()
 		refreshed, rerr := s.refreshToken(refreshCtx, cfg, refreshTok)
 		if rerr == nil && refreshed.RefreshToken == "" {
@@ -518,7 +553,9 @@ func (s *Service) coordinateRefresh(ctx context.Context, rejectedAcctGen, reject
 		if s.flight == f {
 			s.flight = nil
 		}
-		if rerr != nil {
+		if s.closed {
+			f.err = context.Canceled
+		} else if rerr != nil {
 			f.err = rerr
 		} else if s.accountGen != startAcctGen {
 			f.err = fmt.Errorf("%w: account changed during token refresh", ErrAccountMismatch)

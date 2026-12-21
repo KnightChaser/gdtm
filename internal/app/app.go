@@ -51,6 +51,8 @@ type App struct {
 	unavailable bool
 	resetDone   chan struct{}
 	instanceGen uint64
+	opCtx       context.Context
+	opCancel    context.CancelFunc
 	transfers   sync.WaitGroup
 	viewMu    sync.Mutex
 	revision  uint64
@@ -163,6 +165,14 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 
 	a.mu.Lock()
 	a.instanceGen++
+	if a.opCancel != nil {
+		a.opCancel()
+	}
+	parentCtx := ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	a.opCtx, a.opCancel = context.WithCancel(parentCtx)
 	a.dataDir = filepath.Dir(dbPath)
 	a.store = store
 	a.authSvc = auth.NewService(store, a.protector)
@@ -262,13 +272,40 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 // Register bridge calls before touching the transfer store. No new Add
 // can race Wait once shutdown or reset closes admission under mu.
 func (a *App) beginTransfer() bool {
+	_, ok := a.beginTransferContext()
+	return ok
+}
+
+// beginTransferContext registers a bridge call and returns the live instance's
+// cancellable operation context atomically under a.mu.
+func (a *App) beginTransferContext() (context.Context, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closing || a.resetting || a.unavailable {
-		return false
+		return nil, false
 	}
 	a.transfers.Add(1)
-	return true
+	if a.opCtx == nil {
+		parentCtx := a.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		a.opCtx, a.opCancel = context.WithCancel(parentCtx)
+	}
+	return a.opCtx, true
+}
+
+func (a *App) opContext() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.opCtx == nil {
+		parentCtx := a.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		a.opCtx, a.opCancel = context.WithCancel(parentCtx)
+	}
+	return a.opCtx
 }
 
 func Shutdown(a *App, _ context.Context) {
@@ -276,17 +313,27 @@ func Shutdown(a *App, _ context.Context) {
 		a.mu.Lock()
 		a.closing = true
 		resetDone := a.resetDone
+		opCancel := a.opCancel
 		a.mu.Unlock()
+		if opCancel != nil {
+			opCancel()
+		}
 		if resetDone != nil {
 			<-resetDone
 		}
 		a.mu.Lock()
-		mgr, store := a.manager, a.store
+		mgr, store, authSvc, opCancel2 := a.manager, a.store, a.authSvc, a.opCancel
 		a.mu.Unlock()
+		if opCancel2 != nil {
+			opCancel2()
+		}
 		if mgr != nil {
 			mgr.Shutdown()
 		}
 		a.transfers.Wait()
+		if authSvc != nil {
+			authSvc.Close()
+		}
 		if store != nil {
 			if err := store.Close(); err != nil {
 				log.Printf("Failed to close transfer database: %v", err)
@@ -370,10 +417,14 @@ func (a *App) acceptSignIn(ctx context.Context, expectedInstance, expectedGen ui
 	curInstance := a.instanceGen
 	authSvc := a.authSvc
 	mgr := a.manager
+	if !blocked {
+		a.transfers.Add(1)
+	}
 	a.mu.Unlock()
 	if blocked {
 		return nil, transfer.ErrInvalidTransition
 	}
+	defer a.transfers.Done()
 	if expectedInstance != 0 && curInstance != expectedInstance {
 		return nil, auth.ErrStaleSignIn
 	}
@@ -438,7 +489,7 @@ func (a *App) SignIn() (AuthStatus, error) {
 	if driveCli == nil {
 		return AuthStatus{}, errors.New("application store not initialized")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(a.opContext(), 3*time.Minute)
 	defer cancel()
 	return a.signInWith(ctx, func(_ context.Context, authURL string) error {
 		return browser.OpenURL(authURL)
@@ -470,7 +521,8 @@ func (a *App) Disconnect() error {
 
 // ListDriveFolder lists children of parentID ("root" for My Drive).
 func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResult, error) {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return DriveListResult{}, transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
@@ -478,11 +530,11 @@ func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResul
 		return DriveListResult{}, errors.New("drive client not initialized")
 	}
 	if pageToken == "" && parentID != "" && parentID != "root" {
-		if _, err := a.driveCli.ValidateFolder(context.Background(), parentID); err != nil {
+		if _, err := a.driveCli.ValidateFolder(opCtx, parentID); err != nil {
 			return DriveListResult{}, err
 		}
 	}
-	entries, next, err := a.driveCli.ListChildren(context.Background(), parentID, pageToken)
+	entries, next, err := a.driveCli.ListChildren(opCtx, parentID, pageToken)
 	if err != nil {
 		return DriveListResult{}, err
 	}
@@ -495,27 +547,29 @@ func (a *App) ListDriveFolder(parentID string, pageToken string) (DriveListResul
 
 // ValidateDriveFolder verifies that folderID exists, is a folder, and is not in Trash.
 func (a *App) ValidateDriveFolder(folderID string) error {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return errors.New("drive client not initialized")
 	}
-	_, err := a.driveCli.ValidateFolder(context.Background(), folderID)
+	_, err := a.driveCli.ValidateFolder(opCtx, folderID)
 	return err
 }
 
 // CreateDriveFolder creates a folder under parentID.
 func (a *App) CreateDriveFolder(parentID, name string) (*DriveEntry, error) {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return nil, transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return nil, errors.New("drive client not initialized")
 	}
-	entry, err := a.driveCli.CreateFolder(context.Background(), parentID, name)
+	entry, err := a.driveCli.CreateFolder(opCtx, parentID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -525,28 +579,30 @@ func (a *App) CreateDriveFolder(parentID, name string) (*DriveEntry, error) {
 
 // GetDriveThumbnail fetches a single file's thumbnail on demand.
 func (a *App) GetDriveThumbnail(fileID string) (drive.ThumbnailResult, error) {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return drive.ThumbnailResult{}, transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return drive.ThumbnailResult{}, errors.New("drive client not initialized")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(opCtx, 10*time.Second)
 	defer cancel()
 	return a.driveCli.FetchThumbnail(ctx, fileID)
 }
 
 // RenameDriveEntry renames a Drive file or folder.
 func (a *App) RenameDriveEntry(fileID, newName string) (*DriveEntry, error) {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return nil, transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return nil, errors.New("drive client not initialized")
 	}
-	entry, err := a.driveCli.RenameFile(context.Background(), fileID, newName)
+	entry, err := a.driveCli.RenameFile(opCtx, fileID, newName)
 	if err != nil {
 		return nil, err
 	}
@@ -556,14 +612,15 @@ func (a *App) RenameDriveEntry(fileID, newName string) (*DriveEntry, error) {
 
 // TrashDriveEntry moves a Drive file or folder to Trash.
 func (a *App) TrashDriveEntry(fileID string) error {
-	if !a.beginTransfer() {
+	opCtx, ok := a.beginTransferContext()
+	if !ok {
 		return transfer.ErrInvalidTransition
 	}
 	defer a.transfers.Done()
 	if a.driveCli == nil {
 		return errors.New("drive client not initialized")
 	}
-	return a.driveCli.TrashFile(context.Background(), fileID)
+	return a.driveCli.TrashFile(opCtx, fileID)
 }
 
 // PickLocalFiles opens the native multi-file picker.
@@ -678,14 +735,15 @@ func (a *App) ClearLocalData() error {
 	a.resetting = true
 	doneCh := make(chan struct{})
 	a.resetDone = doneCh
-	store, mgr, dataDir, ctx := a.store, a.manager, a.dataDir, a.ctx
+	oldOpCancel := a.opCancel
+	store, mgr, authSvc, dataDir, ctx := a.store, a.manager, a.authSvc, a.dataDir, a.ctx
 	stepHook := a.onClearStep
 	closeFn := a.closeStoreFn
 	reinitFn := a.reinitDBFn
 	wasUnavailable := a.unavailable
 	a.mu.Unlock()
 
-	finishReset := func(markUnavailable bool, initErr string) {
+	finishReset := func(markUnavailable bool, initErr string, restoreLiveContext bool) {
 		a.mu.Lock()
 		a.resetting = false
 		a.resetDone = nil
@@ -700,11 +758,22 @@ func (a *App) ClearLocalData() error {
 		} else {
 			a.unavailable = false
 			a.initErr = ""
+			if restoreLiveContext && !a.closing {
+				parentCtx := a.ctx
+				if parentCtx == nil {
+					parentCtx = context.Background()
+				}
+				a.opCtx, a.opCancel = context.WithCancel(parentCtx)
+			}
 		}
 		a.mu.Unlock()
 		close(doneCh)
 	}
 
+	// Cancel pending preflight/browser network admission before waiting on in-flight callers.
+	if oldOpCancel != nil {
+		oldOpCancel()
+	}
 	if stepHook != nil {
 		stepHook("after_freeze")
 	}
@@ -715,66 +784,69 @@ func (a *App) ClearLocalData() error {
 	}
 
 	if store == nil && !wasUnavailable {
-		finishReset(false, "")
+		finishReset(false, "", true)
 		return errors.New("application store not initialized")
 	}
 
 	// Authoritative precondition checks with admission frozen and no in-flight callers.
 	if store != nil {
 		if mgr != nil && mgr.HasRunnable() {
-			finishReset(false, "")
+			finishReset(false, "", true)
 			return errors.New("pause or cancel active transfers before clearing local data")
 		}
 		jobs, err := store.ListJobs(context.Background())
 		if err != nil {
-			finishReset(false, "")
+			finishReset(false, "", true)
 			return err
 		}
 		for _, j := range jobs {
 			switch j.State {
 			case transfer.StateQueued, transfer.StatePreparing, transfer.StateTransferring,
 				transfer.StateRetryWaiting, transfer.StateVerifying, transfer.StatePausing, transfer.StateCancelling:
-				finishReset(false, "")
+				finishReset(false, "", true)
 				return errors.New("pause or cancel active transfers before clearing local data")
 			}
 		}
 		intents, err := store.ListCleanupIntents(context.Background())
 		if err != nil {
-			finishReset(false, "")
+			finishReset(false, "", true)
 			return err
 		}
 		if len(intents) > 0 {
-			finishReset(false, "")
+			finishReset(false, "", true)
 			return errors.New("unresolved cleanup recovery items exist; resolve them before clearing local data")
 		}
 		replaceJournals, err := store.ListReplaceJournals(context.Background())
 		if err != nil {
-			finishReset(false, "")
+			finishReset(false, "", true)
 			return err
 		}
 		if len(replaceJournals) > 0 {
-			finishReset(false, "")
+			finishReset(false, "", true)
 			return errors.New("unresolved replacement recovery journals exist; resolve them before clearing local data")
 		}
 	}
 
-	// Irreversible teardown: shut down idle manager, close store, remove DB files.
+	// Irreversible teardown: shut down idle manager, join detached token refresh, close store, remove DB files.
 	if mgr != nil {
 		mgr.Shutdown()
+	}
+	if authSvc != nil {
+		authSvc.Close()
 	}
 	if store != nil {
 		if closeFn == nil {
 			closeFn = func(s *checkpoint.SQLiteStore) error { return s.Close() }
 		}
 		if err := closeFn(store); err != nil {
-			finishReset(true, "reset failed closing database: "+err.Error())
+			finishReset(true, "reset failed closing database: "+err.Error(), false)
 			return err
 		}
 	}
 
 	for _, name := range []string{"gdtm.db", "gdtm.db-wal", "gdtm.db-shm"} {
 		if err := os.Remove(filepath.Join(dataDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			finishReset(true, "reset failed removing database file: "+err.Error())
+			finishReset(true, "reset failed removing database file: "+err.Error(), false)
 			return err
 		}
 	}
@@ -786,10 +858,10 @@ func (a *App) ClearLocalData() error {
 		reinitFn = a.initWithDBPath
 	}
 	if err := reinitFn(ctx, filepath.Join(dataDir, "gdtm.db")); err != nil {
-		finishReset(true, "reset failed reinitializing store: "+err.Error())
+		finishReset(true, "reset failed reinitializing store: "+err.Error(), false)
 		return err
 	}
 
-	finishReset(false, "")
+	finishReset(false, "", false)
 	return nil
 }

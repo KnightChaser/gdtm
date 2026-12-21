@@ -37,6 +37,22 @@ func NewCooldownGate() *CooldownGate {
 	}
 }
 
+// SetClock replaces the clock and/or sleep function for deterministic testing.
+// Passing nil for either argument keeps the current function.
+func (g *CooldownGate) SetClock(now func() time.Time, sleep func(context.Context, time.Duration) error) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if now != nil {
+		g.now = now
+	}
+	if sleep != nil {
+		g.sleep = sleep
+	}
+	g.mu.Unlock()
+}
+
 // RecordRateLimit monotonically extends the shared cooldown deadline.
 func (g *CooldownGate) RecordRateLimit(d time.Duration) {
 	if g == nil || d <= 0 {
@@ -129,6 +145,33 @@ func NewRequestBudget(limit int, window time.Duration) *RequestBudget {
 		now:    time.Now,
 		sleep:  contextSleep,
 	}
+}
+
+// SetClock replaces the clock and/or sleep function for deterministic testing.
+// Passing nil for either argument keeps the current function.
+func (b *RequestBudget) SetClock(now func() time.Time, sleep func(context.Context, time.Duration) error) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if now != nil {
+		b.now = now
+	}
+	if sleep != nil {
+		b.sleep = sleep
+	}
+	b.mu.Unlock()
+}
+
+// WaiterCount returns the number of callers currently queued waiting for budget capacity.
+func (b *RequestBudget) WaiterCount() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	n := len(b.waiters)
+	b.mu.Unlock()
+	return n
 }
 
 func (b *RequestBudget) pruneLocked(now time.Time) {
