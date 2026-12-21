@@ -59,8 +59,30 @@ func (a *App) loadOrSeedStats(ctx context.Context, store *checkpoint.SQLiteStore
 			hasPersisted = true
 		}
 	}
+	changed := !hasPersisted
 	if !hasPersisted {
 		loaded = seeded
+	} else {
+		// Reconcile completed jobs committed right before a crash before recordCompletedJob ran,
+		// without ever double-counting across repeated restarts.
+		if loaded.UploadedFiles < seeded.UploadedFiles {
+			loaded.UploadedFiles = seeded.UploadedFiles
+			changed = true
+		}
+		if loaded.UploadedBytes < seeded.UploadedBytes {
+			loaded.UploadedBytes = seeded.UploadedBytes
+			changed = true
+		}
+		if loaded.DownloadedFiles < seeded.DownloadedFiles {
+			loaded.DownloadedFiles = seeded.DownloadedFiles
+			changed = true
+		}
+		if loaded.DownloadedBytes < seeded.DownloadedBytes {
+			loaded.DownloadedBytes = seeded.DownloadedBytes
+			changed = true
+		}
+	}
+	if changed {
 		if raw, err := json.Marshal(loaded); err == nil {
 			_ = store.SetPreference(ctx, prefKeyLifetimeStats, string(raw))
 		}

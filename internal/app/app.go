@@ -135,6 +135,12 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 		_ = store.Close()
 		return err
 	}
+	paths := newPathRegistry()
+	// Reconcile any interrupted conditional-replacement journals BEFORE RecoverInterruptedJobs
+	// so jobs still in Verifying can transition legally to Completed or ActionRequired.
+	if rjErr := a.reconcileReplaceJournals(ctx, store, paths); rjErr != nil {
+		log.Printf("Startup replace journal reconciliation reported issues: %v", rjErr)
+	}
 	if _, err := store.RecoverInterruptedJobs(ctx); err != nil {
 		return errors.Join(transfer.ErrRecoveryRequired, err, store.Close())
 	}
@@ -154,7 +160,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.authSvc = auth.NewService(store, a.protector)
 	a.driveCli = drive.NewClient(a.authSvc)
 	a.downloadClient = a.driveCli
-	a.paths = newPathRegistry()
+	a.paths = paths
 	a.paths.RebuildFromJobs(jobs)
 	var ownedIntents []checkpoint.CleanupIntent
 	var quarantinedIntents []checkpoint.CleanupIntent
@@ -605,6 +611,13 @@ func (a *App) ClearLocalData() error {
 	}
 	if len(intents) > 0 {
 		return errors.New("unresolved cleanup recovery items exist; resolve them before clearing local data")
+	}
+	replaceJournals, err := store.ListReplaceJournals(context.Background())
+	if err != nil {
+		return err
+	}
+	if len(replaceJournals) > 0 {
+		return errors.New("unresolved replacement recovery journals exist; resolve them before clearing local data")
 	}
 
 	a.mu.Lock()

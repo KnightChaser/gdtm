@@ -129,42 +129,64 @@ func randomBackupSuffix() string {
 	return hex.EncodeToString(b[:])
 }
 
-// FinalizePartFileConditional publishes partPath to targetPath.
-// When approved is nil, it uses moveExclusive (atomic no-overwrite).
-// When approved is non-nil, it opens targetPath without write/delete sharing,
-// verifies on that locked handle that the occupant's canonical path, stable NTFS ID,
-// link count, size, and last-write time still match *approved, renames that exact
-// handle to a same-directory backup, publishes partPath via atomic moveExclusive
-// (so any concurrent third-party occupant at targetPath is never overwritten),
-// and only deletes the backup handle after publication succeeds.
-func FinalizePartFileConditional(partPath, targetPath, expectedPartID string, approved *TargetIdentity) error {
-	if expectedPartID != "" {
-		actualPartID, err := StablePathIdentity(partPath)
-		if err != nil || actualPartID != expectedPartID {
-			return ErrIdentityMismatch
+// PlanReplaceBackupPath generates a unique same-directory backup path that does not currently exist on disk.
+func PlanReplaceBackupPath(targetPath, jobID string) (string, error) {
+	for i := 0; i < 16; i++ {
+		cand := fmt.Sprintf("%s.gdtm-replace-%s-%s.bak", targetPath, jobID, randomBackupSuffix())
+		if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
+			return cand, nil
 		}
 	}
-	if approved == nil {
-		err := moveExclusive(partPath, targetPath)
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%w: %s", ErrTargetExists, targetPath)
-		}
-		return err
+	return "", fmt.Errorf("%w: could not allocate unique backup path", ErrTargetExists)
+}
+
+// DisplacedBackup holds an exclusive handle to an approved original destination A
+// after it has been atomically moved to BackupPath, preventing concurrent tampering
+// until publication completes or restores A.
+type DisplacedBackup struct {
+	handle     windows.Handle
+	BackupPath string
+	StableID   string
+}
+
+// Close releases the underlying Windows file handle without deleting the backup file.
+func (b *DisplacedBackup) Close() {
+	if b != nil && b.handle != 0 {
+		_ = windows.CloseHandle(b.handle)
+		b.handle = 0
 	}
-	if approved.StableID == "" || approved.CanonicalPath == "" {
+}
+
+// RestoreExclusive moves the displaced handle back to targetPath without overwriting
+// any existing occupant (ReplaceIfExists = false).
+func (b *DisplacedBackup) RestoreExclusive(targetPath string) error {
+	if b == nil || b.handle == 0 {
 		return ErrIdentityMismatch
+	}
+	return renameHandleWindows(b.handle, targetPath)
+}
+
+// DisplaceApprovedTarget opens targetPath without write/delete sharing, verifies on that
+// locked handle that canonical path, stable NTFS ID, link count, size, and last-write time
+// match *approved, and atomically moves that exact handle to backupPath (ReplaceIfExists=false).
+func DisplaceApprovedTarget(targetPath, backupPath string, approved *TargetIdentity) (*DisplacedBackup, error) {
+	if approved == nil || approved.StableID == "" || approved.CanonicalPath == "" || backupPath == "" {
+		return nil, ErrIdentityMismatch
 	}
 	canonTarget, err := normalizeWinCanonical(targetPath)
 	if err != nil || canonTarget != approved.CanonicalPath {
-		return ErrIdentityMismatch
+		return nil, ErrIdentityMismatch
+	}
+	if _, err := os.Lstat(backupPath); err == nil {
+		return nil, fmt.Errorf("%w: backup path already exists", ErrTargetExists)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 
 	targetPtr, err := windows.UTF16PtrFromString(targetPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// Omit FILE_SHARE_WRITE and FILE_SHARE_DELETE so no other process can modify,
-	// delete, or swap the approved destination while we verify and move it aside.
 	hTarget, err := windows.CreateFile(
 		targetPtr,
 		windows.DELETE|windows.FILE_READ_ATTRIBUTES,
@@ -176,49 +198,121 @@ func FinalizePartFileConditional(partPath, targetPath, expectedPartID string, ap
 	)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
-			return ErrIdentityMismatch
+			return nil, ErrIdentityMismatch
 		}
-		return err
+		return nil, err
 	}
-	defer windows.CloseHandle(hTarget)
 
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(hTarget, &info); err != nil {
-		return err
+		_ = windows.CloseHandle(hTarget)
+		return nil, err
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 ||
 		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
 		info.NumberOfLinks != 1 {
-		return ErrIdentityMismatch
+		_ = windows.CloseHandle(hTarget)
+		return nil, ErrIdentityMismatch
 	}
 	actualID := fmt.Sprintf("win:%08x:%08x:%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
 	actualSize := (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow)
 	actualModTime := info.LastWriteTime.Nanoseconds()
 	if actualID != approved.StableID || actualSize != approved.Size || actualModTime != approved.ModTimeUnix {
+		_ = windows.CloseHandle(hTarget)
+		return nil, ErrIdentityMismatch
+	}
+
+	if err := renameHandleWindows(hTarget, backupPath); err != nil {
+		_ = windows.CloseHandle(hTarget)
+		return nil, err
+	}
+	return &DisplacedBackup{
+		handle:     hTarget,
+		BackupPath: backupPath,
+		StableID:   actualID,
+	}, nil
+}
+
+// PublishPartExclusive verifies partPath matches expectedPartID (when provided) and
+// moves it to targetPath using atomic no-overwrite semantics.
+func PublishPartExclusive(partPath, targetPath, expectedPartID string) error {
+	if expectedPartID != "" {
+		actualPartID, err := StablePathIdentity(partPath)
+		if err != nil || actualPartID != expectedPartID {
+			return ErrIdentityMismatch
+		}
+	}
+	err := moveExclusive(partPath, targetPath)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%w: %s", ErrTargetExists, targetPath)
+	}
+	return err
+}
+
+// RestoreBackupExclusive opens backupPath without write/delete sharing, verifies its stable
+// NTFS identity matches expectedOrigID (and nlink == 1), and moves it to targetPath without
+// overwriting any existing occupant.
+func RestoreBackupExclusive(backupPath, targetPath, expectedOrigID string) error {
+	if backupPath == "" || targetPath == "" || expectedOrigID == "" {
 		return ErrIdentityMismatch
 	}
-
-	// Move the exact verified handle aside rather than deleting it first.
-	backupPath := fmt.Sprintf("%s.gdtm-replace-%s.bak", targetPath, randomBackupSuffix())
-	if err := renameHandleWindows(hTarget, backupPath); err != nil {
+	ptr, err := windows.UTF16PtrFromString(backupPath)
+	if err != nil {
 		return err
 	}
-
-	// Publish partPath using atomic exclusive move so any concurrent third-party
-	// file created at targetPath after the handle rename is never overwritten.
-	if err := moveExclusive(partPath, targetPath); err != nil {
-		// Best-effort non-replacing restore of the original file if targetPath is still vacant.
-		_ = renameHandleWindows(hTarget, targetPath)
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%w: %s", ErrTargetExists, targetPath)
+	h, err := windows.CreateFile(
+		ptr,
+		windows.DELETE|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return os.ErrNotExist
 		}
 		return err
 	}
+	defer windows.CloseHandle(h)
 
-	// Publication succeeded: now mark the displaced approved backup handle for deletion.
-	disp := byte(1) // FILE_DISPOSITION_INFO { BOOLEAN DeleteFile = TRUE }
-	_ = windows.SetFileInformationByHandle(hTarget, windows.FileDispositionInfo, &disp, uint32(unsafe.Sizeof(disp)))
-	return nil
+	actualID, err := stableHandleIdentity(h)
+	if err != nil {
+		return err
+	}
+	if actualID != expectedOrigID {
+		return ErrIdentityMismatch
+	}
+	return renameHandleWindows(h, targetPath)
+}
+
+// FinalizePartFileConditional publishes partPath to targetPath.
+// When approved is nil, it uses moveExclusive (atomic no-overwrite).
+// When approved is non-nil, it displaces the verified approved target to a unique backup,
+// publishes partPath exclusively, and disposes of the backup by exact identity only after publication.
+func FinalizePartFileConditional(partPath, targetPath, expectedPartID string, approved *TargetIdentity) error {
+	if approved == nil {
+		return PublishPartExclusive(partPath, targetPath, expectedPartID)
+	}
+	backupPath, err := PlanReplaceBackupPath(targetPath, "sync")
+	if err != nil {
+		return err
+	}
+	displaced, err := DisplaceApprovedTarget(targetPath, backupPath, approved)
+	if err != nil {
+		return err
+	}
+	if err := PublishPartExclusive(partPath, targetPath, expectedPartID); err != nil {
+		restoreErr := displaced.RestoreExclusive(targetPath)
+		displaced.Close()
+		if restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restore original failed: %w", restoreErr))
+		}
+		return err
+	}
+	displaced.Close()
+	return DeleteOwnedFile(backupPath, approved.StableID)
 }
 
 // StableFileIdentity returns a stable Windows NTFS volume+file-index identity for an open regular file handle.

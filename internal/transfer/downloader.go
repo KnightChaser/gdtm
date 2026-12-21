@@ -38,13 +38,14 @@ type Downloader struct {
 	now            func() time.Time
 	preFinalize    func(partPath, targetPath string) error
 	onPartOpen     func(partPath string, info os.FileInfo) error
-	beginFinalize   func(ctx context.Context) error
-	commitComplete  func() error
-	abortFinalize   func(to State, category, message string) error
-	approvedReplace *platform.TargetIdentity
-	onReplaceRevoke func()
-	onFinalizeStep  func(step string)
-	stableIdentity  func(*os.File) (string, error)
+	beginFinalize         func(ctx context.Context) error
+	commitComplete        func() error
+	abortFinalize         func(to State, category, message string) error
+	approvedReplace       *platform.TargetIdentity
+	onReplaceRevoke       func()
+	onBackupCleanupFailed func(j ReplaceJournal, disposeErr error) error
+	onFinalizeStep        func(step string)
+	stableIdentity        func(*os.File) (string, error)
 }
 
 // SetBandwidthLimiter attaches a dynamic rate limiter to network range downloads.
@@ -104,6 +105,13 @@ func (d *Downloader) SetApprovedReplace(approved *platform.TargetIdentity) {
 // SetOnReplaceRevoked registers a callback invoked when stale replace consent is revoked on conflict.
 func (d *Downloader) SetOnReplaceRevoked(fn func()) {
 	d.onReplaceRevoke = fn
+}
+
+// SetOnBackupCleanupFailed registers a callback invoked when post-commit disposal of
+// the displaced original backup fails (e.g. locked file) so a durable retryable cleanup
+// record can be persisted.
+func (d *Downloader) SetOnBackupCleanupFailed(fn func(j ReplaceJournal, disposeErr error) error) {
+	d.onBackupCleanupFailed = fn
 }
 
 // SetOnFinalizeStep registers a deterministic step barrier hook for tests.
@@ -244,6 +252,15 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if d.onFinalizeStep != nil {
 		d.onFinalizeStep("after_intent")
 	}
+	type replaceJournalStore interface {
+		SaveReplaceJournal(ctx context.Context, j ReplaceJournal) error
+		DeleteReplaceJournal(ctx context.Context, id JobID) error
+	}
+	var (
+		activeJournal *ReplaceJournal
+		displaced     *platform.DisplacedBackup
+		journalStore, _ = d.store.(replaceJournalStore)
+	)
 	if path == part {
 		recordFinalizeConflict := func(category, msg string) error {
 			if d.onReplaceRevoke != nil {
@@ -261,20 +278,94 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 				return errors.Join(err, recordFinalizeConflict("path_conflict", err.Error()))
 			}
 		}
-		var approved *platform.TargetIdentity
 		if allowReplace {
 			if d.approvedReplace == nil {
 				err := platform.ErrIdentityMismatch
 				return errors.Join(err, recordFinalizeConflict("target_exists", "Replacement requires a fresh conflict approval for the current destination file"))
 			}
-			approved = d.approvedReplace
-		}
-		if err := platform.FinalizePartFileConditional(part, j.LocalPath, j.LocalFileIdentity, approved); err != nil {
-			msg := "Cannot publish download without replacing the target"
-			if allowReplace {
-				msg = "Destination changed or became unavailable; fresh replacement decision required"
+			backupPath, err := platform.PlanReplaceBackupPath(j.LocalPath, string(id))
+			if err != nil {
+				return errors.Join(err, recordFinalizeConflict("target_exists", "Cannot allocate unique backup path for replacement"))
 			}
-			return errors.Join(err, recordFinalizeConflict("target_exists", msg))
+			rj := ReplaceJournal{
+				JobID:           id,
+				CanonicalTarget: d.approvedReplace.CanonicalPath,
+				TargetPath:      j.LocalPath,
+				BackupPath:      backupPath,
+				OrigIdentity:    d.approvedReplace.StableID,
+				OrigSize:        d.approvedReplace.Size,
+				OrigModTime:     d.approvedReplace.ModTimeUnix,
+				PartPath:        part,
+				PartIdentity:    j.LocalFileIdentity,
+				VerifiedDigest:  j.SourceChecksum,
+				VerifiedSize:    j.TotalBytes,
+				Phase:           ReplacePhaseIntent,
+				CreatedAt:       time.Now().UTC(),
+				UpdatedAt:       time.Now().UTC(),
+			}
+			// Durably persist replacement journal BEFORE any filesystem mutation.
+			if journalStore != nil {
+				jctx, jcancel := context.WithTimeout(context.Background(), 10*time.Second)
+				jerr := journalStore.SaveReplaceJournal(jctx, rj)
+				jcancel()
+				if jerr != nil {
+					return errors.Join(ErrRecoveryRequired, jerr)
+				}
+			}
+			activeJournal = &rj
+			if d.onFinalizeStep != nil {
+				d.onFinalizeStep("after_journal")
+			}
+
+			// Step 1: Displace verified original A to planned unique backup path.
+			disp, dispErr := platform.DisplaceApprovedTarget(j.LocalPath, backupPath, d.approvedReplace)
+			if dispErr != nil {
+				if journalStore != nil {
+					dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_ = journalStore.DeleteReplaceJournal(dctx, id)
+					dcancel()
+				}
+				return errors.Join(dispErr, recordFinalizeConflict("target_exists", "Destination changed or became unavailable; fresh replacement decision required"))
+			}
+			displaced = disp
+			if d.onFinalizeStep != nil {
+				d.onFinalizeStep("after_displace_a")
+			}
+
+			// Step 2: Publish verified part B exclusively.
+			if pubErr := platform.PublishPartExclusive(part, j.LocalPath, j.LocalFileIdentity); pubErr != nil {
+				restoreErr := displaced.RestoreExclusive(j.LocalPath)
+				displaced.Close()
+				displaced = nil
+				if restoreErr == nil {
+					if journalStore != nil {
+						dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+						_ = journalStore.DeleteReplaceJournal(dctx, id)
+						dcancel()
+					}
+					return errors.Join(pubErr, recordFinalizeConflict("target_exists", "Destination publication failed; original restored"))
+				}
+				combined := errors.Join(pubErr, fmt.Errorf("restore original failed: %w", restoreErr))
+				if journalStore != nil {
+					rj.Phase = ReplacePhaseRecoveryRequired
+					rj.LastError = combined.Error()
+					rj.UpdatedAt = time.Now().UTC()
+					jctx, jcancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_ = journalStore.SaveReplaceJournal(jctx, rj)
+					jcancel()
+				}
+				return errors.Join(combined, recordFinalizeConflict(CategoryRecoveryRequired, "Interrupted replacement requires recovery"))
+			}
+			// Release displaced handle without deleting backup A yet; DB completion must commit first.
+			displaced.Close()
+			displaced = nil
+			if d.onFinalizeStep != nil {
+				d.onFinalizeStep("after_publish_b")
+			}
+		} else {
+			if err := platform.PublishPartExclusive(part, j.LocalPath, j.LocalFileIdentity); err != nil {
+				return errors.Join(err, recordFinalizeConflict("target_exists", "Cannot publish download without replacing the target"))
+			}
 		}
 	}
 	if d.onFinalizeStep != nil {
@@ -283,12 +374,60 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if d.onFinalizeStep != nil {
 		d.onFinalizeStep("before_commit")
 	}
+	var commitErr error
 	if d.commitComplete != nil {
-		return d.commitComplete()
+		commitErr = d.commitComplete()
+	} else {
+		finCommitCtx, finCommitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		commitErr = d.store.UpdateJobState(finCommitCtx, id, StateCompleted, "", "")
+		finCommitCancel()
 	}
-	finCommitCtx, finCommitCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer finCommitCancel()
-	return d.store.UpdateJobState(finCommitCtx, id, StateCompleted, "", "")
+	if commitErr != nil {
+		// Leave replace_journals and backup A intact for startup reconciliation.
+		return commitErr
+	}
+
+	// Step 3: After completion is durable in DB, dispose of owned backup A by exact identity.
+	if activeJournal != nil {
+		if journalStore != nil {
+			activeJournal.Phase = ReplacePhaseCommitted
+			activeJournal.UpdatedAt = time.Now().UTC()
+			jctx, jcancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = journalStore.SaveReplaceJournal(jctx, *activeJournal)
+			jcancel()
+		}
+		if d.onFinalizeStep != nil {
+			d.onFinalizeStep("after_commit_before_cleanup")
+		}
+		disposeErr := platform.DeleteOwnedFile(activeJournal.BackupPath, activeJournal.OrigIdentity)
+		if disposeErr == nil || errors.Is(disposeErr, os.ErrNotExist) {
+			if journalStore != nil {
+				dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = journalStore.DeleteReplaceJournal(dctx, id)
+				dcancel()
+			}
+		} else {
+			recorded := false
+			if d.onBackupCleanupFailed != nil {
+				if recErr := d.onBackupCleanupFailed(*activeJournal, disposeErr); recErr == nil {
+					recorded = true
+				}
+			}
+			if recorded && journalStore != nil {
+				dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = journalStore.DeleteReplaceJournal(dctx, id)
+				dcancel()
+			} else if journalStore != nil {
+				activeJournal.Phase = ReplacePhaseCommitted
+				activeJournal.LastError = disposeErr.Error()
+				activeJournal.UpdatedAt = time.Now().UTC()
+				jctx, jcancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = journalStore.SaveReplaceJournal(jctx, *activeJournal)
+				jcancel()
+			}
+		}
+	}
+	return nil
 }
 
 func sameDownload(j *Job, e *drive.RemoteEntry) bool {

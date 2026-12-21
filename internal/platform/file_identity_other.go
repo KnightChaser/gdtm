@@ -26,17 +26,36 @@ func CaptureTargetIdentity(_ string) (TargetIdentity, error) {
 	return TargetIdentity{}, ErrIdentityMismatch
 }
 
-// FinalizePartFileConditional uses moveExclusive when approved is nil, and refuses
-// conditional replacement on non-Windows targets where handle-bound identity checks are unsupported.
-func FinalizePartFileConditional(partPath, targetPath, _ string, approved *TargetIdentity) error {
-	if approved != nil {
-		return ErrIdentityMismatch
-	}
+// DisplacedBackup is unsupported on non-Windows targets.
+type DisplacedBackup struct {
+	BackupPath string
+	StableID   string
+}
+
+func (b *DisplacedBackup) Close()                              {}
+func (b *DisplacedBackup) RestoreExclusive(_ string) error     { return ErrIdentityMismatch }
+func PlanReplaceBackupPath(_, _ string) (string, error)        { return "", ErrIdentityMismatch }
+func DisplaceApprovedTarget(_, _ string, _ *TargetIdentity) (*DisplacedBackup, error) {
+	return nil, ErrIdentityMismatch
+}
+func RestoreBackupExclusive(_, _, _ string) error { return ErrIdentityMismatch }
+
+// PublishPartExclusive moves partPath to targetPath using atomic no-overwrite semantics.
+func PublishPartExclusive(partPath, targetPath, _ string) error {
 	err := moveExclusive(partPath, targetPath)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("%w: %s", ErrTargetExists, targetPath)
 	}
 	return err
+}
+
+// FinalizePartFileConditional uses moveExclusive when approved is nil, and refuses
+// conditional replacement on non-Windows targets where handle-bound identity checks are unsupported.
+func FinalizePartFileConditional(partPath, targetPath, expectedPartID string, approved *TargetIdentity) error {
+	if approved != nil {
+		return ErrIdentityMismatch
+	}
+	return PublishPartExclusive(partPath, targetPath, expectedPartID)
 }
 
 // StableFileIdentity is unsupported on non-Windows targets.

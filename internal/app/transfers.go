@@ -999,6 +999,11 @@ func (a *App) runJob(ctx context.Context, job *transfer.Job, onProgress func(int
 		delete(a.replaceJobs, job.ID)
 		a.mu.Unlock()
 	})
+	dl.SetOnBackupCleanupFailed(func(rj transfer.ReplaceJournal, disposeErr error) error {
+		cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer ccancel()
+		return a.recordReplaceBackupCleanup(cctx, a.store, a.paths, rj, disposeErr)
+	})
 	a.mu.Lock()
 	consent, allowReplace := a.replaceJobs[job.ID]
 	stepHook := a.onDownloadFinalizeStep

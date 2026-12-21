@@ -215,16 +215,48 @@ func (s *SQLiteStore) Migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 5;`).Scan(&v5Count); err != nil {
 			return err
 		}
-		if v5Count > 0 {
-			return nil
+		if v5Count == 0 {
+			const v5Schema = `
+				ALTER TABLE cleanup_intents ADD COLUMN account_id TEXT NOT NULL DEFAULT '';
+			`
+			if _, err := tx.ExecContext(ctx, v5Schema); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?);`, time.Now().UnixNano()); err != nil {
+				return err
+			}
 		}
-		const v5Schema = `
-			ALTER TABLE cleanup_intents ADD COLUMN account_id TEXT NOT NULL DEFAULT '';
-		`
-		if _, err := tx.ExecContext(ctx, v5Schema); err != nil {
+
+		var v6Count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 6;`).Scan(&v6Count); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?);`, time.Now().UnixNano())
+		if v6Count > 0 {
+			return nil
+		}
+		const v6Schema = `
+			CREATE TABLE IF NOT EXISTS replace_journals (
+				job_id           TEXT PRIMARY KEY,
+				canonical_target TEXT NOT NULL,
+				target_path      TEXT NOT NULL,
+				backup_path      TEXT NOT NULL,
+				orig_identity    TEXT NOT NULL,
+				orig_size        INTEGER NOT NULL,
+				orig_mod_time    INTEGER NOT NULL,
+				part_path        TEXT NOT NULL,
+				part_identity    TEXT NOT NULL,
+				verified_digest  TEXT NOT NULL,
+				verified_size    INTEGER NOT NULL,
+				phase            TEXT NOT NULL DEFAULT 'intent',
+				last_error       TEXT NOT NULL DEFAULT '',
+				created_at       INTEGER NOT NULL,
+				updated_at       INTEGER NOT NULL
+			);
+		`
+		if _, err := tx.ExecContext(ctx, v6Schema); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?);`, time.Now().UnixNano())
 		return err
 	})
 }
@@ -772,6 +804,108 @@ func (s *SQLiteStore) UpdateCleanupIntent(ctx context.Context, in CleanupIntent)
 // DeleteCleanupIntent removes a resolved cleanup intent.
 func (s *SQLiteStore) DeleteCleanupIntent(ctx context.Context, jobID transfer.JobID) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM cleanup_intents WHERE job_id = ?;`, string(jobID))
+	return err
+}
+
+// SaveReplaceJournal durably persists or updates a conditional-replacement journal row.
+func (s *SQLiteStore) SaveReplaceJournal(ctx context.Context, j transfer.ReplaceJournal) error {
+	now := time.Now().UTC()
+	created := j.CreatedAt
+	if created.IsZero() {
+		created = now
+	}
+	updated := j.UpdatedAt
+	if updated.IsZero() {
+		updated = now
+	}
+	phase := j.Phase
+	if phase == "" {
+		phase = transfer.ReplacePhaseIntent
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT OR REPLACE INTO replace_journals (
+			job_id, canonical_target, target_path, backup_path,
+			orig_identity, orig_size, orig_mod_time,
+			part_path, part_identity, verified_digest, verified_size,
+			phase, last_error, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+	`,
+		string(j.JobID), j.CanonicalTarget, j.TargetPath, j.BackupPath,
+		j.OrigIdentity, j.OrigSize, j.OrigModTime,
+		j.PartPath, j.PartIdentity, j.VerifiedDigest, j.VerifiedSize,
+		phase, j.LastError, created.UnixNano(), updated.UnixNano(),
+	)
+	return err
+}
+
+// GetReplaceJournal returns the replace journal for jobID, or ErrNotFound if absent.
+func (s *SQLiteStore) GetReplaceJournal(ctx context.Context, jobID transfer.JobID) (*transfer.ReplaceJournal, error) {
+	var j transfer.ReplaceJournal
+	var id string
+	var created, updated int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT job_id, canonical_target, target_path, backup_path,
+		       orig_identity, orig_size, orig_mod_time,
+		       part_path, part_identity, verified_digest, verified_size,
+		       phase, last_error, created_at, updated_at
+		FROM replace_journals
+		WHERE job_id = ?;
+	`, string(jobID)).Scan(
+		&id, &j.CanonicalTarget, &j.TargetPath, &j.BackupPath,
+		&j.OrigIdentity, &j.OrigSize, &j.OrigModTime,
+		&j.PartPath, &j.PartIdentity, &j.VerifiedDigest, &j.VerifiedSize,
+		&j.Phase, &j.LastError, &created, &updated,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	j.JobID = transfer.JobID(id)
+	j.CreatedAt = time.Unix(0, created).UTC()
+	j.UpdatedAt = time.Unix(0, updated).UTC()
+	return &j, nil
+}
+
+// ListReplaceJournals returns all unresolved replacement journals ordered by creation time.
+func (s *SQLiteStore) ListReplaceJournals(ctx context.Context) ([]transfer.ReplaceJournal, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT job_id, canonical_target, target_path, backup_path,
+		       orig_identity, orig_size, orig_mod_time,
+		       part_path, part_identity, verified_digest, verified_size,
+		       phase, last_error, created_at, updated_at
+		FROM replace_journals
+		ORDER BY created_at ASC, job_id ASC;
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []transfer.ReplaceJournal
+	for rows.Next() {
+		var j transfer.ReplaceJournal
+		var id string
+		var created, updated int64
+		if err := rows.Scan(
+			&id, &j.CanonicalTarget, &j.TargetPath, &j.BackupPath,
+			&j.OrigIdentity, &j.OrigSize, &j.OrigModTime,
+			&j.PartPath, &j.PartIdentity, &j.VerifiedDigest, &j.VerifiedSize,
+			&j.Phase, &j.LastError, &created, &updated,
+		); err != nil {
+			return nil, err
+		}
+		j.JobID = transfer.JobID(id)
+		j.CreatedAt = time.Unix(0, created).UTC()
+		j.UpdatedAt = time.Unix(0, updated).UTC()
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// DeleteReplaceJournal deletes a resolved replacement journal row.
+func (s *SQLiteStore) DeleteReplaceJournal(ctx context.Context, jobID transfer.JobID) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM replace_journals WHERE job_id = ?;`, string(jobID))
 	return err
 }
 
