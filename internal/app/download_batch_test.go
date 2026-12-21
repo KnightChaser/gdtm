@@ -547,6 +547,10 @@ func TestDownloadBatchDrain(t *testing.T) {
 		if p := a.manager.ActiveBatchProducers(); p != 0 {
 			t.Fatalf("ActiveBatchProducers = %d, want 0", p)
 		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && a.manager.HasRunnable() {
+			time.Sleep(10 * time.Millisecond)
+		}
 	})
 
 	t.Run("OverlappingUploadAndDownloadBatches_SingleCoalescedDrain", func(t *testing.T) {
