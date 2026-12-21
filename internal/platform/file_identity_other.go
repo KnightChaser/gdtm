@@ -40,6 +40,67 @@ func DisplaceApprovedTarget(_, _ string, _ *TargetIdentity) (*DisplacedBackup, e
 }
 func RestoreBackupExclusive(_, _, _ string) error { return ErrIdentityMismatch }
 
+// ProtectedPart on non-Windows targets holds an open read-only file descriptor;
+// POSIX lacks Windows' mandatory share-mode locks against concurrent writers.
+type ProtectedPart struct {
+	file         *os.File
+	path         string
+	expectedSize int64
+}
+
+func OpenProtectedPart(partPath, _ string, expectedSize int64) (*ProtectedPart, error) {
+	info, err := os.Lstat(partPath)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != expectedSize {
+		return nil, ErrIdentityMismatch
+	}
+	f, err := os.Open(partPath)
+	if err != nil {
+		return nil, err
+	}
+	return &ProtectedPart{file: f, path: partPath, expectedSize: expectedSize}, nil
+}
+
+func (p *ProtectedPart) Reader() *os.File {
+	if p == nil {
+		return nil
+	}
+	return p.file
+}
+
+func (p *ProtectedPart) Verify() error {
+	if p == nil || p.file == nil {
+		return ErrIdentityMismatch
+	}
+	info, err := p.file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != p.expectedSize {
+		return ErrIdentityMismatch
+	}
+	return nil
+}
+
+func (p *ProtectedPart) PublishExclusive(targetPath string) error {
+	if err := p.Verify(); err != nil {
+		return err
+	}
+	_ = p.Close()
+	return PublishPartExclusive(p.path, targetPath, "")
+}
+
+func (p *ProtectedPart) Close() error {
+	if p == nil || p.file == nil {
+		return nil
+	}
+	f := p.file
+	p.file = nil
+	return f.Close()
+}
+
 // PublishPartExclusive moves partPath to targetPath using atomic no-overwrite semantics.
 func PublishPartExclusive(partPath, targetPath, _ string) error {
 	err := moveExclusive(partPath, targetPath)

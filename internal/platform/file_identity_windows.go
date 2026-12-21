@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -108,7 +109,7 @@ func renameHandleWindows(h windows.Handle, newPath string) error {
 		FileName        [1]uint16
 	}
 	nameOffset := int(unsafe.Offsetof(fileRenameInfoPrefix{}.FileName))
-	bufLen := nameOffset + nameBytes
+	bufLen := nameOffset + len(utf16Path)*2 // includes trailing NUL WCHAR
 	if minLen := int(unsafe.Sizeof(fileRenameInfoPrefix{})); bufLen < minLen {
 		bufLen = minLen
 	}
@@ -117,8 +118,8 @@ func renameHandleWindows(h windows.Handle, newPath string) error {
 	hdr.ReplaceIfExists = false
 	hdr.RootDirectory = 0
 	hdr.FileNameLength = uint32(nameBytes)
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[nameOffset])), nameChars)
-	copy(dst, utf16Path[:nameChars])
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[nameOffset])), len(utf16Path))
+	copy(dst, utf16Path)
 
 	return windows.SetFileInformationByHandle(h, windows.FileRenameInfo, &buf[0], uint32(bufLen))
 }
@@ -187,15 +188,22 @@ func DisplaceApprovedTarget(targetPath, backupPath string, approved *TargetIdent
 	if err != nil {
 		return nil, err
 	}
-	hTarget, err := windows.CreateFile(
-		targetPtr,
-		windows.DELETE|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT,
-		0,
-	)
+	var hTarget windows.Handle
+	for attempt := 0; attempt < 4; attempt++ {
+		hTarget, err = windows.CreateFile(
+			targetPtr,
+			windows.DELETE|windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SHARE_READ,
+			nil,
+			windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT,
+			0,
+		)
+		if err == nil || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if err != nil {
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
 			return nil, ErrIdentityMismatch
@@ -231,6 +239,126 @@ func DisplaceApprovedTarget(targetPath, backupPath string, approved *TargetIdent
 		BackupPath: backupPath,
 		StableID:   actualID,
 	}, nil
+}
+
+// ProtectedPart holds an open Windows handle to a verified .part file opened with
+// GENERIC_READ|DELETE and FILE_SHARE_READ only (omitting FILE_SHARE_WRITE and FILE_SHARE_DELETE).
+// This enforces one uninterrupted protected interval from final content verification
+// through exclusive handle-bound publication via FileRenameInfo(ReplaceIfExists=false).
+type ProtectedPart struct {
+	file         *os.File
+	expectedID   string
+	expectedSize int64
+}
+
+// OpenProtectedPart opens partPath without write or delete sharing, verifies its stable NTFS
+// identity (when expectedID != ""), link count == 1, regular-file attributes, and exact size.
+func OpenProtectedPart(partPath, expectedID string, expectedSize int64) (*ProtectedPart, error) {
+	if partPath == "" {
+		return nil, ErrIdentityMismatch
+	}
+	ptr, err := windows.UTF16PtrFromString(partPath)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(
+		ptr,
+		windows.GENERIC_READ|windows.DELETE,
+		windows.FILE_SHARE_READ,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(h), partPath)
+	p := &ProtectedPart{
+		file:         f,
+		expectedID:   expectedID,
+		expectedSize: expectedSize,
+	}
+	if err := p.Verify(); err != nil {
+		_ = p.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+// Reader returns the underlying protected file for streaming content verification.
+func (p *ProtectedPart) Reader() *os.File {
+	if p == nil {
+		return nil
+	}
+	return p.file
+}
+
+// Verify re-checks on the protected handle that it is still a regular, non-reparse file
+// with link count == 1, matching expectedID (if set), and matching expectedSize.
+func (p *ProtectedPart) Verify() error {
+	if p == nil || p.file == nil {
+		return ErrIdentityMismatch
+	}
+	rawConn, err := p.file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var checkErr error
+	if ctrlErr := rawConn.Control(func(fd uintptr) {
+		var info windows.ByHandleFileInformation
+		if err := windows.GetFileInformationByHandle(windows.Handle(fd), &info); err != nil {
+			checkErr = err
+			return
+		}
+		if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 ||
+			info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
+			info.NumberOfLinks != 1 {
+			checkErr = ErrIdentityMismatch
+			return
+		}
+		actualID := fmt.Sprintf("win:%08x:%08x:%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
+		actualSize := (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow)
+		if (p.expectedID != "" && actualID != p.expectedID) || actualSize != p.expectedSize {
+			checkErr = ErrIdentityMismatch
+			return
+		}
+	}); ctrlErr != nil {
+		return ctrlErr
+	}
+	return checkErr
+}
+
+// PublishExclusive verifies the protected handle is still intact (including nlink == 1)
+// and atomically renames that exact handle to targetPath with ReplaceIfExists = false.
+func (p *ProtectedPart) PublishExclusive(targetPath string) error {
+	if err := p.Verify(); err != nil {
+		return err
+	}
+	rawConn, err := p.file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var renameErr error
+	if ctrlErr := rawConn.Control(func(fd uintptr) {
+		renameErr = renameHandleWindows(windows.Handle(fd), targetPath)
+	}); ctrlErr != nil {
+		return ctrlErr
+	}
+	if errors.Is(renameErr, windows.ERROR_ALREADY_EXISTS) || errors.Is(renameErr, windows.ERROR_FILE_EXISTS) || errors.Is(renameErr, os.ErrExist) {
+		return fmt.Errorf("%w: %s", ErrTargetExists, targetPath)
+	}
+	return renameErr
+}
+
+// Close releases the protected OS handle. Safe to call multiple times.
+func (p *ProtectedPart) Close() error {
+	if p == nil || p.file == nil {
+		return nil
+	}
+	f := p.file
+	p.file = nil
+	return f.Close()
 }
 
 // PublishPartExclusive verifies partPath matches expectedPartID (when provided) and

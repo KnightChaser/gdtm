@@ -191,23 +191,52 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if err := d.store.UpdateJobState(ctx, id, StateVerifying, "", ""); err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() != j.TotalBytes {
-		return mismatch(ctx, d.store, j, "local_corrupt", "Unexpected local file")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	tracked, finishHash := trackHashReader(ctx, PhaseVerifyDownload, j.TotalBytes, f)
-	sha, md5, hashErr := integrity.NewStreamingVerifier().HashReader(ctx, tracked)
-	finishHash()
-	_ = f.Close()
-	if hashErr != nil {
-		return hashErr
+	var (
+		protectedPart *platform.ProtectedPart
+		info          os.FileInfo
+		sha, md5      string
+	)
+	if path == part {
+		var openErr error
+		protectedPart, openErr = platform.OpenProtectedPart(part, j.LocalFileIdentity, j.TotalBytes)
+		if openErr != nil {
+			return mismatch(ctx, d.store, j, "local_corrupt", "Cannot protect partial file for verification")
+		}
+		defer protectedPart.Close()
+		if d.onFinalizeStep != nil {
+			d.onFinalizeStep("during_verify")
+		}
+		tracked, finishHash := trackHashReader(ctx, PhaseVerifyDownload, j.TotalBytes, protectedPart.Reader())
+		var hashErr error
+		sha, md5, hashErr = integrity.NewStreamingVerifier().HashReader(ctx, tracked)
+		finishHash()
+		if hashErr != nil {
+			return hashErr
+		}
+		if d.onFinalizeStep != nil {
+			d.onFinalizeStep("after_hash")
+		}
+	} else {
+		var statErr error
+		info, statErr = os.Lstat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if !info.Mode().IsRegular() || info.Size() != j.TotalBytes {
+			return mismatch(ctx, d.store, j, "local_corrupt", "Unexpected local file")
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		tracked, finishHash := trackHashReader(ctx, PhaseVerifyDownload, j.TotalBytes, f)
+		var hashErr error
+		sha, md5, hashErr = integrity.NewStreamingVerifier().HashReader(ctx, tracked)
+		finishHash()
+		_ = f.Close()
+		if hashErr != nil {
+			return hashErr
+		}
 	}
 	if j.SourceChecksum != "" && j.SourceChecksum != sha {
 		return mismatch(ctx, d.store, j, "local_corrupt", "Local content changed")
@@ -224,12 +253,18 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 	if err != nil || !ready {
 		return err
 	}
-	current, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
-		return mismatch(ctx, d.store, j, "local_corrupt", "File changed during verification")
+	if protectedPart != nil {
+		if err := protectedPart.Verify(); err != nil {
+			return mismatch(ctx, d.store, j, "local_corrupt", "Partial file changed or linked during verification")
+		}
+	} else {
+		current, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+			return mismatch(ctx, d.store, j, "local_corrupt", "File changed during verification")
+		}
 	}
 	if d.onFinalizeStep != nil {
 		d.onFinalizeStep("before_intent")
@@ -317,6 +352,16 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 				d.onFinalizeStep("after_journal")
 			}
 
+			// Verify source protection is still intact BEFORE displacing A.
+			if err := protectedPart.Verify(); err != nil {
+				if journalStore != nil {
+					dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_ = journalStore.DeleteReplaceJournal(dctx, id)
+					dcancel()
+				}
+				return errors.Join(err, recordFinalizeConflict("local_corrupt", "Partial file protection invalidated before displacing target"))
+			}
+
 			// Step 1: Displace verified original A to planned unique backup path.
 			disp, dispErr := platform.DisplaceApprovedTarget(j.LocalPath, backupPath, d.approvedReplace)
 			if dispErr != nil {
@@ -332,8 +377,8 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 				d.onFinalizeStep("after_displace_a")
 			}
 
-			// Step 2: Publish verified part B exclusively.
-			if pubErr := platform.PublishPartExclusive(part, j.LocalPath, j.LocalFileIdentity); pubErr != nil {
+			// Step 2: Publish the exact protected handle B exclusively (ReplaceIfExists=false).
+			if pubErr := protectedPart.PublishExclusive(j.LocalPath); pubErr != nil {
 				restoreErr := displaced.RestoreExclusive(j.LocalPath)
 				displaced.Close()
 				displaced = nil
@@ -356,16 +401,18 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 				}
 				return errors.Join(combined, recordFinalizeConflict(CategoryRecoveryRequired, "Interrupted replacement requires recovery"))
 			}
-			// Release displaced handle without deleting backup A yet; DB completion must commit first.
+			// Release both handles promptly after publication succeeds; DB completion commits before backup disposal.
+			_ = protectedPart.Close()
 			displaced.Close()
 			displaced = nil
 			if d.onFinalizeStep != nil {
 				d.onFinalizeStep("after_publish_b")
 			}
 		} else {
-			if err := platform.PublishPartExclusive(part, j.LocalPath, j.LocalFileIdentity); err != nil {
+			if err := protectedPart.PublishExclusive(j.LocalPath); err != nil {
 				return errors.Join(err, recordFinalizeConflict("target_exists", "Cannot publish download without replacing the target"))
 			}
+			_ = protectedPart.Close()
 		}
 	}
 	if d.onFinalizeStep != nil {
