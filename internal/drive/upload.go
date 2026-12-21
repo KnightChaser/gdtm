@@ -71,10 +71,6 @@ func (c *Client) InitiateResumableUpload(ctx context.Context, req InitUploadRequ
 	if req.FileID == "" || req.Name == "" {
 		return "", errors.New("fileID and name are required")
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return "", err
-	}
 
 	mimeType := req.MimeType
 	if mimeType == "" {
@@ -105,7 +101,10 @@ func (c *Client) InitiateResumableUpload(ctx context.Context, req InitUploadRequ
 	if err != nil {
 		return "", err
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+tok)
+	httpReq, err = c.authorizeRequest(ctx, httpReq)
+	if err != nil {
+		return "", err
+	}
 	httpReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	httpReq.Header.Set("X-Upload-Content-Type", mimeType)
 	httpReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(req.TotalBytes, 10))
@@ -138,10 +137,6 @@ func (c *Client) CreateZeroByteFile(ctx context.Context, req InitUploadRequest) 
 	if req.FileID == "" || req.Name == "" {
 		return nil, errors.New("fileID and name are required")
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	mimeType := req.MimeType
 	if mimeType == "" {
@@ -168,7 +163,10 @@ func (c *Client) CreateZeroByteFile(ctx context.Context, req InitUploadRequest) 
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+tok)
+	httpReq, err = c.authorizeRequest(ctx, httpReq)
+	if err != nil {
+		return nil, err
+	}
 	httpReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
 
 	var f driveFileJSON
@@ -221,11 +219,10 @@ func (c *Client) ProbeUploadSession(ctx context.Context, sessionURI string, tota
 func (c *Client) doUploadPUT(req *http.Request, total, limit int64) (ChunkResult, error) {
 	base, err := url.Parse(c.UploadBaseURL)
 	if err == nil && base.Host != "" && req.URL.Host == base.Host && req.URL.Scheme == base.Scheme {
-		token, err := c.TokenSource.AccessToken(req.Context())
+		req, err = c.authorizeRequest(req.Context(), req)
 		if err != nil {
 			return ChunkResult{}, ErrUnauthorized
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := c.payload(req)
 	if err != nil {

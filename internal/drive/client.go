@@ -150,10 +150,6 @@ func (c *Client) ListChildren(ctx context.Context, parentID string, pageToken st
 	if parentID == "" {
 		parentID = "root"
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return nil, "", err
-	}
 
 	q := fmt.Sprintf("'%s' in parents and trashed = false", EscapeQueryValue(parentID))
 	params := url.Values{}
@@ -170,7 +166,10 @@ func (c *Client) ListChildren(ctx context.Context, parentID string, pageToken st
 	if err != nil {
 		return nil, "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return nil, "", err
+	}
 
 	var resp struct {
 		NextPageToken string          `json:"nextPageToken"`
@@ -196,10 +195,6 @@ func (c *Client) GetFileMetadata(ctx context.Context, fileID string) (*RemoteEnt
 	if fileID == "" {
 		return nil, errors.New("fileID must not be empty")
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	params := url.Values{}
 	params.Set("fields", driveFileFields)
@@ -208,7 +203,10 @@ func (c *Client) GetFileMetadata(ctx context.Context, fileID string) (*RemoteEnt
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 
 	var f driveFileJSON
 	if err := c.doJSON(req, &f); err != nil {
@@ -264,10 +262,6 @@ func (c *Client) CreateFolder(ctx context.Context, parentID, name string) (*Remo
 	if parentID == "" {
 		parentID = "root"
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	payload, err := json.Marshal(map[string]any{
 		"name":     name,
@@ -285,7 +279,10 @@ func (c *Client) CreateFolder(ctx context.Context, parentID, name string) (*Remo
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/json")
 
 	var f driveFileJSON
@@ -308,10 +305,6 @@ func (c *Client) RenameFile(ctx context.Context, fileID, newName string) (*Remot
 	if trimmed == "" {
 		return nil, errors.New("new name must not be empty")
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
 	payload, err := json.Marshal(map[string]string{"name": trimmed})
 	if err != nil {
 		return nil, err
@@ -323,7 +316,10 @@ func (c *Client) RenameFile(ctx context.Context, fileID, newName string) (*Remot
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/json")
 
 	var f driveFileJSON
@@ -342,10 +338,6 @@ func (c *Client) TrashFile(ctx context.Context, fileID string) error {
 	if fileID == "" {
 		return errors.New("fileID must not be empty")
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return err
-	}
 	payload, err := json.Marshal(map[string]bool{"trashed": true})
 	if err != nil {
 		return err
@@ -355,24 +347,25 @@ func (c *Client) TrashFile(ctx context.Context, fileID string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	return c.doJSON(req, nil)
 }
 
 // GenerateID requests a pre-generated Drive file ID via files.generateIds.
 func (c *Client) GenerateID(ctx context.Context) (string, error) {
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return "", err
-	}
-
 	u := strings.TrimRight(c.BaseURL, "/") + "/files/generateIds?count=1"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return "", err
+	}
 
 	var resp struct {
 		IDs []string `json:"ids"`
@@ -505,15 +498,14 @@ func (c *Client) FetchThumbnail(ctx context.Context, fileID string) (ThumbnailRe
 		return ThumbnailResult{}, err
 	}
 	target := thumbSizeSuffixRe.ReplaceAllString(entry.ThumbnailLink, "=s1024")
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return ThumbnailResult{}, err
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return ThumbnailResult{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return ThumbnailResult{}, err
+	}
 
 	hc := c.HTTPClient
 	if hc == nil {

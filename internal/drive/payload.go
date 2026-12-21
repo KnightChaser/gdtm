@@ -20,10 +20,19 @@ var (
 	ErrRejected     = errors.New("Drive request rejected")
 )
 
+type tokenGenKey struct{}
+
+type tokenGenPair struct {
+	accountGen uint64
+	tokenGen   uint64
+}
+
 type RequestError struct {
 	Kind       error
 	StatusCode int
 	RetryAfter time.Duration
+	AccountGen uint64
+	TokenGen   uint64
 }
 
 func (e *RequestError) Error() string {
@@ -31,11 +40,44 @@ func (e *RequestError) Error() string {
 }
 func (e *RequestError) Unwrap() error { return e.Kind }
 
+func (c *Client) authorizeRequest(ctx context.Context, req *http.Request) (*http.Request, error) {
+	var (
+		tok     string
+		acctGen uint64
+		tokGen  uint64
+		err     error
+	)
+	if genSrc, ok := c.TokenSource.(interface {
+		AccessTokenWithGeneration(context.Context) (string, uint64, uint64, error)
+	}); ok {
+		tok, acctGen, tokGen, err = genSrc.AccessTokenWithGeneration(ctx)
+	} else {
+		tok, err = c.TokenSource.AccessToken(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if acctGen != 0 || tokGen != 0 {
+		req = req.WithContext(context.WithValue(req.Context(), tokenGenKey{}, tokenGenPair{
+			accountGen: acctGen,
+			tokenGen:   tokGen,
+		}))
+	}
+	return req, nil
+}
+
 func responseError(resp *http.Response) error {
 	e := &RequestError{StatusCode: resp.StatusCode, Kind: ErrRejected}
 	switch {
 	case resp.StatusCode == 401:
 		e.Kind = ErrUnauthorized
+		if resp.Request != nil {
+			if pair, ok := resp.Request.Context().Value(tokenGenKey{}).(tokenGenPair); ok {
+				e.AccountGen = pair.accountGen
+				e.TokenGen = pair.tokenGen
+			}
+		}
 	case resp.StatusCode == 404:
 		e.Kind = ErrNotFound
 	case resp.StatusCode == 429:
@@ -76,6 +118,27 @@ func (c *Client) RefreshAccessToken(ctx context.Context) error {
 		return ErrUnauthorized
 	}
 	return nil
+}
+
+// RefreshUnauthorized propagates the opaque (accountGen, tokenGen) pair from a 401
+// RequestError into TokenSource.RefreshGeneration so delayed 401s for an already-rotated
+// token never trigger a second redundant refresh.
+func (c *Client) RefreshUnauthorized(ctx context.Context, err error) error {
+	var reqErr *RequestError
+	if errors.As(err, &reqErr) && (reqErr.AccountGen != 0 || reqErr.TokenGen != 0) {
+		if genSrc, ok := c.TokenSource.(interface {
+			RefreshGeneration(context.Context, uint64, uint64) error
+		}); ok {
+			if rerr := genSrc.RefreshGeneration(ctx, reqErr.AccountGen, reqErr.TokenGen); rerr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return ErrUnauthorized
+			}
+			return nil
+		}
+	}
+	return c.RefreshAccessToken(ctx)
 }
 
 type watchedBody struct {

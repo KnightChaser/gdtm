@@ -62,17 +62,15 @@ func (c *Client) DownloadRange(ctx context.Context, fileID string, start, end, e
 	if start < 0 || end < start || (expectedTotal > 0 && end >= expectedTotal) {
 		return 0, fmt.Errorf("%w: start=%d end=%d total=%d", ErrInvalidRange, start, end, expectedTotal)
 	}
-	tok, err := c.TokenSource.AccessToken(ctx)
-	if err != nil {
-		return 0, err
-	}
-
 	u := strings.TrimRight(c.BaseURL, "/") + "/files/" + url.PathEscape(fileID) + "?alt=media"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req, err = c.authorizeRequest(ctx, req)
+	if err != nil {
+		return 0, err
+	}
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 

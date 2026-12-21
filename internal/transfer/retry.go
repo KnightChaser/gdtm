@@ -94,8 +94,15 @@ func (r *requestRetry) wait(ctx context.Context, phase State, attempt int, err e
 		return ctx.Err()
 	}
 	if errors.Is(err, drive.ErrUnauthorized) {
+		if r.refreshed {
+			return err
+		}
+		if genSrc, ok := r.client.(interface{ RefreshUnauthorized(context.Context, error) error }); ok {
+			r.refreshed = true
+			return genSrc.RefreshUnauthorized(ctx, err)
+		}
 		source, ok := r.client.(interface{ RefreshAccessToken(context.Context) error })
-		if r.refreshed || !ok {
+		if !ok {
 			return err
 		}
 		r.refreshed = true

@@ -98,6 +98,9 @@ type refreshFlight struct {
 	done       chan struct{}
 	accountGen uint64
 	tokenGen   uint64
+	token      string
+	newAcctGen uint64
+	newTokGen  uint64
 	err        error
 }
 
@@ -120,7 +123,6 @@ type Service struct {
 	accountGen uint64
 	tokenGen   uint64
 	cachedAcct *Account
-	refreshMu  sync.Mutex
 	flight     *refreshFlight
 }
 
@@ -371,20 +373,52 @@ func (s *Service) PublishCredentialsIfGeneration(ctx context.Context, expectedGe
 	}
 	s.accountGen++
 	s.tokenGen++
+	s.flight = nil
 	cp := *acct
 	s.cachedAcct = &cp
 	return &cp, nil
 }
 
-// AccessToken returns a valid access token, refreshing it if expired.
+// AccessToken returns a valid access token, refreshing it if expired through the shared coordinator.
 func (s *Service) AccessToken(ctx context.Context) (string, error) {
-	return s.accessToken(ctx, false, 0)
+	tok, _, _, err := s.AccessTokenWithGeneration(ctx)
+	return tok, err
+}
+
+// AccessTokenWithGeneration returns a valid access token together with its opaque
+// (accountGen, tokenGen) pair, coordinating expiry refreshes through the shared flight.
+func (s *Service) AccessTokenWithGeneration(ctx context.Context) (string, uint64, uint64, error) {
+	s.mu.Lock()
+	if err := s.checkBindingLocked(ctx); err != nil {
+		s.mu.Unlock()
+		return "", 0, 0, err
+	}
+	tok, err := s.loadTokenLocked(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return "", 0, 0, err
+	}
+	if tok.Valid(s.now()) {
+		acctGen, tokGen := s.accountGen, s.tokenGen
+		s.mu.Unlock()
+		return tok.AccessToken, acctGen, tokGen, nil
+	}
+	acctGen, tokGen := s.accountGen, s.tokenGen
+	s.mu.Unlock()
+	return s.coordinateRefresh(ctx, acctGen, tokGen, false)
 }
 
 // RefreshAccessToken replaces a locally valid token rejected by Drive,
-// sharing a single in-flight refresh per token generation across concurrent 401 callers.
+// sharing a single in-flight refresh per token generation across concurrent callers.
 func (s *Service) RefreshAccessToken(ctx context.Context) error {
-	return s.RefreshIfStale(ctx, "")
+	return s.RefreshGeneration(ctx, 0, 0)
+}
+
+// RefreshGeneration refreshes the active access token unless it has already rotated
+// past rejectedTokGen, sharing a single coordinator with expiry refreshes.
+func (s *Service) RefreshGeneration(ctx context.Context, rejectedAcctGen, rejectedTokGen uint64) error {
+	_, _, _, err := s.coordinateRefresh(ctx, rejectedAcctGen, rejectedTokGen, true)
+	return err
 }
 
 // RefreshIfStale refreshes the active access token unless it has already rotated past rejectedToken.
@@ -400,47 +434,123 @@ func (s *Service) RefreshIfStale(ctx context.Context, rejectedToken string) erro
 			return nil
 		}
 	}
-	curAcctGen := s.accountGen
-	curTokGen := s.tokenGen
+	acctGen, tokGen := s.accountGen, s.tokenGen
 	s.mu.Unlock()
+	return s.RefreshGeneration(ctx, acctGen, tokGen)
+}
 
-	s.refreshMu.Lock()
-	if f := s.flight; f != nil && f.accountGen == curAcctGen && f.tokenGen == curTokGen {
-		s.refreshMu.Unlock()
+func (s *Service) coordinateRefresh(ctx context.Context, rejectedAcctGen, rejectedTokGen uint64, force bool) (string, uint64, uint64, error) {
+	s.mu.Lock()
+	if err := s.checkBindingLocked(ctx); err != nil {
+		s.mu.Unlock()
+		return "", 0, 0, err
+	}
+	if rejectedAcctGen != 0 && s.accountGen != rejectedAcctGen {
+		s.mu.Unlock()
+		return "", 0, 0, fmt.Errorf("%w: account changed before refresh", ErrAccountMismatch)
+	}
+	if rejectedTokGen != 0 && s.tokenGen != rejectedTokGen {
+		// Token has already rotated past the rejected generation; reuse it without another refresh.
+		tok, err := s.loadTokenLocked(ctx)
+		if err != nil {
+			s.mu.Unlock()
+			return "", 0, 0, err
+		}
+		acctGen, tokGen := s.accountGen, s.tokenGen
+		s.mu.Unlock()
+		return tok.AccessToken, acctGen, tokGen, nil
+	}
+	tok, err := s.loadTokenLocked(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return "", 0, 0, err
+	}
+	if !force && tok.Valid(s.now()) {
+		acctGen, tokGen := s.accountGen, s.tokenGen
+		s.mu.Unlock()
+		return tok.AccessToken, acctGen, tokGen, nil
+	}
+
+	if f := s.flight; f != nil && f.accountGen == s.accountGen && f.tokenGen == s.tokenGen {
+		s.mu.Unlock()
 		select {
 		case <-f.done:
-			return f.err
+			if f.err != nil {
+				return "", 0, 0, f.err
+			}
+			return f.token, f.newAcctGen, f.newTokGen, nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", 0, 0, ctx.Err()
 		}
 	}
+
+	if tok.RefreshToken == "" {
+		s.mu.Unlock()
+		return "", 0, 0, ErrNotSignedIn
+	}
+	cfg, err := s.loadClientConfig(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return "", 0, 0, err
+	}
+	startAcctGen := s.accountGen
+	startTokGen := s.tokenGen
+	refreshTok := tok.RefreshToken
 	f := &refreshFlight{
 		done:       make(chan struct{}),
-		accountGen: curAcctGen,
-		tokenGen:   curTokGen,
+		accountGen: startAcctGen,
+		tokenGen:   startTokGen,
 	}
 	s.flight = f
-	s.refreshMu.Unlock()
+	s.mu.Unlock()
 
-	// Use a detached bounded context so cancelling one waiting worker does not abort
-	// the shared refresh for unrelated live workers.
-	refreshCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	_, err := s.accessToken(refreshCtx, true, curAcctGen)
-	cancel()
+	// Run the HTTP refresh in a detached bounded context so cancelling one caller
+	// (leader or follower) lets it exit immediately without aborting live joined callers.
+	go func() {
+		refreshCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		refreshed, rerr := s.refreshToken(refreshCtx, cfg, refreshTok)
+		if rerr == nil && refreshed.RefreshToken == "" {
+			refreshed.RefreshToken = refreshTok
+		}
 
-	s.refreshMu.Lock()
-	f.err = err
-	if s.flight == f {
-		s.flight = nil
-	}
-	close(f.done)
-	s.refreshMu.Unlock()
+		s.mu.Lock()
+		if s.flight == f {
+			s.flight = nil
+		}
+		if rerr != nil {
+			f.err = rerr
+		} else if s.accountGen != startAcctGen {
+			f.err = fmt.Errorf("%w: account changed during token refresh", ErrAccountMismatch)
+		} else if s.tokenGen != startTokGen {
+			// Already rotated by a newer operation; never overwrite newer credentials.
+			if curTok, lerr := s.loadTokenLocked(refreshCtx); lerr == nil {
+				f.token = curTok.AccessToken
+				f.newAcctGen = s.accountGen
+				f.newTokGen = s.tokenGen
+			} else {
+				f.err = lerr
+			}
+		} else if serr := s.saveTokenLocked(refreshCtx, refreshed); serr != nil {
+			f.err = serr
+		} else {
+			s.tokenGen++
+			f.token = refreshed.AccessToken
+			f.newAcctGen = s.accountGen
+			f.newTokGen = s.tokenGen
+		}
+		close(f.done)
+		s.mu.Unlock()
+	}()
 
 	select {
+	case <-f.done:
+		if f.err != nil {
+			return "", 0, 0, f.err
+		}
+		return f.token, f.newAcctGen, f.newTokGen, nil
 	case <-ctx.Done():
-		return ctx.Err()
-	default:
-		return err
+		return "", 0, 0, ctx.Err()
 	}
 }
 
@@ -466,61 +576,6 @@ func (s *Service) checkBindingLocked(ctx context.Context) error {
 		return fmt.Errorf("%w: active=%s job=%s", ErrAccountMismatch, acct.ID, bp.accountID)
 	}
 	return nil
-}
-
-func (s *Service) accessToken(ctx context.Context, force bool, expectedAcctGen uint64) (string, error) {
-	s.mu.Lock()
-	if err := s.checkBindingLocked(ctx); err != nil {
-		s.mu.Unlock()
-		return "", err
-	}
-	if expectedAcctGen != 0 && s.accountGen != expectedAcctGen {
-		s.mu.Unlock()
-		return "", fmt.Errorf("%w: account changed before refresh", ErrAccountMismatch)
-	}
-	tok, err := s.loadTokenLocked(ctx)
-	if err != nil {
-		s.mu.Unlock()
-		return "", err
-	}
-	if !force && tok.Valid(s.now()) {
-		s.mu.Unlock()
-		return tok.AccessToken, nil
-	}
-	if tok.RefreshToken == "" {
-		s.mu.Unlock()
-		return "", ErrNotSignedIn
-	}
-	cfg, err := s.loadClientConfig(ctx)
-	if err != nil {
-		s.mu.Unlock()
-		return "", err
-	}
-	startAcctGen := s.accountGen
-	refreshTok := tok.RefreshToken
-	s.mu.Unlock()
-
-	refreshed, err := s.refreshToken(ctx, cfg, refreshTok)
-	if err != nil {
-		return "", err
-	}
-	if refreshed.RefreshToken == "" {
-		refreshed.RefreshToken = refreshTok
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.accountGen != startAcctGen {
-		return "", fmt.Errorf("%w: account changed during token refresh", ErrAccountMismatch)
-	}
-	if err := s.checkBindingLocked(ctx); err != nil {
-		return "", err
-	}
-	if err := s.saveTokenLocked(ctx, refreshed); err != nil {
-		return "", err
-	}
-	s.tokenGen++
-	return refreshed.AccessToken, nil
 }
 
 // CurrentAccount returns the currently bound Google Drive account.
@@ -581,6 +636,7 @@ func (s *Service) Disconnect(ctx context.Context) error {
 	}
 	s.accountGen++
 	s.tokenGen++
+	s.flight = nil
 	s.cachedAcct = nil
 	return nil
 }
