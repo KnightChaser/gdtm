@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -116,6 +117,12 @@ func sameResolved(res resolvedPath, existing resolvedPath) bool {
 	return false
 }
 
+type jobOwnedKeys struct {
+	targets []string
+	parts   []string
+	uploads []string
+}
+
 // pathRegistry tracks active/queued/paused download targets, .part files, and upload sources
 // so concurrent or queued jobs cannot collide or overwrite an active upload source.
 type pathRegistry struct {
@@ -126,6 +133,7 @@ type pathRegistry struct {
 	targetInfos     map[string]resolvedPath
 	partInfos       map[string]resolvedPath
 	uploadInfos     map[string]resolvedPath
+	byJob           map[transfer.JobID]*jobOwnedKeys
 	conflicts       map[transfer.JobID]string
 }
 
@@ -137,8 +145,63 @@ func newPathRegistry() *pathRegistry {
 		targetInfos:     make(map[string]resolvedPath),
 		partInfos:       make(map[string]resolvedPath),
 		uploadInfos:     make(map[string]resolvedPath),
+		byJob:           make(map[transfer.JobID]*jobOwnedKeys),
 		conflicts:       make(map[transfer.JobID]string),
 	}
+}
+
+func appendUniqueKey(keys []string, key string) []string {
+	if slices.Contains(keys, key) {
+		return keys
+	}
+	return append(keys, key)
+}
+
+func (r *pathRegistry) ensureOwnedLocked(jobID transfer.JobID) *jobOwnedKeys {
+	if r.byJob == nil {
+		r.byJob = make(map[transfer.JobID]*jobOwnedKeys)
+	}
+	owned := r.byJob[jobID]
+	if owned == nil {
+		owned = &jobOwnedKeys{}
+		r.byJob[jobID] = owned
+	}
+	return owned
+}
+
+func (r *pathRegistry) addTargetLocked(jobID transfer.JobID, res resolvedPath) {
+	if res.key == "" {
+		return
+	}
+	r.downloadTargets[res.key] = jobID
+	r.targetInfos[res.key] = res
+	owned := r.ensureOwnedLocked(jobID)
+	owned.targets = appendUniqueKey(owned.targets, res.key)
+}
+
+func (r *pathRegistry) addPartLocked(jobID transfer.JobID, res resolvedPath) {
+	if res.key == "" {
+		return
+	}
+	r.partPaths[res.key] = jobID
+	r.partInfos[res.key] = res
+	owned := r.ensureOwnedLocked(jobID)
+	owned.parts = appendUniqueKey(owned.parts, res.key)
+}
+
+func (r *pathRegistry) addUploadLocked(jobID transfer.JobID, res resolvedPath) {
+	if res.key == "" {
+		return
+	}
+	owners := r.uploadSources[res.key]
+	if owners == nil {
+		owners = make(map[transfer.JobID]struct{})
+		r.uploadSources[res.key] = owners
+	}
+	owners[jobID] = struct{}{}
+	r.uploadInfos[res.key] = res
+	owned := r.ensureOwnedLocked(jobID)
+	owned.uploads = appendUniqueKey(owned.uploads, res.key)
 }
 
 func (r *pathRegistry) isDownloadCollisionLocked(jobID transfer.JobID, res resolvedPath) bool {
@@ -267,14 +330,8 @@ func (r *pathRegistry) ReserveDownload(jobID transfer.JobID, targetPath, partPat
 	if r.isDownloadCollisionLocked(jobID, tRes) || r.isDownloadCollisionLocked(jobID, pRes) {
 		return ErrPathReserved
 	}
-	if tRes.key != "" {
-		r.downloadTargets[tRes.key] = jobID
-		r.targetInfos[tRes.key] = tRes
-	}
-	if pRes.key != "" {
-		r.partPaths[pRes.key] = jobID
-		r.partInfos[pRes.key] = pRes
-	}
+	r.addTargetLocked(jobID, tRes)
+	r.addPartLocked(jobID, pRes)
 	return nil
 }
 
@@ -305,10 +362,8 @@ func (r *pathRegistry) ReserveNewDownload(jobID transfer.JobID, destDir, desired
 		return downloadCandidate{}, err
 	}
 	if r != nil {
-		r.downloadTargets[cand.targetRes.key] = jobID
-		r.targetInfos[cand.targetRes.key] = cand.targetRes
-		r.partPaths[cand.partRes.key] = jobID
-		r.partInfos[cand.partRes.key] = cand.partRes
+		r.addTargetLocked(jobID, cand.targetRes)
+		r.addPartLocked(jobID, cand.partRes)
 	}
 	return cand, nil
 }
@@ -349,10 +404,8 @@ func (r *pathRegistry) ReserveUniqueDownload(jobID transfer.JobID, destDir, desi
 			return downloadCandidate{}, err
 		}
 		if r != nil {
-			r.downloadTargets[cand.targetRes.key] = jobID
-			r.targetInfos[cand.targetRes.key] = cand.targetRes
-			r.partPaths[cand.partRes.key] = jobID
-			r.partInfos[cand.partRes.key] = cand.partRes
+			r.addTargetLocked(jobID, cand.targetRes)
+			r.addPartLocked(jobID, cand.partRes)
 		}
 		return cand, nil
 	}
@@ -416,13 +469,7 @@ func (r *pathRegistry) ReserveUpload(jobID transfer.JobID, localPath string) err
 	if r.isUploadCollisionLocked(jobID, res) {
 		return ErrPathReserved
 	}
-	owners := r.uploadSources[res.key]
-	if owners == nil {
-		owners = make(map[transfer.JobID]struct{})
-		r.uploadSources[res.key] = owners
-	}
-	owners[jobID] = struct{}{}
-	r.uploadInfos[res.key] = res
+	r.addUploadLocked(jobID, res)
 	return nil
 }
 
@@ -434,15 +481,24 @@ func (r *pathRegistry) ReleaseTarget(jobID transfer.JobID) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for k, owner := range r.downloadTargets {
-		if owner == jobID {
+	owned := r.byJob[jobID]
+	if owned == nil {
+		return
+	}
+	for _, k := range owned.targets {
+		if r.downloadTargets[k] == jobID {
 			delete(r.downloadTargets, k)
 			delete(r.targetInfos, k)
 		}
 	}
+	owned.targets = nil
+	if len(owned.parts) == 0 && len(owned.uploads) == 0 {
+		delete(r.byJob, jobID)
+	}
 }
 
-// Release removes all path reservations owned by jobID.
+// Release removes all path reservations owned by jobID in O(owned keys) time
+// without scanning unrelated entries or performing file-system work.
 func (r *pathRegistry) Release(jobID transfer.JobID) {
 	if r == nil || jobID == "" {
 		return
@@ -450,23 +506,30 @@ func (r *pathRegistry) Release(jobID transfer.JobID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.conflicts, jobID)
-	for k, owner := range r.downloadTargets {
-		if owner == jobID {
+	owned := r.byJob[jobID]
+	if owned == nil {
+		return
+	}
+	delete(r.byJob, jobID)
+	for _, k := range owned.targets {
+		if r.downloadTargets[k] == jobID {
 			delete(r.downloadTargets, k)
 			delete(r.targetInfos, k)
 		}
 	}
-	for k, owner := range r.partPaths {
-		if owner == jobID {
+	for _, k := range owned.parts {
+		if r.partPaths[k] == jobID {
 			delete(r.partPaths, k)
 			delete(r.partInfos, k)
 		}
 	}
-	for k, owners := range r.uploadSources {
-		delete(owners, jobID)
-		if len(owners) == 0 {
-			delete(r.uploadSources, k)
-			delete(r.uploadInfos, k)
+	for _, k := range owned.uploads {
+		if owners, ok := r.uploadSources[k]; ok {
+			delete(owners, jobID)
+			if len(owners) == 0 {
+				delete(r.uploadSources, k)
+				delete(r.uploadInfos, k)
+			}
 		}
 	}
 }
@@ -586,8 +649,11 @@ func (r *pathRegistry) BindPartIdentity(jobID transfer.JobID, partPath string, i
 	if r.isDownloadCollisionLocked(jobID, pRes) {
 		return ErrPathReserved
 	}
-	for k, owner := range r.downloadTargets {
-		if owner == jobID {
+	if owned := r.byJob[jobID]; owned != nil {
+		for _, k := range owned.targets {
+			if r.downloadTargets[k] != jobID {
+				continue
+			}
 			existing := r.targetInfos[k]
 			if existing.key == "" {
 				existing.key = k
@@ -597,8 +663,7 @@ func (r *pathRegistry) BindPartIdentity(jobID transfer.JobID, partPath string, i
 			}
 		}
 	}
-	r.partPaths[pRes.key] = jobID
-	r.partInfos[pRes.key] = pRes
+	r.addPartLocked(jobID, pRes)
 	return nil
 }
 
