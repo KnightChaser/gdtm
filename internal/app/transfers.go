@@ -830,9 +830,35 @@ func (a *App) CancelJob(id string) error {
 	})
 }
 
+func (a *App) ensureNoUnresolvedReplaceJournal(ctx context.Context, ids ...transfer.JobID) error {
+	if len(ids) == 0 || a.store == nil {
+		return nil
+	}
+	lookup := a.getReplaceJournalLookup
+	if lookup == nil {
+		lookup = a.store.GetReplaceJournal
+	}
+	for _, id := range ids {
+		rj, err := lookup(ctx, id)
+		if err != nil {
+			if errors.Is(err, checkpoint.ErrNotFound) {
+				continue
+			}
+			return fmt.Errorf("%w: could not verify replacement journal for job %s: %w", transfer.ErrRecoveryRequired, id, err)
+		}
+		if rj != nil {
+			return fmt.Errorf("%w: job %s has an unresolved replacement recovery journal (%s); resolve recovery before removing", transfer.ErrRecoveryRequired, id, rj.Phase)
+		}
+	}
+	return nil
+}
+
 // Both callers hold cancelMu until all checkpoint writes have finished.
 // Cancelled can be visible to the UI while the remote DELETE is in flight.
 func (a *App) cancelAndClean(ctx context.Context, id transfer.JobID) (*transfer.Job, error) {
+	if err := a.ensureNoUnresolvedReplaceJournal(ctx, id); err != nil {
+		return nil, err
+	}
 	if err := a.manager.Cancel(ctx, id); err != nil {
 		return nil, err
 	}
@@ -976,6 +1002,9 @@ func (a *App) CancelJobs(ids []string) error {
 	ctx := context.Background()
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
+	if err := a.ensureNoUnresolvedReplaceJournal(ctx, jobIDs...); err != nil {
+		return err
+	}
 	var cancelledIDs []transfer.JobID
 	if err := a.manager.CancelBatch(ctx, jobIDs, func(batch []transfer.JobID) error {
 		cancelledIDs = append([]transfer.JobID(nil), batch...)
@@ -1154,6 +1183,9 @@ func (a *App) RemoveJobs(ids []string) error {
 	}
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
+	if err := a.ensureNoUnresolvedReplaceJournal(ctx, jobIDs...); err != nil {
+		return err
+	}
 
 	var (
 		intents     []checkpoint.CleanupIntent
@@ -1212,6 +1244,9 @@ func dedupeJobIDs(ids []string) []transfer.JobID {
 func (a *App) removeJob(ctx context.Context, id transfer.JobID) error {
 	a.cancelMu.Lock()
 	defer a.cancelMu.Unlock()
+	if err := a.ensureNoUnresolvedReplaceJournal(ctx, id); err != nil {
+		return err
+	}
 	if err := a.manager.Cancel(ctx, id); err != nil {
 		return err
 	}

@@ -422,9 +422,36 @@ func (s *SQLiteStore) CancelJobRecord(ctx context.Context, id transfer.JobID) er
 	})
 }
 
+// checkNoUnresolvedReplaceJournalsTx verifies inside an active write transaction that none of
+// the target job IDs own an unresolved replace_journals row. Any lookup failure fails closed.
+func checkNoUnresolvedReplaceJournalsTx(ctx context.Context, tx *sql.Tx, ids []transfer.JobID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `SELECT phase FROM replace_journals WHERE job_id = ?;`)
+	if err != nil {
+		return fmt.Errorf("%w: check replacement journals: %v", transfer.ErrRecoveryRequired, err)
+	}
+	defer stmt.Close()
+	for _, id := range ids {
+		var phase string
+		err := stmt.QueryRowContext(ctx, string(id)).Scan(&phase)
+		if err == nil {
+			return fmt.Errorf("%w: job %s has an unresolved replacement recovery journal (%s); resolve recovery before removing", transfer.ErrRecoveryRequired, id, phase)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: could not verify replacement journal for job %s: %v", transfer.ErrRecoveryRequired, id, err)
+		}
+	}
+	return nil
+}
+
 // DeleteJob permanently removes a job record from SQLite.
 func (s *SQLiteStore) DeleteJob(ctx context.Context, id transfer.JobID) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := checkNoUnresolvedReplaceJournalsTx(ctx, tx, []transfer.JobID{id}); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?;`, string(id))
 		if err != nil {
 			return err
@@ -721,11 +748,18 @@ func (s *SQLiteStore) BatchCancelJobs(ctx context.Context, ids []transfer.JobID)
 }
 
 // CommitRemovalWithIntents atomically records cleanup intents and deletes the job rows.
+// When deleting job rows, it rechecks replace_journals inside the same write transaction so
+// unresolved recovery evidence can never be orphaned or deleted.
 func (s *SQLiteStore) CommitRemovalWithIntents(ctx context.Context, ids []transfer.JobID, intents []CleanupIntent) error {
 	if len(ids) == 0 && len(intents) == 0 {
 		return nil
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if len(ids) > 0 {
+			if err := checkNoUnresolvedReplaceJournalsTx(ctx, tx, ids); err != nil {
+				return err
+			}
+		}
 		if len(intents) > 0 {
 			ins, err := tx.PrepareContext(ctx, `
 				INSERT OR REPLACE INTO cleanup_intents (
@@ -915,6 +949,9 @@ func (s *SQLiteStore) BatchDeleteJobs(ctx context.Context, ids []transfer.JobID)
 		return nil
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := checkNoUnresolvedReplaceJournalsTx(ctx, tx, ids); err != nil {
+			return err
+		}
 		stmt, err := tx.PrepareContext(ctx, `DELETE FROM jobs WHERE id = ?;`)
 		if err != nil {
 			return err

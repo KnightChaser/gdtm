@@ -93,9 +93,10 @@ type App struct {
 	// Production uses driveCli. A destination fault can wrap just the range writer.
 	downloadClient  transfer.DownloadDriveClient
 	checkDestSpace  func(destDir string, needed int64) error
-	statPart             func(string) (os.FileInfo, error)
-	getJobLookup         func(context.Context, transfer.JobID) (*transfer.Job, error)
-	onBeforeRemoveCommit func()
+	statPart                func(string) (os.FileInfo, error)
+	getJobLookup            func(context.Context, transfer.JobID) (*transfer.Job, error)
+	getReplaceJournalLookup func(context.Context, transfer.JobID) (*transfer.ReplaceJournal, error)
+	onBeforeRemoveCommit    func()
 	uploadLimiter        *transfer.BandwidthLimiter
 	downloadLimiter *transfer.BandwidthLimiter
 }
