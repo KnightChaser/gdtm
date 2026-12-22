@@ -258,6 +258,7 @@ func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict,
 	if idErr == nil && !reserved {
 		token = uuid.NewString()
 		a.mu.Lock()
+		curInstance := a.instanceGen
 		if a.pendingReplaceApprovals == nil {
 			a.pendingReplaceApprovals = make(map[string]replaceConsent)
 		}
@@ -272,9 +273,11 @@ func (a *App) CheckDownloadConflict(destDir, fileName string) (DownloadConflict,
 			delete(a.pendingReplaceApprovals, oldestKey)
 		}
 		a.pendingReplaceApprovals[token] = replaceConsent{
-			TargetPath: targetPath,
-			Identity:   ident,
-			CreatedAt:  time.Now().UTC(),
+			TargetPath:  targetPath,
+			Identity:    ident,
+			Operation:   "single_replace",
+			InstanceGen: curInstance,
+			CreatedAt:   time.Now().UTC(),
 		}
 		a.mu.Unlock()
 	}
@@ -293,6 +296,112 @@ type BatchDownloadItem struct {
 	RemoteFileID  string `json:"remoteFileId"`
 	Name          string `json:"name,omitempty"`
 	ApprovalToken string `json:"approvalToken,omitempty"`
+	BatchID       string `json:"batchId,omitempty"`
+}
+
+// BatchReplacePrep holds batch-scoped single-use replacement approvals bound to one batch operation.
+type BatchReplacePrep struct {
+	BatchID string              `json:"batchId"`
+	Items   []BatchDownloadItem `json:"items"`
+}
+
+const batchApprovalTTL = 15 * time.Minute
+
+// PrepareDownloadBatchReplace inspects every selected download target in destDir and mints
+// batch-scoped single-use replacement approvals isolated from single-file prompts and other batches.
+// Absent targets receive no approval token and use exclusive creation; ineligible targets receive no token.
+func (a *App) PrepareDownloadBatchReplace(items []BatchDownloadItem, destDir string) (BatchReplacePrep, error) {
+	if !a.beginTransfer() {
+		return BatchReplacePrep{}, transfer.ErrInvalidTransition
+	}
+	defer a.transfers.Done()
+
+	now := time.Now().UTC()
+	batchID := uuid.NewString()
+	a.mu.Lock()
+	curInstance := a.instanceGen
+	// Prune expired batch scopes opportunistically.
+	for id, sc := range a.batchReplaceApprovals {
+		if sc == nil || now.After(sc.ExpiresAt) || sc.InstanceGen != curInstance {
+			delete(a.batchReplaceApprovals, id)
+		}
+	}
+	a.mu.Unlock()
+
+	tokens := make(map[string]replaceConsent)
+	out := make([]BatchDownloadItem, len(items))
+	for i, item := range items {
+		out[i] = BatchDownloadItem{
+			RemoteFileID: item.RemoteFileID,
+			Name:         item.Name,
+			BatchID:      batchID,
+		}
+		if strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		targetPath, err := platform.SafeTargetPath(destDir, item.Name)
+		if err != nil {
+			continue
+		}
+		reserved := a.paths != nil && a.paths.IsTargetReserved(targetPath)
+		ident, idErr := platform.CaptureTargetIdentity(targetPath)
+		if idErr == nil && !reserved {
+			tok := uuid.NewString()
+			tokens[tok] = replaceConsent{
+				TargetPath:   targetPath,
+				Identity:     ident,
+				RemoteFileID: item.RemoteFileID,
+				Operation:    "batch_replace",
+				InstanceGen:  curInstance,
+				BatchID:      batchID,
+				CreatedAt:    now,
+			}
+			out[i].ApprovalToken = tok
+		}
+	}
+
+	if len(tokens) > 0 {
+		a.mu.Lock()
+		if a.instanceGen == curInstance && !a.closing && !a.resetting && !a.unavailable {
+			if a.batchReplaceApprovals == nil {
+				a.batchReplaceApprovals = make(map[string]*batchApprovalScope)
+			}
+			a.batchReplaceApprovals[batchID] = &batchApprovalScope{
+				BatchID:     batchID,
+				DestDir:     destDir,
+				InstanceGen: curInstance,
+				CreatedAt:   now,
+				ExpiresAt:   now.Add(batchApprovalTTL),
+				Tokens:      tokens,
+			}
+		}
+		a.mu.Unlock()
+	}
+
+	return BatchReplacePrep{BatchID: batchID, Items: out}, nil
+}
+
+// CancelDownloadBatchApprovals releases any unconsumed batch-scoped replacement approvals.
+func (a *App) CancelDownloadBatchApprovals(batchID string) {
+	if batchID == "" {
+		return
+	}
+	a.mu.Lock()
+	delete(a.batchReplaceApprovals, batchID)
+	a.mu.Unlock()
+}
+
+func (a *App) pendingApprovalCounts() (singleCount, batchScopes, batchTokens int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	singleCount = len(a.pendingReplaceApprovals)
+	batchScopes = len(a.batchReplaceApprovals)
+	for _, sc := range a.batchReplaceApprovals {
+		if sc != nil {
+			batchTokens += len(sc.Tokens)
+		}
+	}
+	return singleCount, batchScopes, batchTokens
 }
 
 // BatchDownloadOutcome records the per-item decision for one selected download.
@@ -337,12 +446,30 @@ func (a *App) EnqueueDownloadWithPolicy(remoteFileID, destDir, conflictPolicy, c
 		return JobView{}, err
 	}
 	a.preflightGate("after_capture")
-	return a.enqueueDownloadItem(acct, gen, boundCtx, remoteFileID, destDir, conflictPolicy, customName)
+	return a.enqueueDownloadItem(acct, gen, boundCtx, remoteFileID, destDir, conflictPolicy, customName, "")
 }
 
 // EnqueueDownloadBatch validates and enqueues multiple Drive downloads under one scoped batch producer
 // and one captured account snapshot, returning complete per-item accounting.
 func (a *App) EnqueueDownloadBatch(items []BatchDownloadItem, destDir, conflictPolicy string) (BatchDownloadResult, error) {
+	// Always release any batch-scoped approval state referenced by this call on every exit path.
+	seenBatchIDs := make(map[string]struct{})
+	for _, it := range items {
+		if bid := strings.TrimSpace(it.BatchID); bid != "" {
+			seenBatchIDs[bid] = struct{}{}
+		}
+	}
+	defer func() {
+		if len(seenBatchIDs) == 0 {
+			return
+		}
+		a.mu.Lock()
+		for bid := range seenBatchIDs {
+			delete(a.batchReplaceApprovals, bid)
+		}
+		a.mu.Unlock()
+	}()
+
 	opCtx, ok := a.beginTransferContext()
 	if !ok {
 		return BatchDownloadResult{}, transfer.ErrInvalidTransition
@@ -401,6 +528,7 @@ func (a *App) EnqueueDownloadBatch(items []BatchDownloadItem, destDir, conflictP
 
 		itemPolicy := policy
 		itemArg := ""
+		itemBatchID := strings.TrimSpace(item.BatchID)
 		if policy == "replace" {
 			if tok := strings.TrimSpace(item.ApprovalToken); tok != "" {
 				itemPolicy = "replace"
@@ -411,7 +539,7 @@ func (a *App) EnqueueDownloadBatch(items []BatchDownloadItem, destDir, conflictP
 			}
 		}
 
-		jv, err := a.enqueueDownloadItem(acct, gen, boundCtx, item.RemoteFileID, destDir, itemPolicy, itemArg)
+		jv, err := a.enqueueDownloadItem(acct, gen, boundCtx, item.RemoteFileID, destDir, itemPolicy, itemArg, itemBatchID)
 		if err != nil {
 			if policy == "skip" && errors.Is(err, errDownloadSkipped) {
 				res.Skipped++
@@ -471,7 +599,7 @@ func (a *App) enqueueDownloadItem(
 	acct *auth.Account,
 	gen uint64,
 	boundCtx context.Context,
-	remoteFileID, destDir, conflictPolicy, customName string,
+	remoteFileID, destDir, conflictPolicy, customName, batchID string,
 ) (JobView, error) {
 	ctx := context.Background()
 	meta, err := a.driveCli.GetFileMetadata(boundCtx, remoteFileID)
@@ -538,14 +666,45 @@ func (a *App) enqueueDownloadItem(
 		if token == "" {
 			return JobView{}, fmt.Errorf("%w: replace requires a fresh conflict approval for the current destination file", platform.ErrIdentityMismatch)
 		}
+		now := time.Now().UTC()
 		a.mu.Lock()
-		consent, ok := a.pendingReplaceApprovals[token]
-		if ok {
-			delete(a.pendingReplaceApprovals, token) // single-use approval
+		curInstance := a.instanceGen
+		var (
+			consent replaceConsent
+			ok      bool
+		)
+		if batchID != "" {
+			if scope := a.batchReplaceApprovals[batchID]; scope != nil && scope.InstanceGen == curInstance && !now.After(scope.ExpiresAt) {
+				consent, ok = scope.Tokens[token]
+				if ok {
+					delete(scope.Tokens, token) // single-use approval
+				}
+			}
+		} else {
+			consent, ok = a.pendingReplaceApprovals[token]
+			if ok {
+				delete(a.pendingReplaceApprovals, token) // single-use approval
+			}
 		}
 		a.mu.Unlock()
 		if !ok {
-			return JobView{}, fmt.Errorf("%w: replacement approval is missing or already used", platform.ErrIdentityMismatch)
+			return JobView{}, fmt.Errorf("%w: replacement approval is missing, expired, or already used", platform.ErrIdentityMismatch)
+		}
+		if consent.InstanceGen != 0 && consent.InstanceGen != curInstance {
+			return JobView{}, fmt.Errorf("%w: replacement approval belongs to a previous application session", platform.ErrIdentityMismatch)
+		}
+		if consent.TargetPath != cand.TargetPath {
+			return JobView{}, fmt.Errorf("%w: replacement approval does not match destination path", platform.ErrIdentityMismatch)
+		}
+		if batchID != "" {
+			if consent.Operation != "batch_replace" || consent.BatchID != batchID {
+				return JobView{}, fmt.Errorf("%w: replacement approval does not match batch operation", platform.ErrIdentityMismatch)
+			}
+			if consent.RemoteFileID != "" && consent.RemoteFileID != remoteFileID {
+				return JobView{}, fmt.Errorf("%w: replacement approval does not match requested file", platform.ErrIdentityMismatch)
+			}
+		} else if consent.Operation != "" && consent.Operation != "single_replace" {
+			return JobView{}, fmt.Errorf("%w: replacement approval does not match single-file operation", platform.ErrIdentityMismatch)
 		}
 		currentIdent, idErr := platform.CaptureTargetIdentity(cand.TargetPath)
 		if idErr != nil {

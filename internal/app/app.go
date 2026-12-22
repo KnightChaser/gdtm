@@ -79,6 +79,7 @@ type App struct {
 	stats            persistedStats
 	countedCompleted        map[transfer.JobID]bool
 	pendingReplaceApprovals map[string]replaceConsent
+	batchReplaceApprovals   map[string]*batchApprovalScope
 	replaceJobs             map[transfer.JobID]replaceConsent
 	onDownloadFinalizeStep  func(id transfer.JobID, step string)
 	onPreflightStep         func(step string)
@@ -100,9 +101,22 @@ type App struct {
 }
 
 type replaceConsent struct {
-	TargetPath string
-	Identity   platform.TargetIdentity
-	CreatedAt  time.Time
+	TargetPath   string
+	Identity     platform.TargetIdentity
+	RemoteFileID string
+	Operation    string // "single_replace" or "batch_replace"
+	InstanceGen  uint64
+	BatchID      string
+	CreatedAt    time.Time
+}
+
+type batchApprovalScope struct {
+	BatchID     string
+	DestDir     string
+	InstanceGen uint64
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	Tokens      map[string]replaceConsent
 }
 
 // NewApp creates a new App instance.
@@ -180,6 +194,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.downloadClient = a.driveCli
 	a.paths = paths
 	a.pendingReplaceApprovals = nil
+	a.batchReplaceApprovals = nil
 	a.replaceJobs = nil
 	a.notifiedFailed = nil
 	a.lastNotifiedGen = 0
@@ -331,6 +346,10 @@ func Shutdown(a *App, _ context.Context) {
 			mgr.Shutdown()
 		}
 		a.transfers.Wait()
+		a.mu.Lock()
+		a.pendingReplaceApprovals = nil
+		a.batchReplaceApprovals = nil
+		a.mu.Unlock()
 		if authSvc != nil {
 			authSvc.Close()
 		}
@@ -755,6 +774,8 @@ func (a *App) ClearLocalData() error {
 			a.authSvc = nil
 			a.driveCli = nil
 			a.downloadClient = nil
+			a.pendingReplaceApprovals = nil
+			a.batchReplaceApprovals = nil
 		} else {
 			a.unavailable = false
 			a.initErr = ""

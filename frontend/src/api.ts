@@ -1,4 +1,4 @@
-import { AppInfo, AuthStatus, BatchDownloadItem, BatchDownloadResult, DownloadConflict, DriveThumbnail, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
+import { AppInfo, AuthStatus, BatchDownloadItem, BatchDownloadResult, BatchReplacePrep, DownloadConflict, DriveThumbnail, JobView, LifetimeStats, Preferences, RemoteEntry, TransferSnapshot, UpdateCheckResult } from "./types";
 
 export interface BackendAPI {
   subscribeTransfers(listener: (event: TransferSnapshot) => void): () => void;
@@ -34,6 +34,11 @@ export interface BackendAPI {
     destDir: string,
     conflictPolicy: string
   ): Promise<BatchDownloadResult>;
+  prepareDownloadBatchReplace?(
+    items: BatchDownloadItem[],
+    destDir: string
+  ): Promise<BatchReplacePrep>;
+  cancelDownloadBatchApprovals?(batchID: string): Promise<void>;
   listJobs(): Promise<JobView[]>;
   pauseJob(id: string): Promise<void>;
   restartExpiredUpload(id: string): Promise<void>;
@@ -237,6 +242,16 @@ export const defaultBackend: BackendAPI = {
       return app.EnqueueDownloadBatch(items, destDir, conflictPolicy);
     }
     throw new Error("Batch download backend method unavailable");
+  },
+  async prepareDownloadBatchReplace(items: BatchDownloadItem[], destDir: string) {
+    const app = wailsApp();
+    if (!app?.PrepareDownloadBatchReplace) throw new Error("Batch download prepare method unavailable");
+    return app.PrepareDownloadBatchReplace(items, destDir);
+  },
+  async cancelDownloadBatchApprovals(batchID: string) {
+    const app = wailsApp();
+    if (!app?.CancelDownloadBatchApprovals || !batchID) return;
+    return app.CancelDownloadBatchApprovals(batchID);
   },
   async listJobs() {
     const app = wailsApp();

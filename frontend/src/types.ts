@@ -33,6 +33,12 @@ export interface BatchDownloadItem {
   remoteFileId: string;
   name?: string;
   approvalToken?: string;
+  batchId?: string;
+}
+
+export interface BatchReplacePrep {
+  batchId: string;
+  items: BatchDownloadItem[];
 }
 
 export interface BatchDownloadOutcome {

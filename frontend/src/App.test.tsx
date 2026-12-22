@@ -875,6 +875,133 @@ describe("App", () => {
     );
   });
 
+  it("prepares batch-scoped replace approvals in one call and cancels unconsumed scope on enqueue error", async () => {
+    const checkDownloadConflict = vi.fn();
+    const prepareDownloadBatchReplace = vi.fn().mockResolvedValue({
+      batchId: "batch-scope-1",
+      items: [
+        { remoteFileId: "d1", name: "a.txt", approvalToken: "tok-1", batchId: "batch-scope-1" },
+        { remoteFileId: "d2", name: "b.txt", approvalToken: "tok-2", batchId: "batch-scope-1" }
+      ]
+    });
+    const enqueueDownloadBatch = vi.fn().mockResolvedValue({
+      jobs: [
+        { id: "j-1", originalName: "a.txt", state: "Queued" },
+        { id: "j-2", originalName: "b.txt", state: "Queued" }
+      ],
+      outcomes: [
+        { remoteFileId: "d1", name: "a.txt", status: "admitted", jobId: "j-1" },
+        { remoteFileId: "d2", name: "b.txt", status: "admitted", jobId: "j-2" }
+      ],
+      selected: 2,
+      admitted: 2,
+      skipped: 0,
+      rejected: 0,
+      unattempted: 0
+    });
+    const cancelDownloadBatchApprovals = vi.fn().mockResolvedValue(undefined);
+
+    const api = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      getPreferences: vi.fn().mockResolvedValue({
+        unitSystem: "iec",
+        sizeUnit: "auto",
+        speedUnit: "mib_s",
+        percentPrecision: 2,
+        bytePrecision: 2,
+        speedPrecision: 2,
+        localeGrouping: true,
+        etaFormat: "hhmmss",
+        chunkSizeBytes: 64 * 1024 * 1024,
+        batchDownloadConflictPolicy: "replace",
+        theme: "system"
+      }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "d1", name: "a.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true },
+          { id: "d2", name: "b.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      }),
+      pickLocalDirectory: vi.fn().mockResolvedValue("D:\\Downloads"),
+      checkDownloadConflict,
+      prepareDownloadBatchReplace,
+      enqueueDownloadBatch,
+      cancelDownloadBatchApprovals
+    });
+
+    const { unmount } = render(<App api={api} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("a.txt")).toBeTruthy());
+
+    const rows = document.querySelectorAll("tbody tr");
+    fireEvent.click(rows[0]);
+    fireEvent.click(rows[1], { ctrlKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Download selected \(2\)/ }));
+
+    await waitFor(() =>
+      expect(prepareDownloadBatchReplace).toHaveBeenCalledWith(
+        [
+          { remoteFileId: "d1", name: "a.txt", approvalToken: "" },
+          { remoteFileId: "d2", name: "b.txt", approvalToken: "" }
+        ],
+        "D:\\Downloads"
+      )
+    );
+    expect(checkDownloadConflict).not.toHaveBeenCalled();
+    expect(enqueueDownloadBatch).toHaveBeenCalledWith(
+      [
+        { remoteFileId: "d1", name: "a.txt", approvalToken: "tok-1", batchId: "batch-scope-1" },
+        { remoteFileId: "d2", name: "b.txt", approvalToken: "tok-2", batchId: "batch-scope-1" }
+      ],
+      "D:\\Downloads",
+      "replace"
+    );
+    expect(cancelDownloadBatchApprovals).not.toHaveBeenCalled();
+    unmount();
+
+    // If enqueueDownloadBatch rejects, cancelDownloadBatchApprovals must release the prepared scope.
+    const failingEnqueue = vi.fn().mockRejectedValue(new Error("bridge failure"));
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const failApi = makeMockAPI({
+      getAuthStatus: vi.fn().mockResolvedValue({ connected: true, displayEmail: "owner@example.com" }),
+      getPreferences: vi.fn().mockResolvedValue({
+        unitSystem: "iec",
+        sizeUnit: "auto",
+        speedUnit: "mib_s",
+        percentPrecision: 2,
+        bytePrecision: 2,
+        speedPrecision: 2,
+        localeGrouping: true,
+        etaFormat: "hhmmss",
+        chunkSizeBytes: 64 * 1024 * 1024,
+        batchDownloadConflictPolicy: "replace",
+        theme: "system"
+      }),
+      listDriveFolder: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "d1", name: "a.txt", mimeType: "text/plain", sizeText: "100 B", isFolder: false, canDownload: true }
+        ],
+        nextPageToken: ""
+      }),
+      pickLocalDirectory: vi.fn().mockResolvedValue("D:\\Downloads"),
+      prepareDownloadBatchReplace: vi.fn().mockResolvedValue({
+        batchId: "batch-scope-fail",
+        items: [{ remoteFileId: "d1", name: "a.txt", approvalToken: "tok-f", batchId: "batch-scope-fail" }]
+      }),
+      enqueueDownloadBatch: failingEnqueue,
+      cancelDownloadBatchApprovals: cancelSpy
+    });
+    render(<App api={failApi} />);
+    await waitFor(() => expect(screen.getByText(/Connected/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Google Drive"));
+    await waitFor(() => expect(screen.getByText("a.txt")).toBeTruthy());
+    fireEvent.click(document.querySelectorAll("tbody tr")[0]);
+    fireEvent.click(screen.getByRole("button", { name: /Download selected \(1\)/ }));
+    await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith("batch-scope-fail"));
+  });
+
   it("passes backend approvalToken on single-file Replace and disables Replace when token is absent", async () => {
     const enqueueDownloadWithPolicy = vi.fn().mockResolvedValue({});
     const apiWithToken = makeMockAPI({

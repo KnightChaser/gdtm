@@ -16,7 +16,7 @@ import {
 } from "./historyFilter";
 import { useTransferJobs } from "./useTransferJobs";
 import { BackendAPI, defaultBackend } from "./api";
-import { AuthStatus, JobView, LifetimeStats, Preferences, RemoteEntry, UpdateCheckResult } from "./types";
+import { AuthStatus, BatchDownloadItem, JobView, LifetimeStats, Preferences, RemoteEntry, UpdateCheckResult } from "./types";
 
 type Tab = "transfers" | "queue" | "drive" | "history" | "speed" | "settings";
 
@@ -439,22 +439,42 @@ export function App({ api = defaultBackend }: AppProps) {
       if (!dir) return;
       const policy = savedPrefs.batchDownloadConflictPolicy || "rename";
       if (api.enqueueDownloadBatch) {
-        const items = [];
-        for (const entry of entries) {
-          let approvalToken = "";
-          if (policy === "replace") {
-            try {
-              const conflict = await api.checkDownloadConflict(dir, entry.name);
-              if (conflict.exists && conflict.approvalToken) {
-                approvalToken = conflict.approvalToken;
+        let items: BatchDownloadItem[] = entries.map((entry) => ({
+          remoteFileId: entry.id,
+          name: entry.name,
+          approvalToken: ""
+        }));
+        let preparedBatchId = "";
+        if (policy === "replace") {
+          if (api.prepareDownloadBatchReplace) {
+            const prep = await api.prepareDownloadBatchReplace(items, dir);
+            preparedBatchId = prep.batchId || "";
+            items = prep.items ?? items;
+          } else {
+            items = [];
+            for (const entry of entries) {
+              let approvalToken = "";
+              try {
+                const conflict = await api.checkDownloadConflict(dir, entry.name);
+                if (conflict.exists && conflict.approvalToken) {
+                  approvalToken = conflict.approvalToken;
+                }
+              } catch {
+                approvalToken = "";
               }
-            } catch {
-              approvalToken = "";
+              items.push({ remoteFileId: entry.id, name: entry.name, approvalToken });
             }
           }
-          items.push({ remoteFileId: entry.id, name: entry.name, approvalToken });
         }
-        const res = await api.enqueueDownloadBatch(items, dir, policy);
+        let res;
+        try {
+          res = await api.enqueueDownloadBatch(items, dir, policy);
+        } catch (enqueueErr) {
+          if (preparedBatchId) {
+            void api.cancelDownloadBatchApprovals?.(preparedBatchId);
+          }
+          throw enqueueErr;
+        }
         const admitted = res.admitted ?? (res.jobs?.length ?? 0);
         const skipped = res.skipped ?? 0;
         const rejected = res.rejected ?? 0;
