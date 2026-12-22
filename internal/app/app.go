@@ -145,19 +145,25 @@ func NewApp() *App {
 	}
 }
 
+func (a *App) setInitErr(msg string) {
+	a.mu.Lock()
+	a.initErr = msg
+	a.mu.Unlock()
+}
+
 func Startup(a *App, ctx context.Context) {
 	a.ctx = ctx
 	dataDir, err := platform.AppDataDir()
 	if err != nil {
-		a.initErr = err.Error()
+		a.setInitErr(err.Error())
 		return
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		a.initErr = err.Error()
+		a.setInitErr(err.Error())
 		return
 	}
 	if err := a.initWithDBPath(ctx, filepath.Join(dataDir, "gdtm.db")); err != nil {
-		a.initErr = err.Error()
+		a.setInitErr(err.Error())
 	}
 }
 
@@ -364,10 +370,13 @@ func Shutdown(a *App, _ context.Context) {
 	})
 }
 
-// HealthCheck returns a simple readiness string.
+// HealthCheck returns a simple readiness string from a synchronized snapshot of initErr.
 func (a *App) HealthCheck() string {
-	if a.initErr != "" {
-		return "error: " + a.initErr
+	a.mu.Lock()
+	initErr := a.initErr
+	a.mu.Unlock()
+	if initErr != "" {
+		return "error: " + initErr
 	}
 	return "ready"
 }
