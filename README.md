@@ -49,9 +49,14 @@ Verified in real-world usage with multi-day, multi-reboot **273+ GiB** Google Dr
 - **Resumable Large-File Transfers:**
   - Streams uploads directly via `io.NewSectionReader` without creating a second local copy.
   - Downloads into durable `.part` files (`File.Sync` before SQLite offset commit) using `int64` offsets for >4 GiB and multi-hundred-GiB files.
-  - Survives network drops, pauses, and OS reboots: SQLite WAL (`synchronous=FULL`) checkpoints at `%LOCALAPPDATA%\gdtm\gdtm.db` recover interrupted jobs to `Paused` on startup.
-- **End-to-End Integrity & Telemetry:**
-  - Streaming SHA-256 / MD5 verification with a 4 MiB read buffer, contradictory checksum detection, and live hashing progress.
+  - Survives network drops, pauses, and OS reboots: SQLite WAL (`synchronous=FULL`) checkpoints at `%LOCALAPPDATA%\gdtm\gdtm.db` recover interrupted jobs to `Paused` on startup, with durable `replace_journals` crash recovery for interrupted file replacements.
+- **Bounded Parallel Small-File Transfers (`v1.4.0`):**
+  - Runs small files (`<= 4 MiB` by default, configurable `1–64 MiB`) concurrently up to `maxConcurrentFiles` (`1–16`, default `4`), while larger or unknown-size files drain active slots and execute exclusively in strict FIFO order.
+  - Batch upload enqueue (`EnqueueUploadBatch`) validates non-root Drive destinations once per batch; batch download enqueue (`EnqueueDownloadBatch`) tracks every selected item under one scoped producer (`selected = admitted + skipped + rejected + unattempted`) with batch-scoped replacement approvals.
+  - Configurable full-jitter retry/backoff, shared monotonic `CooldownGate` (`Retry-After`), and rolling 60-second `RequestBudget` (`227,500` units/min) protect against Google Drive API rate limits.
+- **End-to-End Integrity, Protected Publication & Telemetry:**
+  - Streaming SHA-256 / MD5 verification with a 4 MiB read buffer (bounded to 2 concurrent whole-file hash passes), contradictory checksum detection, and live hashing progress.
+  - Windows NTFS handle-protected `.part` verification through exclusive rename, hard-link/reparse-point rejection, and identity-bound single-use replacement consent.
   - Dual progress bar (server-confirmed + live buffered local I/O), 1-second live ETA countdown, 120s chunk-commit average speed, and dynamic window title / tray tooltip.
   - qBitTorrent-style global **Speed** graph (`1 min`, `5 min`, `30 min`, `3 hours`).
   - Optional `@number-flow/react` rolling number animation (`Settings → Animate numbers`, default off).
@@ -109,6 +114,7 @@ Verified in real-world usage with multi-day, multi-reboot **273+ GiB** Google Dr
 
 ### Prerequisites
 - **Go:** 1.26+ (`go version`)
+- **CGO / GCC (for `-race` tests):** MinGW-w64 / TDM-GCC (`gcc --version`)
 - **Node.js & npm:** Node 22+ (`node -v`, `npm -v`)
 - **Wails v2 CLI:** `go install github.com/wailsapp/wails/v2/cmd/wails@latest`
 - **Microsoft Edge WebView2 Runtime:** Pre-installed on Windows 11
@@ -117,11 +123,12 @@ Verified in real-world usage with multi-day, multi-reboot **273+ GiB** Google Dr
 ```powershell
 ./scripts/test.ps1
 ```
-Or individually:
+Or individually (prepare `frontend/dist` before Go builds/tests):
 ```powershell
-go vet ./...
-go test -count=1 ./...
+npm --prefix frontend run build
 npm --prefix frontend test
+go vet ./...
+go test -race -count=1 ./...
 ```
 
 ### Build & Package

@@ -1,4 +1,4 @@
-# gdtm Roadmap (`v1.1.0`, `v1.2.0` & `v1.3.0`)
+# gdtm Roadmap (`v1.1.0` – `v1.4.0`)
 
 This document outlines the planned feature scope, technical design, and implementation order following the `v1.0.0` release.
 
@@ -86,10 +86,11 @@ All `v1.2.0` items (1–4, 6–7) are complete:
 
 ---
 
-## `v1.4.0` — Bounded Parallel Transfers for Small Files (Implemented, Pending Release)
+## `v1.4.0` — Bounded Parallel Small-File Transfers & Concurrency Hardening (Ready for Release)
 
-1. **Preferences & Compatibility:** `maxConcurrentFiles` (1–16, default 4), `parallelFileMaxMiB` (1–64, default 4), `maxRequestRetries` (0–8, default 3), `retryBaseSeconds` (1–10, default 1), `retryCapSeconds` (1–300, default 60).
-2. **Retry Policy, Shared Cooldown & Request Budget:** Configurable full-jitter backoff, `Retry-After` (seconds + HTTP-date), shared monotonic `CooldownGate`, rolling 60s `RequestBudget` (227,500 units/min), and separate PUT retry vs. stalled counters.
-3. **Generation-Scoped Execution Registry & Path Reservations:** `active map[JobID]*execution` with generation checks, `pathRegistry` (case-insensitive Windows target/part/upload-source protection), `PauseAll` barrier, and shared concurrent 401 token refresh.
+1. **Preferences & Compatibility:** `maxConcurrentFiles` (1–16, default 4), `parallelFileMaxMiB` (1–64, default 4), `maxRequestRetries` (0–8, default 3), `retryBaseSeconds` (1–10, default 1), `retryCapSeconds` (1–300, default 60), with automatic additive SQLite migrations (v2 → v6) from `v1.3.0`.
+2. **Retry Policy, Shared Cooldown & Request Budget:** Configurable full-jitter backoff, `Retry-After` (seconds + HTTP-date), shared monotonic `CooldownGate`, rolling 60s `RequestBudget` (`227,500` units/min) across all Drive endpoints, and separate PUT retry vs. stalled counters.
+3. **Generation-Scoped Execution Registry & Path Reservations:** `active map[JobID]*execution` with generation checks, O(1) reverse-indexed `pathRegistry` (`0 allocs/op` on release), `PauseAll` admission barrier, atomic OAuth acceptance, and unified single-flight 401/expiry token refresh.
 4. **Bounded Parallel Dispatch & Hash Permits:** FIFO head-only admission for small files (`<= threshold`), exclusive execution for larger/unknown files, and max 2 concurrent whole-file hash passes.
-5. **Batch Enqueue & Multi-Active UI:** `EnqueueUploadBatch` (single non-root `ValidateFolder` per batch) and multi-active `QueueOverview` telemetry.
+5. **Batch Enqueue, Scoped Producers & Multi-Active UI:** `EnqueueUploadBatch` (single non-root `ValidateFolder` per batch), `EnqueueDownloadBatch` (single scoped producer, exact `selected = admitted + skipped + rejected + unattempted` accounting, batch-scoped replacement approvals via `PrepareDownloadBatchReplace`), and multi-active `QueueOverview` telemetry.
+6. **Crash-Safe Replacement & Lifecycle Hardening (RC-01–06, ISSUE-01–06):** Windows NTFS `ProtectedPart` handle-locked verification through exclusive rename, durable `replace_journals` crash recovery with positive `Completed` & metadata proof, transactional removal guards against unresolved journals, deduplicated `RecoveryStatus`, cancellable per-instance `opCtx` on shutdown/reset, synchronized `HealthCheck`/`AppInfo`, and mandatory `-race` build verification gate.

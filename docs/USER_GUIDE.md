@@ -74,8 +74,8 @@ Welcome to **gdtm**! This guide walks you through everything from first-time Goo
 - **Download:**
   - Open the **Google Drive** tab, select one or more files, and click **Download** (or **Download selected (N)**).
   - Before starting, `gdtm` checks local free disk space and FAT32 4 GiB limits.
-  - If a file with the same name already exists in your destination folder, single-file downloads prompt you to **Rename & Download**, **Replace Existing**, or **Cancel** (batch downloads auto-rename safely).
-  - Downloads write to `<filename>.<jobId>.part` and atomically rename to the final filename only after checksum verification passes.
+  - If a file with the same name already exists in your destination folder, single-file downloads prompt you to **Rename & Download**, **Replace Existing**, or **Cancel**. Batch downloads follow your configured **Batch download conflict policy** in **Settings** (`Auto-rename`, `Skip`, or `Replace` with batch-scoped file identity verification) and report exact `queued / skipped / rejected / unattempted` counts.
+  - Downloads write to `<filename>.<jobId>.part`, verify content under a protected Windows NTFS handle, and atomically rename to the final filename only after checksum verification passes.
 
 ---
 
@@ -93,19 +93,21 @@ Welcome to **gdtm**! This guide walks you through everything from first-time Goo
 
 ---
 
-## 5. Transfers, Speed Graph & History
+## 5. Transfers, Queue, Speed Graph & History
 
-- **Transfers:** Runs one active job at a time in FIFO order. Shows server-confirmed progress + live buffered local I/O, 1-second live ETA countdown, `Pause`, `Resume`, `Cancel`, `Remove`, and `Details`.
+- **Transfers:** Runs small files (`<= 4 MiB` by default) in bounded parallel (default `4` concurrent slots) and larger files exclusively in strict FIFO order. Shows server-confirmed progress + live buffered local I/O, 1-second live ETA countdown, `Pause`, `Resume`, `Cancel`, `Remove`, and `Details`.
+- **Queue Tab:** Visualizes the live FIFO pipeline (`Dequeue ← Front/Head ... Back/Tail ← Enqueue`), multi-active execution slots, global `Pause all` / `Resume all`, bulk `Cancel` / `Remove` / `Clear queue` (paused-only safety gate), and safe `Queued`/`Paused` reordering.
 - **Speed Tab:** Global upload/download throughput chart with `1 min`, `5 min`, `30 min`, and `3 hours` windows and hover inspection.
 - **History Tab:** Displays **Lifetime Statistics** (`Total Uploaded`, `Total Downloaded`, `Completed Transfers`), `Date` column, keyword search, Direction/Status filters, Unicode sorting, bulk delete, and a copyable `Details` modal.
 
 ---
 
-## 6. Settings, Bandwidth Throttle & Local Data
+## 6. Settings, Concurrency, Bandwidth Throttle & Local Data
 
+- **Parallel Small Files & Retry Policy (`v1.4.0`):** Configure `Max concurrent small files` (`1–16`, default `4`), `Parallel file size threshold` (`1–64 MiB`, default `4 MiB`), `Max request retries` (`0–8`, default `3`), and retry backoff bounds (`Retry base` `1–10s`, `Retry cap` `1–300s`).
 - **Upload / Download Speed Limit:** Cap upload and download speeds independently (`KiB/s` or `MiB/s`, `0` = Unlimited). Changes apply immediately to active transfers; an amber **Throttle** badge appears in **Transfers** when active.
-- **Units & Formatting:** Configure `Unit system` (`IEC` vs `SI`), `Size unit`, `Speed unit`, `Percent/Byte/Speed precision`, `ETA format`, `Digit grouping (1,000 vs 1000)`, `Chunk size` (`4–256 MiB`, new jobs only), `Theme` (`System`/`Dark`/`Light`), and `Animate numbers (rolling counter)` (default off).
-- **Local Data:** Click **Open data folder** to inspect `%LOCALAPPDATA%\gdtm\`, or **Clear local data** (with confirmation) to reset everything and sign out without affecting your Google Drive files or completed downloads.
+- **Units & Formatting:** Configure `Unit system` (`IEC` vs `SI`), `Size unit`, `Speed unit`, `Percent/Byte/Speed precision`, `ETA format`, `Digit grouping (1,000 vs 1000)`, `Chunk size` (`4–256 MiB`, new jobs only), `Batch download conflict policy`, `Queue completion notifications`, `Theme` (`System`/`Dark`/`Light`), and `Animate numbers (rolling counter)` (default off).
+- **Local Data:** Click **Open data folder** to inspect `%LOCALAPPDATA%\gdtm\`, or **Clear local data** (with confirmation; requires no active transfers and no unresolved recovery journals/cleanup items) to reset everything and sign out without affecting your Google Drive files or completed downloads.
 - **About:** View the current version and click **Check for updates** to check GitHub Releases.
 
 ---
@@ -119,3 +121,4 @@ Welcome to **gdtm**! This guide walks you through everything from first-time Goo
 | Disconnected / `401 invalid_grant` | Testing-mode 7-day token expired or was revoked. Click **Sign in with Google** with the **same** account, then **Resume** paused jobs. |
 | Window disappeared when clicking `X` | `gdtm` minimized to the Windows system tray. Double-click the tray icon to restore it, or right-click → **Quit** to exit. |
 | Upload `session_expired` | Google Drive resumable upload sessions expire after ~7 days of inactivity. Click **Restart** to approve restarting from byte 0. |
+| Replacement / Cleanup `Recovery Required` | A download replacement or cleanup was interrupted mid-flight (e.g., crash or third-party file appeared at the destination). `gdtm` preserves all candidate files (original backup, `.part`, and destination) and blocks unsafe job removal or `Clear local data` until the conflict is inspected and resolved. |
