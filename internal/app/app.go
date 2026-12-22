@@ -30,6 +30,14 @@ type AppInfo struct {
 	Status  string `json:"status"`
 }
 
+// RecoveryStatus describes the current durable recovery obligations across
+// unresolved replace journals and pending cleanup intents.
+type RecoveryStatus struct {
+	PendingCount int    `json:"pendingCount"`
+	Unknown      bool   `json:"unknown,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
 // AuthStatus describes the current Google Drive connection state.
 type AuthStatus struct {
 	Connected    bool   `json:"connected"`
@@ -86,9 +94,10 @@ type App struct {
 	onClearStep             func(step string)
 	closeStoreFn            func(*checkpoint.SQLiteStore) error
 	reinitDBFn              func(ctx context.Context, dbPath string) error
-	initErr             string
-	pendingCleanupCount int
-	pendingCleanupErr   string
+	initErr               string
+	pendingCleanupCount   int
+	pendingCleanupUnknown bool
+	pendingCleanupErr     string
 
 	// Production uses driveCli. A destination fault can wrap just the range writer.
 	downloadClient  transfer.DownloadDriveClient
@@ -97,6 +106,8 @@ type App struct {
 	getJobLookup            func(context.Context, transfer.JobID) (*transfer.Job, error)
 	updateJobStateFn        func(context.Context, transfer.JobID, transfer.State, string, string) error
 	getReplaceJournalLookup func(context.Context, transfer.JobID) (*transfer.ReplaceJournal, error)
+	listReplaceJournalsFn   func(context.Context) ([]transfer.ReplaceJournal, error)
+	listCleanupIntentsFn    func(context.Context) ([]checkpoint.CleanupIntent, error)
 	onBeforeRemoveCommit    func()
 	uploadLimiter        *transfer.BandwidthLimiter
 	downloadLimiter *transfer.BandwidthLimiter
@@ -163,7 +174,8 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	paths := newPathRegistry()
 	// Reconcile any interrupted conditional-replacement journals BEFORE RecoverInterruptedJobs
 	// so jobs still in Verifying can transition legally to Completed or ActionRequired.
-	if rjErr := a.reconcileReplaceJournals(ctx, store, paths); rjErr != nil {
+	rjErr := a.reconcileReplaceJournals(ctx, store, paths)
+	if rjErr != nil {
 		log.Printf("Startup replace journal reconciliation reported issues: %v", rjErr)
 	}
 	if _, err := store.RecoverInterruptedJobs(ctx); err != nil {
@@ -201,6 +213,7 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	a.notifiedFailed = nil
 	a.lastNotifiedGen = 0
 	a.pendingCleanupCount = 0
+	a.pendingCleanupUnknown = false
 	a.pendingCleanupErr = ""
 	a.prefs = metrics.DefaultPreferences()
 	a.stats = persistedStats{}
@@ -265,21 +278,9 @@ func (a *App) initWithDBPath(ctx context.Context, dbPath string) error {
 	if len(ownedIntents) > 0 {
 		replayErr = a.processCleanupIntents(ctx, ownedIntents)
 	}
-	if remaining, listErr := store.ListCleanupIntents(ctx); listErr == nil && len(remaining) > 0 {
-		a.mu.Lock()
-		a.pendingCleanupCount = len(remaining)
-		if replayErr != nil {
-			a.pendingCleanupErr = "pending cleanup recovery required"
-		} else {
-			a.pendingCleanupErr = "pending cleanup items require resolution"
-		}
-		a.mu.Unlock()
-		log.Printf("Startup cleanup recovery: %d pending item(s) remain unresolved", len(remaining))
-	} else if replayErr != nil {
-		a.mu.Lock()
-		a.pendingCleanupErr = "startup cleanup replay reported an error"
-		a.mu.Unlock()
-		log.Printf("Startup cleanup recovery reported an error")
+	status := a.refreshRecoveryStatus(ctx, store, errors.Join(rjErr, replayErr))
+	if status.PendingCount > 0 || status.Unknown {
+		log.Printf("Startup recovery status: pending=%d unknown=%t reason=%s", status.PendingCount, status.Unknown, status.Reason)
 	}
 	a.applyBandwidthLimits(a.prefs)
 	a.loadOrSeedStats(ctx, store)
@@ -377,6 +378,17 @@ func (a *App) AppInfo() AppInfo {
 		Name:    "gdtm — Google Drive Transfer Manager",
 		Version: "1.3.0",
 		Status:  a.HealthCheck(),
+	}
+}
+
+// GetRecoveryStatus returns the latest synchronized snapshot of unresolved recovery obligations.
+func (a *App) GetRecoveryStatus() RecoveryStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return RecoveryStatus{
+		PendingCount: a.pendingCleanupCount,
+		Unknown:      a.pendingCleanupUnknown,
+		Reason:       a.pendingCleanupErr,
 	}
 }
 
@@ -778,6 +790,9 @@ func (a *App) ClearLocalData() error {
 			a.downloadClient = nil
 			a.pendingReplaceApprovals = nil
 			a.batchReplaceApprovals = nil
+			a.pendingCleanupCount = 0
+			a.pendingCleanupUnknown = true
+			a.pendingCleanupErr = "application store unavailable; recovery status unknown"
 		} else {
 			a.unavailable = false
 			a.initErr = ""

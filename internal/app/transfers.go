@@ -1160,7 +1160,11 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 		}
 		a.releaseJobOwnership(in.JobID)
 	}
-	return errors.Join(errs...)
+	joined := errors.Join(errs...)
+	if a.store != nil {
+		a.refreshRecoveryStatus(ctx, a.store, joined)
+	}
+	return joined
 }
 
 // RemoveJobs removes multiple jobs in a single SQLite transaction, committing durable

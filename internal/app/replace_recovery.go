@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
@@ -15,8 +16,95 @@ import (
 	"github.com/KnightChaser/gdtm/internal/transfer"
 )
 
+const replaceBackupIntentPrefix = "replace-backup:"
+
 func replaceBackupIntentID(jobID transfer.JobID) transfer.JobID {
-	return transfer.JobID("replace-backup:" + string(jobID))
+	return transfer.JobID(replaceBackupIntentPrefix + string(jobID))
+}
+
+// refreshRecoveryStatus derives the authoritative recovery snapshot from remaining durable
+// replace_journals and cleanup_intents outside a.mu, deduplicating temporary handoff pairs
+// that represent the same backup while preserving independent obligations, then publishes
+// count, unknown flag, and sanitized reason together under a.mu.
+func (a *App) refreshRecoveryStatus(ctx context.Context, store *checkpoint.SQLiteStore, priorErr error) RecoveryStatus {
+	if store == nil {
+		st := RecoveryStatus{
+			PendingCount: 0,
+			Unknown:      true,
+			Reason:       "application store unavailable; recovery status unknown",
+		}
+		a.mu.Lock()
+		a.pendingCleanupCount = st.PendingCount
+		a.pendingCleanupUnknown = st.Unknown
+		a.pendingCleanupErr = st.Reason
+		a.mu.Unlock()
+		return st
+	}
+
+	a.mu.Lock()
+	listJournals := a.listReplaceJournalsFn
+	listIntents := a.listCleanupIntentsFn
+	a.mu.Unlock()
+	if listJournals == nil {
+		listJournals = store.ListReplaceJournals
+	}
+	if listIntents == nil {
+		listIntents = store.ListCleanupIntents
+	}
+
+	journals, jErr := listJournals(ctx)
+	intents, iErr := listIntents(ctx)
+
+	obligations := make(map[string]struct{}, len(journals)+len(intents))
+	hasJournal := false
+	hasStandaloneIntent := false
+	for _, rj := range journals {
+		obligations["replace:"+string(rj.JobID)] = struct{}{}
+		hasJournal = true
+	}
+	for _, in := range intents {
+		idStr := string(in.JobID)
+		if origJobID, isBackup := strings.CutPrefix(idStr, replaceBackupIntentPrefix); isBackup {
+			key := "replace:" + origJobID
+			if _, already := obligations[key]; !already {
+				obligations[key] = struct{}{}
+				hasStandaloneIntent = true
+			}
+		} else {
+			obligations["cleanup:"+idStr] = struct{}{}
+			hasStandaloneIntent = true
+		}
+	}
+
+	st := RecoveryStatus{PendingCount: len(obligations)}
+	switch {
+	case jErr != nil || iErr != nil:
+		st.Unknown = true
+		st.Reason = "recovery status unknown; manual verification required"
+	case st.PendingCount > 0:
+		switch {
+		case hasJournal && hasStandaloneIntent:
+			st.Reason = "unresolved replacement and cleanup recovery items require resolution"
+		case hasJournal:
+			st.Reason = "unresolved replacement recovery items require resolution"
+		case priorErr != nil:
+			st.Reason = "pending cleanup recovery required"
+		default:
+			st.Reason = "pending cleanup items require resolution"
+		}
+	case priorErr != nil:
+		st.Unknown = true
+		st.Reason = "recovery replay reported an error; verification required"
+	default:
+		st.Reason = ""
+	}
+
+	a.mu.Lock()
+	a.pendingCleanupCount = st.PendingCount
+	a.pendingCleanupUnknown = st.Unknown
+	a.pendingCleanupErr = st.Reason
+	a.mu.Unlock()
+	return st
 }
 
 // recordReplaceBackupCleanup persists a durable, retryable CleanupIntent for a displaced
@@ -40,10 +128,7 @@ func (a *App) recordReplaceBackupCleanup(ctx context.Context, store *checkpoint.
 	if paths != nil && j.BackupPath != "" {
 		_ = paths.ReserveDownload(intent.JobID, "", j.BackupPath)
 	}
-	a.mu.Lock()
-	a.pendingCleanupCount++
-	a.pendingCleanupErr = "pending backup cleanup requires retry"
-	a.mu.Unlock()
+	a.refreshRecoveryStatus(ctx, store, disposeErr)
 	return nil
 }
 
@@ -85,7 +170,9 @@ func (a *App) reconcileReplaceJournals(ctx context.Context, store *checkpoint.SQ
 			errs = append(errs, fmt.Errorf("replace journal %s: %w", rj.JobID, rerr))
 		}
 	}
-	return errors.Join(errs...)
+	joined := errors.Join(errs...)
+	a.refreshRecoveryStatus(ctx, store, joined)
+	return joined
 }
 
 func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.SQLiteStore, paths *pathRegistry, rj transfer.ReplaceJournal) error {
@@ -138,10 +225,6 @@ func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.
 			}
 			paths.RecordConflict(rj.JobID, reason)
 		}
-		a.mu.Lock()
-		a.pendingCleanupCount++
-		a.pendingCleanupErr = reason
-		a.mu.Unlock()
 		log.Printf("Replace journal recovery required for %s: %s", rj.JobID, reason)
 		return errors.Join(errors.New(reason), saveErr, stateErr)
 	}
