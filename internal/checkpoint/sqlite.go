@@ -387,13 +387,21 @@ func (s *SQLiteStore) UpdateJobState(ctx context.Context, id transfer.JobID, to 
 			return err
 		}
 
-		_, err = tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			UPDATE jobs
 			SET state = ?, error_category = ?, sanitized_error = ?, updated_at = ?,
                 retry_count = retry_count + CASE WHEN ? = 'RetryWaiting' THEN 1 ELSE 0 END
 			WHERE id = ?;
 		`, string(to), errCategory, sanitizedErr, time.Now().UnixNano(), string(to), string(id))
-		return err
+		if err != nil {
+			return err
+		}
+		if n, rerr := res.RowsAffected(); rerr != nil {
+			return rerr
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		return nil
 	})
 }
 
@@ -570,7 +578,8 @@ func (s *SQLiteStore) RecoverInterruptedJobs(ctx context.Context) (int64, error)
 		res, err := tx.ExecContext(ctx, `
 			UPDATE jobs
 			SET state = CASE WHEN state = ? THEN ? ELSE ? END, updated_at = ?
- WHERE state IN (?, ?, ?, ?, ?, ?, ?);
+			WHERE state IN (?, ?, ?, ?, ?, ?, ?)
+			  AND id NOT IN (SELECT job_id FROM replace_journals);
  `,
 			string(transfer.StateCancelling), string(transfer.StateCancelled),
 			string(transfer.StatePaused), time.Now().UnixNano(), string(transfer.StateQueued),

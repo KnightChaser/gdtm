@@ -95,6 +95,7 @@ type App struct {
 	checkDestSpace  func(destDir string, needed int64) error
 	statPart                func(string) (os.FileInfo, error)
 	getJobLookup            func(context.Context, transfer.JobID) (*transfer.Job, error)
+	updateJobStateFn        func(context.Context, transfer.JobID, transfer.State, string, string) error
 	getReplaceJournalLookup func(context.Context, transfer.JobID) (*transfer.ReplaceJournal, error)
 	onBeforeRemoveCommit    func()
 	uploadLimiter        *transfer.BandwidthLimiter

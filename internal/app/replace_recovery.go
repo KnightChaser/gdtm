@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/KnightChaser/gdtm/internal/checkpoint"
@@ -100,18 +101,34 @@ func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.
 	backupExists := backupErr == nil
 	backupAbsent := errors.Is(backupErr, os.ErrNotExist)
 
-	job, jobErr := store.GetJob(ctx, rj.JobID)
-	markActionRequired := func(cat, msg string) {
-		if jobErr == nil && job != nil && job.State != transfer.StateCompleted && job.State != transfer.StateCancelled {
-			_ = store.UpdateJobState(ctx, rj.JobID, transfer.StateActionRequired, cat, msg)
+	getJob := a.getJobLookup
+	if getJob == nil {
+		getJob = store.GetJob
+	}
+	updateJobState := a.updateJobStateFn
+	if updateJobState == nil {
+		updateJobState = store.UpdateJobState
+	}
+
+	job, jobErr := getJob(ctx, rj.JobID)
+	markActionRequired := func(cat, msg string) error {
+		if jobErr == nil && job != nil &&
+			job.State != transfer.StateCompleted &&
+			job.State != transfer.StateCancelled &&
+			job.State != transfer.StateActionRequired {
+			if err := updateJobState(ctx, rj.JobID, transfer.StateActionRequired, cat, msg); err != nil {
+				return err
+			}
+			job.State = transfer.StateActionRequired
 		}
+		return nil
 	}
 	quarantine := func(reason string) error {
 		rj.Phase = transfer.ReplacePhaseRecoveryRequired
 		rj.LastError = reason
 		rj.UpdatedAt = time.Now().UTC()
-		_ = store.SaveReplaceJournal(ctx, rj)
-		markActionRequired(transfer.CategoryRecoveryRequired, reason)
+		saveErr := store.SaveReplaceJournal(ctx, rj)
+		stateErr := markActionRequired(transfer.CategoryRecoveryRequired, reason)
 		if paths != nil {
 			if rj.TargetPath != "" || rj.PartPath != "" {
 				_ = paths.ReserveDownload(rj.JobID, rj.TargetPath, rj.PartPath)
@@ -126,13 +143,15 @@ func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.
 		a.pendingCleanupErr = reason
 		a.mu.Unlock()
 		log.Printf("Replace journal recovery required for %s: %s", rj.JobID, reason)
-		return errors.New(reason)
+		return errors.Join(errors.New(reason), saveErr, stateErr)
 	}
 
 	// Case 1: A is still at target, B is still at part, no backup exists.
 	// Preserve both and require a fresh user decision (never renew consent on restart).
 	if targetExists && targetID == rj.OrigIdentity && partExists && partID == rj.PartIdentity && backupAbsent {
-		markActionRequired("target_exists", "Replacement interrupted before moving destination; fresh decision required")
+		if err := markActionRequired("target_exists", "Replacement interrupted before moving destination; fresh decision required"); err != nil {
+			return quarantine(fmt.Sprintf("failed to record action required before clearing journal: %v", err))
+		}
 		return store.DeleteReplaceJournal(ctx, rj.JobID)
 	}
 
@@ -142,7 +161,9 @@ func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.
 		if err := platform.RestoreBackupExclusive(rj.BackupPath, rj.TargetPath, rj.OrigIdentity); err != nil {
 			return quarantine(fmt.Sprintf("could not restore original destination safely: %v", err))
 		}
-		markActionRequired("target_exists", "Original destination restored after interrupted replacement; fresh decision required")
+		if err := markActionRequired("target_exists", "Original destination restored after interrupted replacement; fresh decision required"); err != nil {
+			return quarantine(fmt.Sprintf("failed to record action required after restore: %v", err))
+		}
 		return store.DeleteReplaceJournal(ctx, rj.JobID)
 	}
 
@@ -152,24 +173,50 @@ func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.
 		if hErr != nil || sha != rj.VerifiedDigest || sz != rj.VerifiedSize {
 			return quarantine("destination content does not match verified transfer digest")
 		}
-		// Reconcile completion durably once before disposing of backup A.
-		if jobErr == nil && job != nil && job.State != transfer.StateCompleted {
-			if err := store.UpdateJobState(ctx, rj.JobID, transfer.StateCompleted, "", ""); err != nil {
+		// Require a positive job association and durable Completed proof BEFORE any direct or deferred
+		// disposal of backup A. Missing rows, lookup errors, cancelled jobs, and ownership mismatches
+		// must preserve A and B and retain the journal.
+		if jobErr != nil || job == nil {
+			return quarantine(fmt.Sprintf("cannot verify job record before backup disposal: %v", jobErr))
+		}
+		if job.State == transfer.StateCancelled {
+			return quarantine("cancelled transfer cannot be reconciled as completed; preserving backup and destination")
+		}
+		if job.Direction != transfer.DirectionDownload ||
+			filepath.Clean(job.LocalPath) != filepath.Clean(rj.TargetPath) ||
+			(job.PartPath != "" && filepath.Clean(job.PartPath) != filepath.Clean(rj.PartPath)) {
+			return quarantine("job record does not match replacement journal ownership; preserving backup and destination")
+		}
+		if job.State != transfer.StateCompleted {
+			if err := updateJobState(ctx, rj.JobID, transfer.StateCompleted, "", ""); err != nil {
 				return quarantine(fmt.Sprintf("failed to commit reconciled completion: %v", err))
 			}
+			verifiedJob, vErr := getJob(ctx, rj.JobID)
+			if vErr != nil || verifiedJob == nil || verifiedJob.State != transfer.StateCompleted {
+				return quarantine(fmt.Sprintf("reconciled completion not durably confirmed: %v", vErr))
+			}
+			job = verifiedJob
 		}
-		// Dispose only verified owned A at backupPath.
+		// Dispose only verified owned A at backupPath (identity + regular file + original size/mtime).
 		if backupExists {
 			if backupID != rj.OrigIdentity {
 				return quarantine("backup file identity does not match approved original; preserving backup")
+			}
+			bInfo, statErr := os.Lstat(rj.BackupPath)
+			if statErr != nil || !bInfo.Mode().IsRegular() {
+				return quarantine("backup file metadata could not be verified; preserving backup")
+			}
+			if (rj.OrigSize > 0 || rj.OrigModTime != 0) &&
+				(bInfo.Size() != rj.OrigSize || (rj.OrigModTime != 0 && bInfo.ModTime().UTC().UnixNano() != rj.OrigModTime)) {
+				return quarantine("backup file metadata changed since approval; preserving backup")
 			}
 			if delErr := platform.DeleteOwnedFile(rj.BackupPath, rj.OrigIdentity); delErr != nil && !errors.Is(delErr, os.ErrNotExist) {
 				if recErr := a.recordReplaceBackupCleanup(ctx, store, paths, rj, delErr); recErr != nil {
 					rj.Phase = transfer.ReplacePhaseCommitted
 					rj.LastError = delErr.Error()
 					rj.UpdatedAt = time.Now().UTC()
-					_ = store.SaveReplaceJournal(ctx, rj)
-					return delErr
+					saveErr := store.SaveReplaceJournal(ctx, rj)
+					return errors.Join(delErr, recErr, saveErr)
 				}
 				return store.DeleteReplaceJournal(ctx, rj.JobID)
 			}
@@ -179,8 +226,8 @@ func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.
 				rj.Phase = transfer.ReplacePhaseCommitted
 				rj.LastError = backupErr.Error()
 				rj.UpdatedAt = time.Now().UTC()
-				_ = store.SaveReplaceJournal(ctx, rj)
-				return backupErr
+				saveErr := store.SaveReplaceJournal(ctx, rj)
+				return errors.Join(backupErr, recErr, saveErr)
 			}
 			return store.DeleteReplaceJournal(ctx, rj.JobID)
 		}
