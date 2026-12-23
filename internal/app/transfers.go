@@ -1112,7 +1112,22 @@ func (a *App) processCleanupIntents(ctx context.Context, intents []checkpoint.Cl
 		var itemErrs []error
 
 		if remaining.PartPath != "" {
-			if remaining.PartSize < 0 || remaining.PartIdentity == "" {
+			if isReplaceBackupIntent(remaining.JobID) {
+				if remaining.PartSize < 0 || remaining.PartIdentity == "" || remaining.PartModTime == 0 {
+					itemErrs = append(itemErrs, errors.New("backup file has incomplete identity or metadata evidence; refusing to delete"))
+				} else if err := platform.DeleteVerifiedBackup(remaining.PartPath, remaining.PartIdentity, remaining.PartSize, remaining.PartModTime); err != nil && !errors.Is(err, os.ErrNotExist) {
+					if errors.Is(err, platform.ErrIdentityMismatch) {
+						itemErrs = append(itemErrs, errors.New("backup file identity or metadata changed since approval; preserving backup"))
+					} else {
+						itemErrs = append(itemErrs, fmt.Errorf("remove backup %s: %w", remaining.PartPath, err))
+					}
+				} else {
+					remaining.PartPath = ""
+					remaining.PartIdentity = ""
+					remaining.PartSize = -1
+					remaining.PartModTime = 0
+				}
+			} else if remaining.PartSize < 0 || remaining.PartIdentity == "" {
 				itemErrs = append(itemErrs, fmt.Errorf("part file %s has unverified identity; refusing to delete", remaining.PartPath))
 			} else if err := platform.DeleteOwnedFile(remaining.PartPath, remaining.PartIdentity); err != nil && !errors.Is(err, os.ErrNotExist) {
 				itemErrs = append(itemErrs, fmt.Errorf("remove part %s: %w", remaining.PartPath, err))

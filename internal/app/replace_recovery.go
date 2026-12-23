@@ -22,6 +22,10 @@ func replaceBackupIntentID(jobID transfer.JobID) transfer.JobID {
 	return transfer.JobID(replaceBackupIntentPrefix + string(jobID))
 }
 
+func isReplaceBackupIntent(jobID transfer.JobID) bool {
+	return strings.HasPrefix(string(jobID), replaceBackupIntentPrefix)
+}
+
 // refreshRecoveryStatus derives the authoritative recovery snapshot from remaining durable
 // replace_journals and cleanup_intents outside a.mu, deduplicating temporary handoff pairs
 // that represent the same backup while preserving independent obligations, then publishes
@@ -280,20 +284,13 @@ func (a *App) reconcileOneReplaceJournal(ctx context.Context, store *checkpoint.
 			}
 			job = verifiedJob
 		}
-		// Dispose only verified owned A at backupPath (identity + regular file + original size/mtime).
+		// Dispose only verified owned A at backupPath on one protected handle
+		// (identity + regular file + link count 1 + exact original size & modTime).
 		if backupExists {
-			if backupID != rj.OrigIdentity {
-				return quarantine("backup file identity does not match approved original; preserving backup")
-			}
-			bInfo, statErr := os.Lstat(rj.BackupPath)
-			if statErr != nil || !bInfo.Mode().IsRegular() {
-				return quarantine("backup file metadata could not be verified; preserving backup")
-			}
-			if (rj.OrigSize > 0 || rj.OrigModTime != 0) &&
-				(bInfo.Size() != rj.OrigSize || (rj.OrigModTime != 0 && bInfo.ModTime().UTC().UnixNano() != rj.OrigModTime)) {
-				return quarantine("backup file metadata changed since approval; preserving backup")
-			}
-			if delErr := platform.DeleteOwnedFile(rj.BackupPath, rj.OrigIdentity); delErr != nil && !errors.Is(delErr, os.ErrNotExist) {
+			if delErr := platform.DeleteVerifiedBackup(rj.BackupPath, rj.OrigIdentity, rj.OrigSize, rj.OrigModTime); delErr != nil && !errors.Is(delErr, os.ErrNotExist) {
+				if errors.Is(delErr, platform.ErrIdentityMismatch) {
+					return quarantine("backup file identity or metadata does not match approved original; preserving backup")
+				}
 				if recErr := a.recordReplaceBackupCleanup(ctx, store, paths, rj, delErr); recErr != nil {
 					rj.Phase = transfer.ReplacePhaseCommitted
 					rj.LastError = delErr.Error()

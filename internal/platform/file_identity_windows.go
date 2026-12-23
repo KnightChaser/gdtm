@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -440,7 +441,7 @@ func FinalizePartFileConditional(partPath, targetPath, expectedPartID string, ap
 		return err
 	}
 	displaced.Close()
-	return DeleteOwnedFile(backupPath, approved.StableID)
+	return DeleteVerifiedBackup(backupPath, approved.StableID, approved.Size, approved.ModTimeUnix)
 }
 
 // StableFileIdentity returns a stable Windows NTFS volume+file-index identity for an open regular file handle.
@@ -521,6 +522,72 @@ func DeleteOwnedFile(path, expectedID string) error {
 		return err
 	}
 	if actualID != expectedID {
+		return ErrIdentityMismatch
+	}
+
+	disp := byte(1) // FILE_DISPOSITION_INFO { BOOLEAN DeleteFile = TRUE }
+	if err := windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &disp, uint32(unsafe.Sizeof(disp))); err != nil {
+		return err
+	}
+	return nil
+}
+
+// onBeforeVerifiedBackupDispose is an optional test hook invoked while DeleteVerifiedBackup
+// holds the protected handle open, before metadata verification and deletion disposition.
+var onBeforeVerifiedBackupDispose atomic.Pointer[func(path string)]
+
+// DeleteVerifiedBackup opens path on a single protected Windows handle (excluding
+// conflicting writes and renames), rejects directories, reparse points, and hard links,
+// verifies stable volume+file identity, exact size (0-byte valid), and exact last-write
+// timestamp on that exact handle, and marks that handle for deletion.
+func DeleteVerifiedBackup(path, expectedID string, expectedSize, expectedModTime int64) error {
+	if path == "" || expectedID == "" || expectedSize < 0 || expectedModTime == 0 {
+		return ErrIdentityMismatch
+	}
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(
+		ptr,
+		windows.DELETE|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ, // exclude conflicting writes and renames while verifying and deleting
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return os.ErrNotExist
+		}
+		return err
+	}
+	defer windows.CloseHandle(h)
+
+	if hookPtr := onBeforeVerifiedBackupDispose.Load(); hookPtr != nil && *hookPtr != nil {
+		(*hookPtr)(path)
+	}
+
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 ||
+		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
+		info.NumberOfLinks != 1 {
+		return ErrIdentityMismatch
+	}
+	actualID := fmt.Sprintf("win:%08x:%08x:%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
+	if actualID != expectedID {
+		return ErrIdentityMismatch
+	}
+	actualSize := (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow)
+	if actualSize != expectedSize {
+		return ErrIdentityMismatch
+	}
+	actualModTime := info.LastWriteTime.Nanoseconds()
+	if actualModTime != expectedModTime {
 		return ErrIdentityMismatch
 	}
 

@@ -446,7 +446,12 @@ func (d *Downloader) RunDownload(ctx context.Context, id JobID, allowReplace boo
 		if d.onFinalizeStep != nil {
 			d.onFinalizeStep("after_commit_before_cleanup")
 		}
-		disposeErr := platform.DeleteOwnedFile(activeJournal.BackupPath, activeJournal.OrigIdentity)
+		disposeErr := platform.DeleteVerifiedBackup(
+			activeJournal.BackupPath,
+			activeJournal.OrigIdentity,
+			activeJournal.OrigSize,
+			activeJournal.OrigModTime,
+		)
 		if disposeErr == nil || errors.Is(disposeErr, os.ErrNotExist) {
 			if journalStore != nil {
 				dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)

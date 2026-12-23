@@ -133,3 +133,9 @@ func StablePathIdentity(_ string) (string, error) {
 func DeleteOwnedFile(_, _ string) error {
 	return ErrIdentityMismatch
 }
+
+// DeleteVerifiedBackup refuses automatic backup disposal on non-Windows targets where
+// handle-bound share-mode locking and volume/file-ID verification are unavailable.
+func DeleteVerifiedBackup(_, _ string, _, _ int64) error {
+	return ErrIdentityMismatch
+}
