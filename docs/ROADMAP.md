@@ -86,7 +86,7 @@ All `v1.2.0` items (1–4, 6–7) are complete:
 
 ---
 
-## `v1.4.0` — Bounded Parallel Small-File Transfers & Concurrency Hardening (Ready for Release)
+## `v1.4.0` — Bounded Parallel Small-File Transfers & Concurrency Hardening (Released)
 
 1. **Preferences & Compatibility:** `maxConcurrentFiles` (1–16, default 4), `parallelFileMaxMiB` (1–64, default 4), `maxRequestRetries` (0–8, default 3), `retryBaseSeconds` (1–10, default 1), `retryCapSeconds` (1–300, default 60), with automatic additive SQLite migrations (v2 → v6) from `v1.3.0`.
 2. **Retry Policy, Shared Cooldown & Request Budget:** Configurable full-jitter backoff, `Retry-After` (seconds + HTTP-date), shared monotonic `CooldownGate`, rolling 60s `RequestBudget` (`227,500` units/min) across all Drive endpoints, and separate PUT retry vs. stalled counters.

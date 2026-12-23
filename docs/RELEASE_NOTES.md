@@ -1,6 +1,6 @@
 # Release Notes — `gdtm v1.4.0`
 
-**Date:** 2026-12-22  
+**Date:** 2026-12-23  
 **Target:** Windows 11 x64 (`windows/amd64`)
 
 `gdtm v1.4.0` introduces bounded parallel transfers for small files while preserving strict FIFO exclusive execution for large files, along with comprehensive concurrency, crash-recovery, and Windows NTFS publication hardening verified under Go's race detector (`-race`).
@@ -10,7 +10,7 @@
 - **Bounded Parallel Small-File Transfers:** Files at or below `parallelFileMaxMiB` (`1–64 MiB`, default `4 MiB`) run concurrently up to `maxConcurrentFiles` (`1–16`, default `4`), achieving **~2.7×–3.1×** throughput speedup on small-file batches over 50 ms RTT links while large files drain active slots and run exclusively without being bypassed.
 - **Centralized Drive Admission, Cooldown & Retry Controls:** Configurable full-jitter backoff (`maxRequestRetries`, `retryBaseSeconds`, `retryCapSeconds`), shared monotonic `CooldownGate` honoring `Retry-After`, and a rolling 60-second `RequestBudget` (`227,500` units/min) wired across all Drive endpoints.
 - **Batch Upload & Download Enqueue Hardening:** `EnqueueUploadBatch` validates non-root Drive destinations once per batch; `EnqueueDownloadBatch` tracks every selected file under one scoped producer with exact `selected = admitted + skipped + rejected + unattempted` accounting and isolated batch-scoped replacement approvals (`PrepareDownloadBatchReplace`) that survive 1,400+ conflicting files without eviction.
-- **Windows NTFS Protected Publication & Crash-Safe Replacement:** `OpenProtectedPart` holds an exclusive-write/rename-blocking handle from final SHA-256 verification through handle-based exclusive rename. Durable SQLite `replace_journals` (schema v6) recover every intermediate replacement crash state idempotently, require positive durable `Completed` proof and verified original metadata before disposing backups, block unsafe job removal/cancellation while journals are unresolved, and expose a deduplicated `RecoveryStatus`.
+- **Windows NTFS Protected Publication & Crash-Safe Replacement:** `OpenProtectedPart` holds an exclusive-write/rename-blocking handle from final SHA-256 verification through handle-based exclusive rename, and `DeleteVerifiedBackup` verifies identity, size (0-byte valid), and last-write timestamp on a single protected Windows handle across normal completion, startup reconciliation, and deferred cleanup. Durable SQLite `replace_journals` (schema v6) recover every intermediate replacement crash state idempotently, require positive durable `Completed` proof before disposing backups, block unsafe job removal/cancellation while journals are unresolved, and expose a deduplicated `RecoveryStatus`.
 - **Lifecycle, Auth & Shutdown Hardening:** Atomic OAuth acceptance with independent `(instanceGen, accountGen, tokenGen)` binding, unified single-flight 401/expiry token refresh joined on teardown, serialized `ClearLocalData` with admission freeze and `unavailable` recovery state, per-instance cancellable `opCtx` to cancel blocked preflight cooldowns promptly on shutdown/reset, and synchronized `HealthCheck` / `AppInfo` readiness reads.
 
 ## Upgrade & Downgrade Notes (`v1.3.0` → `v1.4.0`)
